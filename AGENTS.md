@@ -10,11 +10,11 @@
 
 * SQLite 并发防互锁（吸取旧版 [connection.py](https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk) TASK-060 教训）：强制开启 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=15000`、`PRAGMA foreign_keys=ON`，并使用独立单写者通道或线程安全连接池（严禁 UI 线程与后台流水线共用裸连接），防止事务互锁导致页面卡死在 `running`。
 
-* 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。
+* 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。仅允许基于数据库主键的受控路由（`nm://localhost/page/{page_id}/raw`、`nm://localhost/page/{page_id}/clean?v={updated_at}`、`nm://localhost/book/{book_id}/cover`），禁止传递裸磁盘路径；`clean` 缓存缺失时自动回退返回原图。
 
-* 数据目录隔离与备份：新版默认数据根目录为 `%APPDATA%\NewMangaV2`（支持便携模式同级目录），严禁读写旧版 `%APPDATA%\com.newmanga.desktop`；设置页提供轻量整库备份/恢复（SQLite Online Backup API 导出单文件 `.zip`，恢复前自动备份当前库并跑 `PRAGMA integrity_check`）。
+* 数据目录隔离与备份：新版默认数据根目录为 `%APPDATA%\NewMangaV2`（支持便携模式同级目录），内含 `library.sqlite`、`backups/`、`cache/clean/`、`models/`、`fonts/`，严禁读写旧版 `%APPDATA%\com.newmanga.desktop`；设置页提供轻量整库备份/恢复（SQLite Online Backup API 导出单文件 `.zip`，可选连同 `cache/clean/` 擦除底图缓存一起打包，恢复前自动备份当前库并跑 `PRAGMA integrity_check`）。
 
-* 凭据与字体：所有 API Key 必须通过 Rust `keyring` 存入 Windows 凭据管理器，严禁明文写入 SQLite 或 JSON；支持读取系统字体 + 外置 `fonts/` 目录自定义 `.ttf/.otf` 漫画字体，不随包分发商业字体。
+* 凭据与字体：所有 API Key 必须通过 Rust `keyring` 存入 Windows 凭据管理器（统一键名 `service = "NewMangaV2"`、`account = "provider:{provider_id}"`），严禁明文写入 SQLite 或 JSON；支持读取系统字体 + 外置 `fonts/` 目录自定义 `.ttf/.otf` 漫画字体，不随包分发商业字体。
 
 ## 2. 外置模型插件与 7 阶段并行流水线
 
@@ -46,7 +46,7 @@
 
     4. 工作台精修时，单框支持手动触发「强制 LaMa 重擦」或「可选生成式重绘」（如 [Koharu Vision Models](https://koharu.rs/models/vision) 中的按需模型）。
 
-  * 调度、容错与显存协同：OCR 完成后「外接 API 翻译 || Candle LaMa 擦除」并行执行；`ort` 与 `candle` 做好显存池限制与释放，与外部 Ollama 共存 16GB 显存不溢出；逐页写入 SQLite 断点保存，支持「一键重新翻译失败页面」。
+  * 调度、容错与显存协同：OCR 完成后「外接 API 翻译 || Candle LaMa 擦除」并行执行；`ort` 与 `candle` 做好显存池限制与释放，与外部 Ollama 共存 16GB 显存不溢出；`pages` 表通过 `translate_status` 与 `inpaint_status` 独立记录并行两路进度，逐页写入 SQLite 断点保存，支持「一键重新翻译失败页面」（仅补跑未完成分支，擦除已成则不重跑 LaMa）。
 
 ## 3. 精修工作台、阅读器与所见即所得导出
 
@@ -72,9 +72,9 @@
 
 ## 5. 数据安全红线（不可违背）
 
-* ReferencedSource 只读原则：导入本地图片、文件夹、ZIP/CBZ/PDF 时只建立索引与引用，绝不复制、覆盖或删除用户原文件。
+* ReferencedSource 只读原则：导入本地图片、文件夹、ZIP/CBZ/PDF 时只建立索引与引用，绝不复制、覆盖或删除用户原文件。零散多图导入（`source_type='images'`）使用 `images://<sha256>` 指纹 URI 作为 `books.source_path`，避免同目录分批选图唯一性冲突。
 
-* 双独立锁保护（精细粒度）：拆分 `translation_locked`（译文锁）与 `inpaint_locked`（擦除锁），以及可选 `page_locked`；批量重跑或失败页重试时，翻译阶段跳过 `translation_locked`、擦除阶段跳过 `inpaint_locked`，确保重擦不丢译文、重译不丢修图，严禁静默覆盖人工精修。
+* 双独立锁保护（精细粒度）：拆分 `translation_locked`（译文锁）与 `inpaint_locked`（擦除锁），以及可选 `page_locked`；批量重跑或失败页重试时，翻译阶段跳过 `translation_locked`、擦除阶段跳过 `inpaint_locked`，确保重擦不丢译文、重译不丢修图，严禁静默覆盖人工精修。已有擦除底图时执行重擦，仅局部替换未锁定框膨胀掩膜区域像素，严禁整页覆盖破坏 `inpaint_locked` 修图结果。
 
 * 彻底删除应用内书籍时，永不顺带删除用户磁盘上的原始漫画文件。
 

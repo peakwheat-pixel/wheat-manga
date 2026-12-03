@@ -61,11 +61,12 @@ models/
 
 ```rust
 pub struct DetectedRegion {
-    pub bbox: [f32; 4],            // 归一化 [x, y, w, h] (0..1)
-    pub mask_rle: Option<Vec<u8>>, // 像素级掩膜（或由多边形生成）
-    pub panel_index: Option<u32>,  // 分镜框编号（用于阅读顺序排序）
-    pub in_bubble: bool,           // 统一标志：true=气泡内，false=跨画面/旁白/拟声词
-    pub is_sfx: bool,              // true=拟声词（默认受 sfx_policy=skip 控制）
+    pub bbox: [f32; 4],               // 归一化 [x, y, w, h] (0..1)
+    pub polygon: Option<Vec<[f32; 2]>>, // 归一化多边形顶点 (0..1)，持久化入 regions.polygon_json
+    pub mask_rle: Option<Vec<u8>>,    // 单页内存流水线直传擦除的像素级掩膜（或由多边形生成）
+    pub panel_index: Option<u32>,     // 分镜框编号（用于阅读顺序排序）
+    pub in_bubble: bool,              // 统一标志：true=气泡内，false=跨画面/旁白/拟声词
+    pub is_sfx: bool,                 // true=拟声词（默认受 sfx_policy=skip 控制）
     pub confidence: f32,
 }
 
@@ -96,6 +97,11 @@ pub trait UpscaleEngine: Send + Sync {
 ### `in_bubble` 统一计算规则
 - **RF-DETR-seg**：`text` 框面积 >= 80% 落入 `bubble` 掩膜/框内时 `in_bubble = true`；其余 `text` 与全部 `onomatopoeia` 一律 `in_bubble = false`。
 - **RT-DETR-v2**：`text_bubble` 映射为 `in_bubble = true`；`text_free` 映射为 `in_bubble = false`。
+- **掩膜持久化约定**：`mask_rle` 供单页内存流水线直传擦除以保留最高分割精度，落盘入库统一序列化为 `regions.polygon_json`（无多边形时由 `bbox` 按 `mask_dilate_px` 膨胀生成掩膜）。
+
+### 局部重擦与 `inpaint_locked` 底图合成规则
+- 页面首次批处理擦除生成 `%APPDATA%\NewMangaV2\cache\clean\{book_id}\{page_id}.png`（便携模式位于 `data\cache\clean\...`）。
+- 当页面已存在 `clean_image_path` 且触发「整页重擦」或工作台「单框强制重擦 / 生成式重绘」时：以现有 `clean_image_path` 为画布基底，**严格跳过所有 `inpaint_locked = 1` 的框**；对目标未锁定框先从原图恢复膨胀掩膜及周边上下文像素，执行局部裁剪（crop + context pad）动态 LaMa 推理后，仅将目标掩膜内像素贴回 `clean_image_path` 并更新 `pages.updated_at`。
 
 ## 4. 16GB 显存协同规则（RTX 5070 Ti）
 - 视觉推理常驻上限控制在 **3–4 GB**，为外部 Ollama（`Qwen3.5-9B` / `Gemma 4 12B`）预留至少 10 GB 空间。
