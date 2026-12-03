@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-muted: #f1f5f9;
+  --ink: #0f172a;
+  --ink-secondary: #334155;
+  --ink-muted: #64748b;
+  --border: #e2e8f0;
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-soft: #eff6ff;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --success: #059669;
+  --success-soft: #ecfdf5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 原生模态框滚动隔离（modern-web-guidance: dialog） */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(2px);
+}
+
+/* 首屏外书架卡片延迟渲染（modern-web-guidance: defer-rendering-heavy-content） */
+.shelf-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 310px;
+}

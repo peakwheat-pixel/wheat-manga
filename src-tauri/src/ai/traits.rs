@@ -1,0 +1,52 @@
+use crate::error::AppResult;
+
+/// 内存 RGB 图像缓冲区（供阶段 2 统一推理 Trait 消费）
+#[derive(Debug, Clone)]
+pub struct ImageBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// 单通道掩膜缓冲区（0 = 背景，255 = 待擦除）
+#[derive(Debug, Clone)]
+pub struct MaskBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// 所有检测插件统一输出结构（严格对齐 MODEL_PLUGIN_SPEC.md）
+#[derive(Debug, Clone)]
+pub struct DetectedRegion {
+    pub bbox: [f32; 4],
+    pub polygon: Option<Vec<[f32; 2]>>,
+    pub mask_rle: Option<Vec<u8>>,
+    pub panel_index: Option<u32>,
+    pub in_bubble: bool,
+    pub is_sfx: bool,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InpaintStrategy {
+    Lama,
+    Auto,
+    SolidFill,
+}
+
+pub trait DetectorEngine: Send + Sync {
+    fn detect(&self, rgb: &ImageBuffer, lang: &str) -> AppResult<Vec<DetectedRegion>>;
+}
+
+pub trait OcrEngine: Send + Sync {
+    fn recognize_batch(&self, crops: &[ImageBuffer], lang: &str) -> AppResult<Vec<String>>;
+}
+
+pub trait InpaintEngine: Send + Sync {
+    fn inpaint(&self, rgb: &ImageBuffer, mask: &MaskBuffer) -> AppResult<ImageBuffer>;
+}
+
+pub trait UpscaleEngine: Send + Sync {
+    fn upscale(&self, rgb: &ImageBuffer, scale: u8) -> AppResult<ImageBuffer>;
+}

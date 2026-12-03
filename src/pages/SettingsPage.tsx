@@ -1,0 +1,152 @@
+import { useCallback, useEffect, useState } from 'react';
+import { BackupSection } from '@/components/settings/BackupSection';
+import { GeneralSection } from '@/components/settings/GeneralSection';
+import { ModelsSection } from '@/components/settings/ModelsSection';
+import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { api } from '@/lib/tauri';
+import type {
+  AppInfo,
+  BackupEntry,
+  FontItem,
+  ModelPluginInfo,
+  PromptTemplateItem,
+  ProviderConfig,
+  SaveProviderInput,
+} from '@/lib/types';
+
+interface SettingsPageProps {
+  appInfo: AppInfo | null;
+  onRefreshAll: () => Promise<void>;
+  onNotify: (kind: 'info' | 'error', text: string) => void;
+}
+
+export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPageProps) {
+  const [models, setModels] = useState<ModelPluginInfo[]>([]);
+  const [fonts, setFonts] = useState<FontItem[]>([]);
+  const [providers, setProviders] = useState<ProviderConfig[]>([]);
+  const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [templates, setTemplates] = useState<PromptTemplateItem[]>([]);
+  const [settingsMap, setSettingsMap] = useState<Record<string, unknown>>({});
+
+  const loadSettingsData = useCallback(async () => {
+    try {
+      const [m, f, p, b, t, s] = await Promise.all([
+        api.scanModels(),
+        api.listFonts(),
+        api.listProviders(),
+        api.listBackups(),
+        api.listPromptTemplates(),
+        api.getSettingsMap(),
+      ]);
+      setModels(m);
+      setFonts(f);
+      setProviders(p);
+      setBackups(b);
+      setTemplates(t);
+      setSettingsMap(s);
+    } catch (err) {
+      onNotify('error', String(err));
+    }
+  }, [onNotify]);
+
+  useEffect(() => {
+    void loadSettingsData();
+  }, [loadSettingsData]);
+
+  const handleSaveProvider = async (input: SaveProviderInput) => {
+    try {
+      const next = await api.saveProvider(input);
+      setProviders(next);
+      onNotify('info', `已保存供应商「${input.name}」（API Key 已加密存入系统凭据库）`);
+    } catch (err) {
+      onNotify('error', String(err));
+    }
+  };
+
+  const handleDeleteSecret = async (providerId: string) => {
+    try {
+      await api.deleteProviderSecret(providerId);
+      setProviders(await api.listProviders());
+      onNotify('info', '已从系统凭据管理器清除该 API Key');
+    } catch (err) {
+      onNotify('error', String(err));
+    }
+  };
+
+  const handleCreateBackup = async (includeCache: boolean) => {
+    try {
+      const entry = await api.createBackup(includeCache);
+      setBackups(await api.listBackups());
+      onNotify('info', `整库备份成功：${entry.filename}`);
+    } catch (err) {
+      onNotify('error', String(err));
+    }
+  };
+
+  const handleRestoreBackup = async (filename: string) => {
+    try {
+      await api.restoreBackup(filename);
+      await onRefreshAll();
+      await loadSettingsData();
+      onNotify('info', `已从 ${filename} 恢复整库并通过完整性校验`);
+    } catch (err) {
+      onNotify('error', String(err));
+    }
+  };
+
+  const handleSetSetting = async (key: string, value: unknown) => {
+    try {
+      await api.setSettingValue(key, value);
+      setSettingsMap((prev) => ({ ...prev, [key]: value }));
+      onNotify('info', `已更新设置项 ${key}`);
+    } catch (err) {
+      onNotify('error', String(err));
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-xl font-bold text-[var(--ink)]">设置</h1>
+        <p className="mt-1 text-sm text-[var(--ink-muted)]">
+          外置模型插件扫描、Windows 凭据管理、整库备份恢复与流水线默认配置。
+        </p>
+      </div>
+
+      <ModelsSection
+        modelsDir={appInfo?.models_dir ?? ''}
+        models={models}
+        onRefresh={async () => {
+          setModels(await api.scanModels());
+          onNotify('info', '已完成 models/ 目录扫描');
+        }}
+        onOpenDir={() => void api.openAppSubdir('models')}
+      />
+
+      <ProvidersSection
+        providers={providers}
+        onSaveProvider={handleSaveProvider}
+        onDeleteSecret={handleDeleteSecret}
+      />
+
+      <BackupSection
+        dataRoot={appInfo?.data_root ?? ''}
+        isPortable={appInfo?.is_portable ?? false}
+        backupsDir={appInfo?.backups_dir ?? ''}
+        backups={backups}
+        onCreateBackup={handleCreateBackup}
+        onRestoreBackup={handleRestoreBackup}
+        onOpenBackupsDir={() => void api.openAppSubdir('backups')}
+      />
+
+      <GeneralSection
+        settingsMap={settingsMap}
+        fontsDir={appInfo?.fonts_dir ?? ''}
+        fonts={fonts}
+        templates={templates}
+        onSetSetting={handleSetSetting}
+        onOpenFontsDir={() => void api.openAppSubdir('fonts')}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,217 @@
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use rusqlite::{backup::Backup, Connection};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::db::models::BackupEntry;
+use crate::db::paths::AppPaths;
+use crate::db::pool::DbManager;
+use crate::error::{AppError, AppResult};
+
+/// 生成一致性整库快照并打包为 .zip（可选连同 cache/clean/ 一起备份）
+pub fn create_backup(
+    db: &DbManager,
+    include_clean_cache: bool,
+    prefix: &str,
+) -> AppResult<BackupEntry> {
+    let paths = db.paths().clone();
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let filename = format!("{prefix}-{stamp}.zip");
+    let dest_zip = paths.backups_dir.join(&filename);
+    let temp_sqlite = paths.backups_dir.join(format!(".tmp-{stamp}.sqlite"));
+
+    db.read(|src_conn| {
+        let mut dst_conn = Connection::open(&temp_sqlite)?;
+        let backup = Backup::new(src_conn, &mut dst_conn)?;
+        backup.run_to_completion(128, std::time::Duration::from_millis(20), None)?;
+        Ok(())
+    })?;
+
+    let write_res = (|| -> AppResult<()> {
+        let zip_file = File::create(&dest_zip)?;
+        let mut zip = ZipWriter::new(zip_file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        zip.start_file("library.sqlite", opts)?;
+        let mut sqlite_bytes = Vec::new();
+        File::open(&temp_sqlite)?.read_to_end(&mut sqlite_bytes)?;
+        zip.write_all(&sqlite_bytes)?;
+
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "created_at": Utc::now().to_rfc3339(),
+            "includes_clean_cache": include_clean_cache,
+        });
+        zip.start_file("manifest.json", opts)?;
+        zip.write_all(manifest.to_string().as_bytes())?;
+
+        if include_clean_cache && paths.clean_cache_dir.exists() {
+            append_dir_to_zip(&mut zip, &paths.clean_cache_dir, "cache/clean", opts)?;
+        }
+        zip.finish()?;
+        Ok(())
+    })();
+
+    let _ = fs::remove_file(&temp_sqlite);
+    write_res?;
+
+    let meta = fs::metadata(&dest_zip)?;
+    Ok(BackupEntry {
+        filename,
+        size_bytes: meta.len(),
+        created_at: Utc::now().to_rfc3339(),
+    })
+}
+
+pub fn list_backups(paths: &AppPaths) -> AppResult<Vec<BackupEntry>> {
+    let mut entries = Vec::new();
+    if !paths.backups_dir.exists() {
+        return Ok(entries);
+    }
+    for entry in fs::read_dir(&paths.backups_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("zip") {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let meta = entry.metadata()?;
+        let modified: DateTime<Utc> = meta
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|_| Utc::now());
+        entries.push(BackupEntry {
+            filename: name.to_string(),
+            size_bytes: meta.len(),
+            created_at: modified.to_rfc3339(),
+        });
+    }
+    entries.sort_by(|a, b| b.filename.cmp(&a.filename));
+    Ok(entries)
+}
+
+/// 恢复整库备份：先校验 integrity_check -> 自动留底当前库 -> 停池替换文件
+pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
+    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+        return Err(AppError::Validation("非法的备份文件名".to_string()));
+    }
+    let paths = db.paths().clone();
+    let zip_path = paths.backups_dir.join(filename);
+    if !zip_path.is_file() {
+        return Err(AppError::NotFound("未找到指定的备份文件".to_string()));
+    }
+
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let stage_dir = paths.backups_dir.join(format!(".restore-stage-{stamp}"));
+    fs::create_dir_all(&stage_dir)?;
+
+    let res = (|| -> AppResult<()> {
+        let mut archive = ZipArchive::new(File::open(&zip_path)?)?;
+        let mut extracted_db = false;
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i)?;
+            let Some(enclosed) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            let out_path = stage_dir.join(&enclosed);
+            if file.is_dir() {
+                fs::create_dir_all(&out_path)?;
+                continue;
+            }
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out = File::create(&out_path)?;
+            std::io::copy(&mut file, &mut out)?;
+            if enclosed == Path::new("library.sqlite") {
+                extracted_db = true;
+            }
+        }
+
+        let staged_db = stage_dir.join("library.sqlite");
+        if !extracted_db || !staged_db.is_file() {
+            return Err(AppError::Validation("备份包缺少 library.sqlite".to_string()));
+        }
+
+        // 恢复前强制完整性校验
+        let check_conn = Connection::open(&staged_db)?;
+        let integrity: String =
+            check_conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
+        drop(check_conn);
+        if integrity.to_lowercase() != "ok" {
+            return Err(AppError::Validation(format!(
+                "备份库完整性校验失败: {integrity}"
+            )));
+        }
+
+        // 恢复前自动备份当前库
+        let _ = create_backup(db, false, "pre-restore")?;
+
+        // 暂停读写连接并原子替换
+        db.replace_database(|p| {
+            for suffix in ["", "-wal", "-shm"] {
+                let target = Path::new(&format!("{}{}", p.db_file.display(), suffix)).to_path_buf();
+                if target.exists() {
+                    let _ = fs::remove_file(target);
+                }
+            }
+            fs::copy(&staged_db, &p.db_file)?;
+
+            let staged_cache = stage_dir.join("cache").join("clean");
+            if staged_cache.is_dir() {
+                if p.clean_cache_dir.exists() {
+                    let _ = fs::remove_dir_all(&p.clean_cache_dir);
+                }
+                copy_dir_recursive(&staged_cache, &p.clean_cache_dir)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&stage_dir);
+    res
+}
+
+fn append_dir_to_zip(
+    zip: &mut ZipWriter<File>,
+    dir: &Path,
+    prefix: &str,
+    opts: SimpleFileOptions,
+) -> AppResult<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let zip_name = format!("{prefix}/{name}");
+        if path.is_dir() {
+            append_dir_to_zip(zip, &path, &zip_name, opts)?;
+        } else if path.is_file() {
+            zip.start_file(zip_name, opts)?;
+            let mut f = File::open(&path)?;
+            std::io::copy(&mut f, zip)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> AppResult<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if src_path.is_file() {
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}

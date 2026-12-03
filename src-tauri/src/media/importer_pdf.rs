@@ -1,0 +1,80 @@
+use std::path::Path;
+
+use lopdf::Document;
+use uuid::Uuid;
+
+use crate::db::models::BookSummary;
+use crate::db::pool::DbManager;
+use crate::db::repo_books::{insert_imported_book, NewBookInput, NewPageInput};
+use crate::error::{AppError, AppResult};
+use crate::media::importer::{normalize_path_str, webtoon_flag};
+
+/// 只读导入 PDF 文档（记录页索引与 MediaBox 尺寸，零复制）
+pub fn import_pdf(
+    db: &DbManager,
+    pdf_path: &Path,
+    language_hint: String,
+    sfx_policy: String,
+) -> AppResult<BookSummary> {
+    if !pdf_path.is_file() {
+        return Err(AppError::Validation("所选 PDF 文件不存在".to_string()));
+    }
+    let doc = Document::load(pdf_path).map_err(|e| AppError::Pdf(e.to_string()))?;
+    let page_map = doc.get_pages();
+    if page_map.is_empty() {
+        return Err(AppError::Validation("PDF 文档不包含任何页面".to_string()));
+    }
+
+    let mut keys: Vec<u32> = page_map.keys().copied().collect();
+    keys.sort_unstable();
+
+    let mut pages = Vec::with_capacity(keys.len());
+    for (idx, page_num) in keys.iter().enumerate() {
+        let (w, h) = pdf_page_dimensions(&doc, page_map[page_num]).unwrap_or((0, 0));
+        pages.push(NewPageInput {
+            id: Uuid::new_v4().to_string(),
+            page_index: idx as i64,
+            rel_path: format!("page:{page_num}"),
+            width: w,
+            height: h,
+            is_webtoon_strip: webtoon_flag(w, h),
+        });
+    }
+
+    let title = pdf_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "未命名 PDF".to_string());
+
+    insert_imported_book(
+        db,
+        NewBookInput {
+            id: Uuid::new_v4().to_string(),
+            title,
+            source_type: "pdf".to_string(),
+            source_path: normalize_path_str(pdf_path),
+            language_hint,
+            sfx_policy,
+            pages,
+        },
+    )
+}
+
+fn pdf_page_dimensions(doc: &Document, page_id: lopdf::ObjectId) -> Option<(i64, i64)> {
+    let dict = doc.get_dictionary(page_id).ok()?;
+    let media_box = dict.get(b"MediaBox").ok()?.as_array().ok()?;
+    if media_box.len() < 4 {
+        return None;
+    }
+    let to_f = |obj: &lopdf::Object| -> Option<f64> {
+        obj.as_float()
+            .map(|v| v as f64)
+            .or_else(|_| obj.as_i64().map(|v| v as f64))
+            .ok()
+    };
+    let x0 = to_f(&media_box[0])?;
+    let y0 = to_f(&media_box[1])?;
+    let x1 = to_f(&media_box[2])?;
+    let y1 = to_f(&media_box[3])?;
+    Some(((x1 - x0).abs().round() as i64, (y1 - y0).abs().round() as i64))
+}

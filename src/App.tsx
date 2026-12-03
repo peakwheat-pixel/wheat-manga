@@ -1,0 +1,87 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AppShell } from '@/components/AppShell';
+import { api } from '@/lib/tauri';
+import type { AppInfo, BookSummary, NavTab } from '@/lib/types';
+import { BookshelfPage } from '@/pages/BookshelfPage';
+import { ReaderPage } from '@/pages/ReaderPage';
+import { SettingsPage } from '@/pages/SettingsPage';
+import { WorkbenchPage } from '@/pages/WorkbenchPage';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('bookshelf');
+  const [books, setBooks] = useState<BookSummary[]>([]);
+  const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [toast, setToast] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+
+  const notify = useCallback((kind: 'info' | 'error', text: string) => {
+    setToast({ kind, text });
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [info, bookList] = await Promise.all([api.getAppInfo(), api.listBooks()]);
+      setAppInfo(info);
+      setBooks(bookList);
+      setSelectedBookId((prev) => {
+        if (prev && bookList.some((b) => b.id === prev)) return prev;
+        return bookList[0]?.id ?? null;
+      });
+    } catch (err) {
+      notify('error', String(err));
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  const openWorkbench = (bookId: string) => {
+    setSelectedBookId(bookId);
+    setActiveTab('workbench');
+  };
+
+  const openReader = (bookId: string) => {
+    setSelectedBookId(bookId);
+    setActiveTab('reader');
+  };
+
+  return (
+    <AppShell
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+      appInfo={appInfo}
+      toast={toast}
+      onDismissToast={() => setToast(null)}
+    >
+      {activeTab === 'bookshelf' && (
+        <BookshelfPage
+          books={books}
+          onRefreshBooks={refreshAll}
+          onOpenWorkbench={openWorkbench}
+          onOpenReader={openReader}
+          onNotify={notify}
+        />
+      )}
+      {activeTab === 'workbench' && (
+        <WorkbenchPage
+          books={books}
+          selectedBookId={selectedBookId}
+          onSelectBook={setSelectedBookId}
+          onNotify={notify}
+        />
+      )}
+      {activeTab === 'reader' && (
+        <ReaderPage
+          books={books}
+          selectedBookId={selectedBookId}
+          onSelectBook={setSelectedBookId}
+          onNotify={notify}
+        />
+      )}
+      {activeTab === 'settings' && (
+        <SettingsPage appInfo={appInfo} onRefreshAll={refreshAll} onNotify={notify} />
+      )}
+    </AppShell>
+  );
+}

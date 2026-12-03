@@ -1,0 +1,71 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use directories::BaseDirs;
+
+use crate::error::{AppError, AppResult};
+
+/// 新版应用独立数据目录管理（严禁读写旧版 com.newmanga.desktop）
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub root: PathBuf,
+    pub is_portable: bool,
+    pub db_file: PathBuf,
+    pub backups_dir: PathBuf,
+    pub clean_cache_dir: PathBuf,
+    pub models_dir: PathBuf,
+    pub fonts_dir: PathBuf,
+}
+
+impl AppPaths {
+    /// 自动探测便携模式或 %APPDATA%\NewMangaV2 并确保标准子目录存在
+    pub fn resolve_default() -> AppResult<Self> {
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(exe_dir) = exe_path.parent() {
+                if exe_dir.join("portable.flag").exists() || exe_dir.join("data").is_dir() {
+                    return Self::from_root(exe_dir.join("data"), true);
+                }
+            }
+        }
+
+        let base_dirs = BaseDirs::new()
+            .ok_or_else(|| AppError::Validation("无法获取系统 AppData 目录".to_string()))?;
+        let root = base_dirs.data_dir().join("NewMangaV2");
+        Self::from_root(root, false)
+    }
+
+    /// 基于指定根目录初始化标准目录树（亦用于单元测试隔离）
+    pub fn from_root(root: PathBuf, is_portable: bool) -> AppResult<Self> {
+        let paths = Self {
+            db_file: root.join("library.sqlite"),
+            backups_dir: root.join("backups"),
+            clean_cache_dir: root.join("cache").join("clean"),
+            models_dir: root.join("models"),
+            fonts_dir: root.join("fonts"),
+            root,
+            is_portable,
+        };
+        paths.ensure_dirs()?;
+        Ok(paths)
+    }
+
+    pub fn ensure_dirs(&self) -> AppResult<()> {
+        fs::create_dir_all(&self.root)?;
+        fs::create_dir_all(&self.backups_dir)?;
+        fs::create_dir_all(&self.clean_cache_dir)?;
+        fs::create_dir_all(&self.fonts_dir)?;
+        for task in ["detector", "ocr", "inpaint", "upscale"] {
+            fs::create_dir_all(self.models_dir.join(task))?;
+        }
+        Ok(())
+    }
+
+    /// 将相对缓存路径安全解析为 clean_cache_dir 下路径，防止路径穿越
+    pub fn resolve_clean_image(&self, rel_path: &str) -> Option<PathBuf> {
+        let normalized = rel_path.replace('\\', "/");
+        if normalized.contains("..") || Path::new(&normalized).is_absolute() {
+            return None;
+        }
+        Some(self.root.join(normalized))
+    }
+}

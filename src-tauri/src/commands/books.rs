@@ -1,0 +1,132 @@
+use std::path::PathBuf;
+
+use tauri::State;
+
+use crate::db::models::{BookSummary, PageItem, ReadingStateItem};
+use crate::db::repo_books;
+use crate::error::{AppError, AppResult};
+use crate::media::{importer, reveal};
+use crate::state::AppState;
+
+#[tauri::command]
+pub fn list_books(state: State<'_, AppState>) -> AppResult<Vec<BookSummary>> {
+    repo_books::list_books(&state.db)
+}
+
+#[tauri::command]
+pub fn import_book_folder(
+    state: State<'_, AppState>,
+    path: String,
+    language_hint: Option<String>,
+    sfx_policy: Option<String>,
+) -> AppResult<BookSummary> {
+    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
+    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    importer::import_folder(&state.db, &PathBuf::from(path), lang, sfx)
+}
+
+#[tauri::command]
+pub fn import_book_archive(
+    state: State<'_, AppState>,
+    path: String,
+    language_hint: Option<String>,
+    sfx_policy: Option<String>,
+) -> AppResult<BookSummary> {
+    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
+    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    importer::import_archive(&state.db, &PathBuf::from(path), lang, sfx)
+}
+
+#[tauri::command]
+pub fn import_book_pdf(
+    state: State<'_, AppState>,
+    path: String,
+    language_hint: Option<String>,
+    sfx_policy: Option<String>,
+) -> AppResult<BookSummary> {
+    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
+    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    importer::import_pdf(&state.db, &PathBuf::from(path), lang, sfx)
+}
+
+#[tauri::command]
+pub fn import_book_images(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    language_hint: Option<String>,
+    sfx_policy: Option<String>,
+) -> AppResult<BookSummary> {
+    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
+    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    importer::import_images(&state.db, &path_bufs, lang, sfx)
+}
+
+#[tauri::command]
+pub fn list_book_pages(state: State<'_, AppState>, book_id: String) -> AppResult<Vec<PageItem>> {
+    repo_books::list_pages(&state.db, &book_id)
+}
+
+#[tauri::command]
+pub fn update_book_options(
+    state: State<'_, AppState>,
+    book_id: String,
+    language_hint: String,
+    sfx_policy: String,
+) -> AppResult<()> {
+    repo_books::update_book_options(&state.db, book_id, language_hint, sfx_policy)
+}
+
+#[tauri::command]
+pub fn delete_book(state: State<'_, AppState>, book_id: String) -> AppResult<()> {
+    repo_books::delete_book(&state.db, book_id)
+}
+
+#[tauri::command]
+pub fn get_reading_state(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> AppResult<ReadingStateItem> {
+    repo_books::get_reading_state(&state.db, &book_id)
+}
+
+#[tauri::command]
+pub fn save_reading_state(
+    state: State<'_, AppState>,
+    reading_state: ReadingStateItem,
+) -> AppResult<()> {
+    repo_books::save_reading_state(&state.db, reading_state)
+}
+
+#[tauri::command]
+pub fn reveal_book_source(
+    state: State<'_, AppState>,
+    book_id: String,
+    page_id: Option<String>,
+) -> AppResult<()> {
+    let book = repo_books::get_book_summary(&state.db, &book_id)?
+        .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
+
+    if let Some(pid) = page_id {
+        let pages = repo_books::list_pages(&state.db, &book_id)?;
+        if let Some(page) = pages.into_iter().find(|p| p.id == pid) {
+            if book.source_type == "folder" {
+                let target = PathBuf::from(&book.source_path).join(&page.rel_path);
+                return reveal::reveal_path(&target);
+            }
+            if book.source_type == "images" {
+                return reveal::reveal_path(&PathBuf::from(&page.rel_path));
+            }
+        }
+    }
+
+    if book.source_type == "images" {
+        let pages = repo_books::list_pages(&state.db, &book_id)?;
+        if let Some(first) = pages.first() {
+            return reveal::reveal_path(&PathBuf::from(&first.rel_path));
+        }
+        return Err(AppError::NotFound("散图集合没有可定位的页面".to_string()));
+    }
+
+    reveal::reveal_path(&PathBuf::from(&book.source_path))
+}

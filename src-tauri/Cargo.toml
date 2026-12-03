@@ -1,0 +1,37 @@
+[package]
+name = "new-manga-v2"
+version = "0.1.0"
+description = "New Manga v2 - 单进程漫画翻译与精修桌面工作台"
+authors = ["New Manga Contributors"]
+edition = "2021"
+
+[lib]
+name = "new_manga_v2_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+r2d2 = "0.8"
+r2d2_sqlite = "0.25"
+keyring = { version = "3", features = ["windows-native"] }
+zip = "2"
+imagesize = "0.13"
+lopdf = "0.34"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+directories = "5"
+thiserror = "2"
+natord = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[features]
+default = []
+cuda = []

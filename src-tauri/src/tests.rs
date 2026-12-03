@@ -1,0 +1,175 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
+
+use crate::ai::registry::scan_models_dir;
+use crate::db::backup::{create_backup, restore_backup};
+use crate::db::paths::AppPaths;
+use crate::db::repo_books::{delete_book, list_books, list_pages};
+use crate::db::repo_settings::list_prompt_templates;
+use crate::db::DbManager;
+use crate::media::importer::{import_archive, import_folder, import_images};
+use crate::media::reader::read_clean_or_raw;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nmv2-test-{name}-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 生成合法的 1x1 像素 PNG 字节流
+fn tiny_png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+}
+
+#[test]
+fn test_wal_schema_and_builtin_templates() {
+    let root = temp_dir("schema");
+    let paths = AppPaths::from_root(root.clone(), false).unwrap();
+    let db = Arc::new(DbManager::open(paths).unwrap());
+
+    let mode: String = db
+        .read(|c| Ok(c.query_row("PRAGMA journal_mode;", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "wal");
+
+    let templates = list_prompt_templates(&db).unwrap();
+    assert!(templates.len() >= 3);
+    assert!(templates.iter().any(|t| t.name == "日漫自然口语" && t.is_builtin));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn test_readonly_imports_and_safe_delete() {
+    let root = temp_dir("import");
+    let src_dir = root.join("src_manga");
+    fs::create_dir_all(&src_dir).unwrap();
+    let img1 = src_dir.join("001.png");
+    let img2 = src_dir.join("002.png");
+    fs::write(&img1, tiny_png()).unwrap();
+    fs::write(&img2, tiny_png()).unwrap();
+
+    let zip_path = root.join("chapter.zip");
+    {
+        let mut zip = ZipWriter::new(File::create(&zip_path).unwrap());
+        zip.start_file("01.png", SimpleFileOptions::default()).unwrap();
+        zip.write_all(&tiny_png()).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let paths = AppPaths::from_root(root.join("appdata"), false).unwrap();
+    let db = DbManager::open(paths).unwrap();
+
+    let folder_book = import_folder(&db, &src_dir, "ja".into(), "skip".into()).unwrap();
+    assert_eq!(folder_book.page_count, 2);
+
+    let zip_book = import_archive(&db, &zip_path, "auto".into(), "skip".into()).unwrap();
+    assert_eq!(zip_book.source_type, "zip");
+    assert_eq!(zip_book.page_count, 1);
+
+    let imgs_book = import_images(&db, &[img1.clone()], "ko".into(), "translate".into()).unwrap();
+    assert!(imgs_book.source_path.starts_with("images://"));
+
+    // 删书不删原图
+    delete_book(&db, folder_book.id).unwrap();
+    assert!(img1.is_file() && img2.is_file());
+    assert_eq!(list_books(&db).unwrap().len(), 2);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn test_backup_restore_and_corrupt_rejection() {
+    let root = temp_dir("backup");
+    let src_dir = root.join("manga");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(src_dir.join("p1.png"), tiny_png()).unwrap();
+
+    let paths = AppPaths::from_root(root.join("appdata"), false).unwrap();
+    let db = DbManager::open(paths.clone()).unwrap();
+
+    let book = import_folder(&db, &src_dir, "auto".into(), "skip".into()).unwrap();
+    let snap = create_backup(&db, false, "backup").unwrap();
+
+    // 删除书籍后恢复备份，书籍应重新出现
+    delete_book(&db, book.id.clone()).unwrap();
+    assert!(list_books(&db).unwrap().is_empty());
+
+    restore_backup(&db, &snap.filename).unwrap();
+    assert_eq!(list_books(&db).unwrap().len(), 1);
+
+    // 构造损坏备份包应被 integrity_check 拦截
+    let bad_zip = paths.backups_dir.join("bad.zip");
+    {
+        let mut zip = ZipWriter::new(File::create(&bad_zip).unwrap());
+        zip.start_file("library.sqlite", SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"not a sqlite file").unwrap();
+        zip.finish().unwrap();
+    }
+    assert!(restore_backup(&db, "bad.zip").is_err());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn test_models_scan_and_clean_cache_fallback() {
+    let root = temp_dir("models");
+    let paths = AppPaths::from_root(root.join("appdata"), false).unwrap();
+
+    let det_dir = paths.models_dir.join("detector").join("rfdetr-test");
+    fs::create_dir_all(&det_dir).unwrap();
+    fs::write(det_dir.join("weights.onnx"), b"dummy").unwrap();
+    fs::write(
+        det_dir.join("model.json"),
+        r#"{"id":"rfdetr-test","name":"RF-DETR Test","task":"detector","backend":"ort","arch":"rfdetr_seg","files":[{"role":"weights","path":"weights.onnx"}]}"#,
+    )
+    .unwrap();
+
+    let bad_dir = paths.models_dir.join("ocr").join("bad-backend");
+    fs::create_dir_all(&bad_dir).unwrap();
+    fs::write(
+        bad_dir.join("model.json"),
+        r#"{"id":"bad","name":"Bad","task":"ocr","backend":"pytorch_raw","arch":"x","files":[]}"#,
+    )
+    .unwrap();
+
+    let scanned = scan_models_dir(&paths.models_dir).unwrap();
+    assert_eq!(scanned.len(), 2);
+    assert!(scanned.iter().any(|m| m.id == "rfdetr-test" && m.weights_ready));
+    assert!(scanned.iter().any(|m| m.id == "bad" && !m.weights_ready));
+
+    // 验证 clean 缓存缺失时优雅回退原图
+    let src_dir = root.join("manga");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(src_dir.join("01.png"), tiny_png()).unwrap();
+    let db = DbManager::open(paths).unwrap();
+    let book = import_folder(&db, &src_dir, "auto".into(), "skip".into()).unwrap();
+    let pages = list_pages(&db, &book.id).unwrap();
+    let page_id = pages[0].id.clone();
+
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE pages SET clean_image_path = 'cache/clean/missing/01.png' WHERE id = ?1",
+            rusqlite::params![page_id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let payload = read_clean_or_raw(&db, &pages[0].id).unwrap();
+    assert_eq!(payload.bytes, tiny_png());
+
+    let _ = fs::remove_dir_all(root);
+}

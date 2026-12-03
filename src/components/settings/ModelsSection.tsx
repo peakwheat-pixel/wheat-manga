@@ -1,0 +1,77 @@
+import { FolderOpen, RefreshCw } from 'lucide-react';
+import { Badge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
+import type { ModelPluginInfo } from '@/lib/types';
+import { formatBytes } from '@/lib/utils';
+
+interface ModelsSectionProps {
+  modelsDir: string;
+  models: ModelPluginInfo[];
+  onRefresh: () => void;
+  onOpenDir: () => void;
+}
+
+const TASK_LABELS: Record<string, string> = {
+  detector: '检测 (detector)',
+  ocr: '识别 (ocr)',
+  inpaint: '擦除 (inpaint)',
+  upscale: '超分 (upscale)',
+};
+
+export function ModelsSection({
+  modelsDir,
+  models,
+  onRefresh,
+  onOpenDir,
+}: ModelsSectionProps) {
+  return (
+    <Card className="p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--ink)]">外置模型插件（models/）</h2>
+          <p className="mt-1 text-xs text-[var(--ink-muted)] break-all">{modelsDir}</p>
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={onOpenDir}>
+            <FolderOpen className="h-3.5 w-3.5" />
+            打开目录
+          </Button>
+          <Button size="sm" variant="secondary" onClick={onRefresh}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            重新扫描
+          </Button>
+        </div>
+      </div>
+
+      {models.length === 0 ? (
+        <div className="mt-4 rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg)] p-4 text-xs text-[var(--ink-muted)]">
+          暂未扫描到外置模型。阶段 2 将在对应子目录放入 <code className="font-mono">model.json</code> 与权重文件后自动识别。
+        </div>
+      ) : (
+        <div className="mt-4 grid gap-3 md:grid-cols-2">
+          {models.map((m) => (
+            <div
+              key={`${m.task}-${m.id}`}
+              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-medium text-[var(--ink)]">{m.name}</div>
+                <Badge tone={m.weights_ready ? 'success' : 'danger'}>
+                  {m.weights_ready ? '权重就绪' : '异常/缺失'}
+                </Badge>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs text-[var(--ink-muted)]">
+                <Badge tone="neutral">{TASK_LABELS[m.task] ?? m.task}</Badge>
+                <Badge tone="accent">{m.backend}</Badge>
+                <span>{m.arch}</span>
+                {m.total_bytes > 0 && <span>· {formatBytes(m.total_bytes)}</span>}
+              </div>
+              {m.error && <p className="mt-2 text-xs text-[var(--danger)]">{m.error}</p>}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
