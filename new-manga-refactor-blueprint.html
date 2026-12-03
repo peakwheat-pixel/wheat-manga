@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>New Manga 重构蓝图（原项目二次审核终稿）：单进程 Rust + React 架构与日韩双轨流水线</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+/*
+  tier: Utilitarian (Post-Repo Deep-Audit Final Engineering & Architecture Refactoring Blueprint)
+  hero: Compact answer-first hero + 3-column open metric strip
+  sections: Architecture SVG -> Finalized Tech Stack & 2026 Model Matrix -> 7-Stage Parallel Pipeline SVG -> Pluggable models/, Parity Bench & Original-Repo Audited Safeguards -> AI-Friendly Directory & 4-Phase Roadmap -> Copy-Ready Audited AGENTS.md v2 -> Sources
+  fonts: Plus Jakarta Sans + Noto Sans SC (display/body), JetBrains Mono (data/code/ticks)
+  palette: Crisp White (#FFFFFF) + Deep Slate Ink (#0F172A) + Cobalt Accent (#1D4ED8 / #1E3A8A) + Emerald Accent-2 (#059669 / #065F46)
+  image radius: 0px (clean geometric diagrams)
+  emphasis moment: 3-item open metric strip under hero deck
+  signature element: 7-Stage Parallel Fork Pipeline & Candle Dynamic LaMa SVG
+  charts: 2 static inline SVG architecture & pipeline diagrams
+*/
+:root {
+  --paper: #FFFFFF;
+  --ink: #0F172A;
+  --ink2: #334155;
+  --mute: #475569;
+  --hair: #CBD5E1;
+  --accent: #1D4ED8;
+  --accent-text: #1E3A8A;
+  --accent-2: #059669;
+  --accent-2-text: #065F46;
+  --band: #F4F6F8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  width: 100%;
+  padding: 56px clamp(24px, 9vw, 112px) 88px;
+}
+
+.grid-12 {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.col-full { grid-column: 1 / -1; }
+.col-1-4 { grid-column: 1 / span 4; }
+.col-5-12 { grid-column: 5 / span 8; }
+.col-1-6 { grid-column: 1 / span 6; }
+.col-7-12 { grid-column: 7 / span 6; }
+
+@media (max-width: 860px) {
+  .col-1-4, .col-5-12, .col-1-6, .col-7-12 {
+    grid-column: 1 / -1;
+  }
+}
+
+.measure {
+  max-width: 68ch;
+}
+
+h1 {
+  margin: 0 0 18px;
+  font-size: clamp(34px, 4.2vw, 50px);
+  line-height: 1.18;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  color: var(--ink);
+}
+
+.deck {
+  margin: 0 0 36px;
+  font-size: 18px;
+  line-height: 1.65;
+  color: var(--ink2);
+  max-width: 66ch;
+}
+
+.metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--hair);
+  padding: 24px 0;
+  margin-bottom: 56px;
+}
+
+@media (max-width: 720px) {
+  .metrics-strip {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+}
+
+.metric-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: clamp(28px, 3vw, 38px);
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+.metric-num.green {
+  color: var(--accent-2-text);
+}
+
+.metric-desc {
+  margin-top: 6px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink2);
+}
+
+section {
+  margin-top: 64px;
+}
+
+section.first-sec {
+  margin-top: 0;
+}
+
+h2 {
+  margin: 0 0 18px;
+  font-size: clamp(24px, 2.5vw, 30px);
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  padding-top: 20px;
+  border-top: 1px solid var(--hair);
+}
+
+h3 {
+  margin: 24px 0 10px;
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+p {
+  margin: 0 0 16px;
+  color: var(--ink2);
+}
+
+p strong {
+  color: var(--ink);
+}
+
+a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+
+a:hover {
+  color: var(--accent);
+}
+
+figure {
+  margin: 28px 0 32px;
+  padding: 0;
+}
+
+.fig-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0 0 12px;
+  line-height: 1.4;
+}
+
+figcaption {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--mute);
+  line-height: 1.5;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 20px 0 28px;
+  font-size: 15px;
+}
+
+thead th {
+  font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--mute);
+  padding: 10px 14px 10px 0;
+  border-bottom: 2px solid var(--ink);
+  white-space: nowrap;
+}
+
+tbody td {
+  padding: 14px 14px 14px 0;
+  border-bottom: 1px solid var(--hair);
+  vertical-align: top;
+  color: var(--ink2);
+}
+
+tbody td:first-child {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+ul.clean-list {
+  margin: 10px 0 20px;
+  padding-left: 20px;
+  color: var(--ink2);
+}
+
+ul.clean-list li {
+  margin-bottom: 10px;
+}
+
+ul.clean-list li strong {
+  color: var(--ink);
+}
+
+.band {
+  margin: 56px calc(clamp(24px, 9vw, 112px) * -1) 0;
+  padding: 44px clamp(24px, 9vw, 112px);
+  background: var(--band);
+  border-top: 1px solid var(--hair);
+  border-bottom: 1px solid var(--hair);
+}
+
+.band h2 {
+  border-top: none;
+  padding-top: 0;
+}
+
+.spec-pre {
+  margin: 18px 0 0;
+  padding: 18px 0 18px 20px;
+  border-left: 3px solid var(--accent);
+  font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+ol.sources-list {
+  margin: 14px 0 0;
+  padding-left: 22px;
+  font-size: 14px;
+  color: var(--ink2);
+}
+
+ol.sources-list li {
+  margin-bottom: 8px;
+}
+
+.tree-pre {
+  margin: 8px 0 0;
+  padding: 14px 0 14px 18px;
+  border-left: 2px solid var(--hair);
+  font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre;
+  overflow-x: auto;
+}
+</style>
+</head>
+<body>
+<main>
+
+  <header>
+    <h1>New Manga 重构蓝图（原项目二次审核终稿）：单进程 Rust + React 架构与日韩双轨流水线</h1>
+    <p class="deck">结合原项目源码二次深读后的无冲突终稿。单进程 Tauri 2（Rust）直驱 RTX 5070 Ti：检测与 OCR 走 <span class="mono">ort</span>（ONNX CUDA），擦除走 <span class="mono">candle</span> 原生动态 <span class="mono">lama-manga.safetensors</span>，翻译外接 OpenAI 兼容 API（推荐 Qwen 3.5 / Gemma 4），并完整继承原项目经过实战验证的<strong>双独立锁、精修问题打点、Prompt 模板、中文避头尾断行、多格式导出、SQLite WAL 并发防互锁与轻量整库备份</strong>。</p>
+  </header>
+
+  <div class="metrics-strip">
+    <div>
+      <div class="metric-num">3 &rarr; 1</div>
+      <div class="metric-desc">进程收拢为单进程 Tauri 2，数据目录独立于 <span class="mono">%APPDATA%\NewMangaV2</span>，强制 WAL + <span class="mono">busy_timeout=15000</span> 杜绝并发锁死。</div>
+    </div>
+    <div>
+      <div class="metric-num green">ort + candle</div>
+      <div class="metric-desc">Cargo 默认纯 CPU 秒编 UI，阶段 2 开启 <span class="mono">--features cuda</span> 启用双引擎 GPU 加速，显存协同释放。</div>
+    </div>
+    <div>
+      <div class="metric-num">100% WYSIWYG</div>
+      <div class="metric-desc">前端统一光栅化导出 <span class="mono">PNG/JPEG/WebP</span> 与双层 PDF，配译文/擦除双独立锁、问题打点与 <span class="mono">Ctrl+Z</span> 撤销栈。</div>
+    </div>
+  </div>
+
+  <section class="first-sec">
+    <h2>拆掉三进程串行管道，保留原项目真金资产</h2>
+    <p class="measure">现有项目之所以“连接慢、操作卡”，根因在于 <a href="https://drive.google.com/file/d/1FFRPVHcYFUzTTRG5XssbAMQVUH1FI330/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">HostRuntime.cs</a> 串行拉起两个 Python Sidecar 并用单锁 <span class="mono">_readerIoGate</span> 挤占 JSON 管道，外加 83 个跨进程冻结命令与 HMAC 授权层。重构后，我们彻底砍掉多进程与 14 层历史迁移包袱，把所有数据库、原图解码与 GPU 推理收拢进 Rust 单进程，同时保留原项目在精修体验与数据安全上踩坑总结出的核心设计。</p>
+
+    <figure>
+      <div class="fig-title">从三进程串行管道精简为单进程原生架构，彻底消除连接与传输瓶颈</div>
+      <svg viewBox="0 0 700 390" width="100%" role="img" aria-label="旧架构与新架构对比图">
+        <text x="12" y="24" font-family="Plus Jakarta Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#475569">旧架构：三进程串行 + 单锁 JSON 管道（连接慢、易卡死）</text>
+
+        <rect x="12" y="40" width="150" height="72" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.5"/>
+        <text x="87" y="68" text-anchor="middle" font-size="14" font-weight="700" fill="#0F172A">Avalonia UI (C#)</text>
+        <text x="87" y="92" text-anchor="middle" font-size="12" fill="#475569">178KB 纯代码拼接</text>
+
+        <line x1="162" y1="76" x2="206" y2="76" stroke="#94A3B8" stroke-width="1.5"/>
+        <polygon points="206,71 216,76 206,81" fill="#94A3B8"/>
+
+        <rect x="216" y="40" width="170" height="72" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.5"/>
+        <text x="301" y="68" text-anchor="middle" font-size="14" font-weight="700" fill="#0F172A">HostRuntime 排他锁</text>
+        <text x="301" y="92" text-anchor="middle" font-size="12" fill="#475569">stdio JSON 单行道</text>
+
+        <line x1="386" y1="62" x2="432" y2="62" stroke="#94A3B8" stroke-width="1.5"/>
+        <polygon points="432,57 442,62 432,67" fill="#94A3B8"/>
+        <line x1="386" y1="92" x2="432" y2="92" stroke="#94A3B8" stroke-width="1.5"/>
+        <polygon points="432,87 442,92 432,97" fill="#94A3B8"/>
+
+        <rect x="442" y="38" width="246" height="34" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.5"/>
+        <text x="565" y="60" text-anchor="middle" font-size="13" fill="#0F172A">core_service.exe (499KB · GIL/CPU)</text>
+
+        <rect x="442" y="80" width="246" height="34" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.5"/>
+        <text x="565" y="102" text-anchor="middle" font-size="13" fill="#0F172A">host_bridge.exe + Torch Worker (Base64)</text>
+
+        <line x1="12" y1="146" x2="688" y2="146" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 4"/>
+
+        <text x="12" y="178" font-family="Plus Jakarta Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#1E3A8A">新架构：Tauri 2 单进程原生引擎（亚秒启动、并发无锁卡顿）</text>
+
+        <rect x="12" y="198" width="676" height="176" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="2"/>
+
+        <rect x="30" y="220" width="210" height="132" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.5"/>
+        <text x="135" y="250" text-anchor="middle" font-size="15" font-weight="700" fill="#1E3A8A">React + Tailwind UI</text>
+        <text x="135" y="276" text-anchor="middle" font-size="13" fill="#334155">shadcn/ui + 避头尾断行</text>
+        <text x="135" y="300" text-anchor="middle" font-size="13" fill="#334155">60fps 画布 + 问题打点</text>
+        <text x="135" y="324" text-anchor="middle" font-size="13" fill="#334155">统一光栅化 (PNG/JPG/WebP)</text>
+
+        <line x1="240" y1="264" x2="314" y2="264" stroke="#1D4ED8" stroke-width="2"/>
+        <polygon points="314,259 324,264 314,269" fill="#1D4ED8"/>
+        <text x="282" y="252" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" fill="#1E3A8A">IPC 命令</text>
+
+        <line x1="324" y1="306" x2="250" y2="306" stroke="#059669" stroke-width="2"/>
+        <polygon points="250,301 240,306 250,311" fill="#059669"/>
+        <text x="282" y="328" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" fill="#065F46">nm:// 直读图</text>
+
+        <rect x="324" y="220" width="346" height="132" fill="#F0FDF4" stroke="#059669" stroke-width="1.5"/>
+        <text x="497" y="248" text-anchor="middle" font-size="15" font-weight="700" fill="#065F46">Rust 核心进程（零 Sidecar）</text>
+
+        <rect x="342" y="264" width="146" height="34" fill="#FFFFFF" stroke="#059669" stroke-width="1"/>
+        <text x="415" y="286" text-anchor="middle" font-size="13" fill="#0F172A">SQLite WAL + 备份</text>
+
+        <rect x="504" y="264" width="148" height="34" fill="#FFFFFF" stroke="#059669" stroke-width="1"/>
+        <text x="578" y="286" text-anchor="middle" font-size="13" fill="#0F172A">ort + candle (CUDA)</text>
+
+        <rect x="342" y="308" width="146" height="34" fill="#FFFFFF" stroke="#059669" stroke-width="1"/>
+        <text x="415" y="330" text-anchor="middle" font-size="13" fill="#0F172A">条漫切片 + 颜色分析</text>
+
+        <rect x="504" y="308" width="148" height="34" fill="#FFFFFF" stroke="#059669" stroke-width="1"/>
+        <text x="578" y="330" text-anchor="middle" font-size="13" fill="#0F172A">reqwest + Prompt 模板</text>
+      </svg>
+      <figcaption>图 1：架构收拢对比。来源：基于现有仓库 HostRuntime.cs、connection.py 与 Tauri 2 进程模型整理。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>最终锁定技术栈与 2026 模型选型矩阵</h2>
+    <p class="measure">所有视觉模型统一外置在 <span class="mono">models/</span> 目录按插件加载；本地推理采用“<strong><span class="mono">ort</span> 负责检测与 OCR（ONNX） + <span class="mono">candle</span> 负责动态分辨率 LaMa（SafeTensors）</strong>”分工，总显存占用仅约 3–4 GB，为外部 Ollama（Qwen 3.5-9B）留出充足空间（RTX 5070 Ti 16GB）：</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>模块 / 环节</th>
+          <th>主力定稿（默认）</th>
+          <th>可选备选 / 过渡衔接</th>
+          <th>选型依据与审核补齐点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>宿主、安全与导出</td>
+          <td><span class="mono">Tauri 2 (Rust)</span> + <span class="mono">React 19 + Tailwind + shadcn/ui</span> + <span class="mono">keyring</span></td>
+          <td>系统字体 + 外置 <span class="mono">fonts/</span> 目录；整库 <span class="mono">.zip</span> 一键备份</td>
+          <td>API Key 存入 Windows 凭据库；前端统一光栅化支持 <span class="mono">PNG / JPEG / WebP</span> 与双层可检索 PDF，100% 所见即所得。</td>
+        </tr>
+        <tr>
+          <td>文本检测 + 掩膜</td>
+          <td><a href="https://huggingface.co/ShiniShiho/koharu-layout-rfdetr-seg-2xl-1152-onnx" target="_blank" rel="noopener noreferrer"><span class="mono">koharu-layout-rfdetr-seg-2xl-1152-onnx</span></a>（<span class="mono">ort</span> CUDA）</td>
+          <td><a href="https://huggingface.co/Kiznavierr/koharu-layout-rfdetr-seg-2xl-1152-onnx-fp16" target="_blank" rel="noopener noreferrer">FP16 版</a>；<a href="https://huggingface.co/ogkalu/comic-text-and-bubble-detector" target="_blank" rel="noopener noreferrer"><span class="mono">ogkalu RT-DETR-v2</span></a> + <a href="https://github.com/dmMaze/comic-text-detector" target="_blank" rel="noopener noreferrer"><span class="mono">CTD</span></a></td>
+          <td>统一输出 <span class="mono">in_bubble</span> 与拟声词标记（继承原项目 <span class="mono">sfx_policy = SKIP</span> 默认跳过拟声词，可一键开启），并用 <span class="mono">panel</span> 排序。</td>
+        </tr>
+        <tr>
+          <td>日/韩双语 OCR</td>
+          <td>目标主力：<a href="https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova" target="_blank" rel="noopener noreferrer"><span class="mono">Hayai OCR v2.7 Supernova</span></a>（导出 ONNX，<span class="mono">ort</span> CUDA）</td>
+          <td>阶段 2 快速起跑：现成 <a href="https://huggingface.co/bixii/hayai-ocr-v2.5-nova-onnx" target="_blank" rel="noopener noreferrer"><span class="mono">v2.5 Nova ONNX</span></a> / <a href="https://huggingface.co/azeranex/kemolate-ocr" target="_blank" rel="noopener noreferrer"><span class="mono">Kemolate</span></a>；极速日漫：<a href="https://huggingface.co/muscgab/manga-ocr-nar-small/blob/81ff4f3313263d1da349946a9dd20d14e0fb0e66/README.md" target="_blank" rel="noopener noreferrer"><span class="mono">manga-ocr-nar-small</span></a></td>
+          <td>先用现成 <span class="mono">v2.5 ONNX</span> 快速跑通 Rust 推理链路，再导出 <span class="mono">v2.7</span> 并过对拍无缝替换，避免起步卡在导出环节。</td>
+        </tr>
+        <tr>
+          <td>擦除与修复（方案 B）</td>
+          <td><strong>Rust <span class="mono">candle</span> (CUDA) 直跑 <a href="https://huggingface.co/mayocream/lama-manga/blob/main/lama-manga.safetensors" target="_blank" rel="noopener noreferrer"><span class="mono">lama-manga.safetensors</span></a>（默认全走动态 LaMa）</strong></td>
+          <td>可选「自动模式」/「纯色快填」；精修按需接入 <a href="https://koharu.rs/models/vision" target="_blank" rel="noopener noreferrer">FLUX.3 Klein / Qwen-Image 2.1 Turbo</a></td>
+          <td>绕开 ONNX FFT 坑，原生支持动态分辨率；默认关闭纯色快填杜绝误遮跨画面文字，Cargo 通过可选 <span class="mono">cuda</span> feature 隔离编译。</td>
+        </tr>
+        <tr>
+          <td>翻译（外接 API）</td>
+          <td><span class="mono">reqwest</span> 统一外接 OpenAI 兼容 API（本地推荐 <strong><a href="https://qwen.ai/blog?id=qwen3.5" target="_blank" rel="noopener noreferrer">Qwen 3.5-9B</a></strong> via Ollama / <span class="mono">llama-server</span>）</td>
+          <td>本地备选：<strong>Gemma 4 12B / 26B-A4B</strong>、纯日漫 <span class="mono">Sakura</span>；云端：DeepSeek / Gemini / GPT</td>
+          <td>不内置 GGUF 引擎；继承原项目 <strong>Prompt 模板管理</strong>（日漫自然口语 / 韩漫现代条漫 / 直译校对），支持 VLM 看图纠错。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>融合 7 阶段并行流水线：默认动态 LaMa + 统一 `in_bubble` 自动路由</h2>
+    <p class="measure">针对“日漫整卷翻完再精修”与“韩漫超长条漫”两个核心场景，新流水线融合了颜色分析、整卷术语表/禁翻表、Prompt 模板、逐页断点落盘、双独立锁保护与精修问题打点。所有检测插件统一输出 <span class="mono">in_bubble</span> 与拟声词标志，供擦除层与翻译层无冲突消费。</p>
+
+    <figure>
+      <div class="fig-title">先统一提取全卷术语与配色，再并行推进外接 LLM 翻译与 Candle 动态 LaMa 擦除</div>
+      <svg viewBox="0 0 700 468" width="100%" role="img" aria-label="7 阶段并行流水线与 Candle 动态 LaMa 擦除示意图">
+        <rect x="16" y="16" width="192" height="64" fill="#F8FAFC" stroke="#0F172A" stroke-width="1.5"/>
+        <text x="112" y="42" text-anchor="middle" font-size="14" font-weight="700" fill="#0F172A">1. 整卷 / 条漫输入</text>
+        <text x="112" y="64" text-anchor="middle" font-size="12" fill="#475569">长图 h/w &gt; 4 自动 1152px 切片</text>
+
+        <line x1="208" y1="48" x2="242" y2="48" stroke="#0F172A" stroke-width="1.5"/>
+        <polygon points="242,43 252,48 242,53" fill="#0F172A"/>
+
+        <rect x="252" y="16" width="196" height="64" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.5"/>
+        <text x="350" y="42" text-anchor="middle" font-size="14" font-weight="700" fill="#1E3A8A">2. 检测 + 掩膜 (ort)</text>
+        <text x="350" y="64" text-anchor="middle" font-size="12" fill="#334155">分镜排序 · in_bubble · SFX 过滤</text>
+
+        <line x1="448" y1="48" x2="482" y2="48" stroke="#0F172A" stroke-width="1.5"/>
+        <polygon points="482,43 492,48 482,53" fill="#0F172A"/>
+
+        <rect x="492" y="16" width="192" height="64" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.5"/>
+        <text x="588" y="42" text-anchor="middle" font-size="14" font-weight="700" fill="#1E3A8A">3. 日/韩 OCR + 颜色</text>
+        <text x="588" y="64" text-anchor="middle" font-size="12" fill="#334155">Hayai ONNX + 采样字色/描边</text>
+
+        <line x1="588" y1="80" x2="588" y2="104" stroke="#0F172A" stroke-width="1.5"/>
+        <line x1="350" y1="104" x2="588" y2="104" stroke="#0F172A" stroke-width="1.5"/>
+        <line x1="350" y1="104" x2="350" y2="118" stroke="#0F172A" stroke-width="1.5"/>
+        <polygon points="345,118 350,128 355,118" fill="#0F172A"/>
+
+        <rect x="76" y="128" width="548" height="54" fill="#FFFBEB" stroke="#B45309" stroke-width="1.5"/>
+        <text x="350" y="152" text-anchor="middle" font-size="14" font-weight="700" fill="#78350F">4. 整卷术语提取 + 书籍约束（术语表 / 禁翻表 / Prompt 模板）</text>
+        <text x="350" y="172" text-anchor="middle" font-size="12" fill="#78350F">整卷模式：汇总全卷高频人名专词，支持 10 秒快速确认后再并发翻译（亦可选流式自动推进）</text>
+
+        <line x1="350" y1="182" x2="350" y2="206" stroke="#0F172A" stroke-width="1.5"/>
+        <line x1="174" y1="206" x2="524" y2="206" stroke="#0F172A" stroke-width="1.5"/>
+        <line x1="174" y1="206" x2="174" y2="226" stroke="#1D4ED8" stroke-width="2"/>
+        <polygon points="169,226 174,236 179,226" fill="#1D4ED8"/>
+        <line x1="524" y1="206" x2="524" y2="226" stroke="#059669" stroke-width="2"/>
+        <polygon points="519,226 524,236 529,226" fill="#059669"/>
+
+        <text x="350" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="500" fill="#0F172A">并行分叉（外接 API 翻译 || Candle 擦除 · 各自跳过对应锁定框）</text>
+
+        <rect x="16" y="236" width="316" height="118" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.5"/>
+        <text x="174" y="262" text-anchor="middle" font-size="15" font-weight="700" fill="#1E3A8A">5A. 上下文翻译（外接 API）</text>
+        <text x="34" y="288" font-size="13" fill="#334155">&bull; 本地 Ollama (Qwen 3.5 / Gemma 4) 或云端</text>
+        <text x="34" y="312" font-size="13" fill="#334155">&bull; 注入 Prompt 模板、术语表与 3–5 页窗口</text>
+        <text x="34" y="336" font-size="13" fill="#334155">&bull; 高质量档：附编号框原图，VLM 自动纠错</text>
+
+        <rect x="364" y="236" width="320" height="118" fill="#F0FDF4" stroke="#059669" stroke-width="1.5"/>
+        <text x="524" y="262" text-anchor="middle" font-size="15" font-weight="700" fill="#065F46">5B. Candle 动态 LaMa 擦除路由</text>
+        <text x="382" y="288" font-size="13" fill="#334155">默认：全走 lama-manga.safetensors 动态尺寸</text>
+        <text x="382" y="312" font-size="13" fill="#334155">自动：仅 in_bubble 且低方差快填，余走 LaMa</text>
+        <text x="382" y="336" font-size="13" fill="#334155">精修按需：手动框选触发生成式重绘</text>
+
+        <line x1="174" y1="354" x2="174" y2="380" stroke="#1D4ED8" stroke-width="1.5"/>
+        <line x1="524" y1="354" x2="524" y2="380" stroke="#059669" stroke-width="1.5"/>
+        <line x1="174" y1="380" x2="524" y2="380" stroke="#0F172A" stroke-width="1.5"/>
+        <line x1="350" y1="380" x2="350" y2="394" stroke="#0F172A" stroke-width="1.5"/>
+        <polygon points="345,394 350,404 355,394" fill="#0F172A"/>
+
+        <rect x="36" y="404" width="628" height="54" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+        <text x="350" y="428" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">6–7. 自动排版 + 逐页 WAL 落盘（断点续传）&rarr; 精修工作台</text>
+        <text x="350" y="448" text-anchor="middle" font-size="12" fill="#CBD5E1">译文/擦除双独立锁 · 问题打点 · 避头尾断行 · 统一光栅化导出 PNG/JPEG/WebP/双层 PDF</text>
+      </svg>
+      <figcaption>图 2：原项目二次审核终稿版 7 阶段并行流水线，所有检测插件统一输出 in_bubble 与拟声词标志。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>外置插件目录、对拍闭环与原项目审核补齐项</h2>
+    <div class="grid-12">
+      <div class="col-1-6">
+        <h3>1. 独立 <span class="mono">models/</span> &amp; <span class="mono">fonts/</span> 目录</h3>
+        <p>所有权重与自定义漫画字体均与软件本体解耦，存放在独立数据目录 <span class="mono">%APPDATA%\NewMangaV2\</span>（或便携模式同级目录），软件升级不丢失，且彻底隔离老版本 <span class="mono">com.newmanga.desktop</span> 的书库。每个模型子目录仅需一个 <span class="mono">model.json</span> 声明元数据与后端类型（<span class="mono">ort</span> / <span class="mono">candle</span> / <span class="mono">http_plugin</span>），启动自动扫描注册。</p>
+        <pre class="tree-pre">%APPDATA%\NewMangaV2\         # 与老版完全隔离的独立数据根
+├── library.sqlite            # WAL 书库：双锁/问题打点/Prompt/进度
+├── backups/                  # 轻量 .zip 整库备份与恢复前自动留底
+├── fonts/                    # 用户拖入自定义 .ttf/.otf 漫画字体
+└── models/                   # 外置热插拔模型目录
+    ├── detector/
+    │   ├── rfdetr-seg-2xl/   # model.json + rfdetr-seg-2xlarge.onnx
+    │   └── rtdetr-v2/        # model.json + rtdetr-v2-fixed.onnx
+    ├── ocr/
+    │   ├── hayai-v2.5-onnx/  # 阶段 2 现成起跑 ONNX
+    │   └── hayai-v2.7-onnx/  # 导出对拍达标后替换的主力
+    ├── inpaint/
+    │   └── lama-manga/       # model.json + lama-manga.safetensors
+    └── upscale/
+        └── realesrgan-x2/    # 可选超分 ONNX</pre>
+      </div>
+      <div class="col-7-12">
+        <h3>2. 二次审核补齐的 6 项原项目实战护栏</h3>
+        <ul class="clean-list">
+          <li><strong>SQLite 并发防互锁（源自旧版 <span class="mono">TASK-060</span>）</strong>：强制开启 <span class="mono">PRAGMA journal_mode=WAL</span>、<span class="mono">busy_timeout=15000</span> 并使用单写者通道或线程隔离连接池，杜绝 UI 与流水线同时写入导致页面卡死在 <span class="mono">running</span>。</li>
+          <li><strong>双独立锁 + 拟声词策略</strong>：拆分 <span class="mono">translation_locked</span>（译文锁）与 <span class="mono">inpaint_locked</span>（擦除锁）独立保护，重擦不丢译文、重译不丢修图；默认 <span class="mono">sfx_policy = SKIP</span> 跳过拟声词，设置中可一键开启。</li>
+          <li><strong>精修问题打点 + Prompt 模板</strong>：保留轻量 <span class="mono">issue_markers</span>（坐标/整页打点，支持 <span class="mono">open/resolved</span> 逐个消项）与 <span class="mono">prompt_templates</span>（内置日漫口语/韩漫条漫/直译校对 3 套模板且可自定义）。</li>
+          <li><strong>工作台微操作 + 多格式导出</strong>：补齐中文避头尾标点智能断行、合并气泡框、右键 <span class="mono">RevealSource</span> 打开原图目录与页面级 <span class="mono">Ctrl+Z</span> 撤销栈；前端统一光栅化支持 <span class="mono">PNG / JPEG / WebP</span> 与双层 PDF。</li>
+          <li><strong>整库一键备份与恢复</strong>：设置页提供轻量备份，调用 SQLite Online Backup API 导出单文件 <span class="mono">.zip</span>，恢复前自动留底当前库并跑 <span class="mono">PRAGMA integrity_check</span>。</li>
+          <li><strong>编译隔离、凭据安全与开发期对拍</strong>：默认纯 CPU 编译（阶段 2 用 <span class="mono">--features cuda</span>）、<span class="mono">keyring</span> 存 API Key、<span class="mono">tools/model-bench/</span> 15–20 页黄金集对拍原版 PyTorch。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>精简项目目录与四阶段验收路线图</h2>
+    <div class="grid-12">
+      <div class="col-1-6">
+        <p>严格执行三条 AI 编程防翻车铁律：<strong>单文件不超过 300 行</strong>、每次改完立刻跑 <span class="mono">cargo check</span> 与 <span class="mono">npm run typecheck</span>、仅保留 4 个一级页面（书架 / 工作台 / 阅读器 / 设置）与 1 套设计系统。</p>
+      </div>
+      <div class="col-7-12">
+        <pre class="tree-pre">new-manga-v2/
+├── AGENTS.md                 # AI 编程总规范（原项目二次审核终稿）
+├── tools/model-bench/        # 开发期 ONNX/SafeTensors 对拍套件（不打包）
+├── src/                      # React + TypeScript + Tailwind 前端
+│   ├── pages/                # Bookshelf / Workbench / Reader / Settings
+│   ├── components/           # CanvasStage / BubbleInspector / IssueList / GlossaryModal
+│   └── lib/                  # tauri.ts (IPC) + cjkBreak.ts + rasterize.ts (统一出图)
+└── src-tauri/src/            # Rust 单进程核心引擎
+    ├── db/                   # SQLite WAL 池、双锁、问题打点、Prompt 模板、整库备份
+    ├── security/             # keyring Windows 凭据管理（API Key）
+    ├── media/                # 原图只读直读、条漫切片、RevealSource、nm:// 协议
+    ├── ai/                   # registry / traits / detector / ocr / color / glossary / inpaint_lama / translate
+    ├── pipeline/             # 7 阶段并行调度、逐页落盘、失败页重试
+    └── export/               # 接收前端光栅图打包 ZIP (PNG/JPEG/WebP) 与双层 PDF</pre>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>阶段</th>
+          <th>交付目标</th>
+          <th>核心验收标准（你亲手测试）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>阶段 1：底座与书架</td>
+          <td>纯 CPU 模式初始化 Tauri 2 + React/Tailwind + shadcn/ui + SQLite（WAL 池、独立 <span class="mono">NewMangaV2</span> 目录、一键整库备份），实现只读导入、<span class="mono">nm://</span> 读图、<span class="mono">keyring</span> 凭据与 <span class="mono">models/</span> 扫描。</td>
+          <td>无需配 CUDA 环境即可秒编译秒开；导入 200 页日漫或超长韩漫不复制原图；设置页可识别外置模型、保存加密 API Key 并测试一键备份恢复。</td>
+        </tr>
+        <tr>
+          <td>阶段 2：7 阶段 GPU + 对拍</td>
+          <td>开启 <span class="mono">--features cuda</span> 接入 <span class="mono">ort</span>（检测 + <span class="mono">sfx_policy</span> + 先跑 <span class="mono">Hayai v2.5 ONNX</span>，后导出替换 <span class="mono">v2.7</span>）、<span class="mono">candle</span>（动态 LaMa）、颜色分析、整卷术语表/禁翻表、Prompt 模板、并行「翻译 || 擦除」与对拍调优。</td>
+          <td>RTX 5070 Ti 算力吃满且与外部 Ollama 共存稳定；黄金测试页对拍达标（含韩漫实测）；并发写入无 SQLite 锁死；断网不丢进度且支持「一键重跑失败页」。</td>
+        </tr>
+        <tr>
+          <td>阶段 3：精修工作台</td>
+          <td>完成 60fps 缩放画布、气泡拖拽增删与合并框、CSS 竖排/横排 + 中文避头尾智能断行、系统/外置字体、<span class="mono">Ctrl+Z</span> 撤销栈、译文/擦除双独立锁、<span class="mono">issue_markers</span> 问题打点、右键定位原图与单框重擦/重译。</td>
+          <td>整卷翻完后可顺手打点并逐个跳转精修；合并框与避头尾断行流畅；双独立锁互不覆盖（重擦不丢译文、重译不丢修图）。</td>
+        </tr>
+        <tr>
+          <td>阶段 4：阅读与导出</td>
+          <td>补齐沉浸阅读器（按书记忆阅读方向、单双页/条漫滚动与 <span class="mono">scroll_offset_y</span> 进度、顺手打点）、前端统一光栅化导出 <span class="mono">PNG/JPEG/WebP</span> ZIP 与双层 PDF，以及可选超分与 <span class="mono">http_plugin</span>。</td>
+          <td>导出图片与工作台预览 100% 排版一致；完整走通“导入整卷 &rarr; 术语确认 &rarr; 批翻 &rarr; 打点精修 &rarr; 阅读 &rarr; 导出”闭环并打包发行。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="band">
+    <h2>直接复制给 AI 编程工具的起步规范（AGENTS.md v2 最终版）</h2>
+    <p class="measure">我已同步为你生成了独立的 <span class="mono">AGENTS.md</span> 文件（可在对话顶部直接下载）。新建空文件夹 <span class="mono">new-manga-v2</span>，把 <span class="mono">AGENTS.md</span> 放进根目录，然后告诉你的 AI 编程工具（Cursor / Claude Code / Codex）：“请严格阅读 AGENTS.md，先只执行阶段 1”。</p>
+
+    <pre class="spec-pre"># New Manga v2 — 极简单进程重构规范（原项目二次审核终稿）
+
+## 1. 技术栈与架构红线
+- 桌面框架：Tauri 2 (Rust) + React 19 + TypeScript + Tailwind CSS + shadcn/ui。
+- 架构原则：严格单进程。禁止引入 Python Sidecar、PyInstaller、host_bridge 或任何常驻子进程；禁止在主程序内置 GGUF/llama.cpp 推理引擎；禁止复刻旧版跨进程 HMAC 授权或 14 层历史数据库迁移。
+- 编译隔离（重要）：`Cargo.toml` 必须将 `cuda` 设为可选 Feature（默认纯 CPU 编译，确保阶段 1 无需 CUDA 环境即可秒编）；阶段 2 装齐 Windows 前置环境（Rustup + Node.js + VS C++ Build Tools + CUDA Toolkit 12.x + cuDNN）后使用 `--features cuda` 启用 GPU 推理。
+- SQLite 并发防互锁（吸取旧版 TASK-060 教训）：强制开启 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=15000`、`PRAGMA foreign_keys=ON`，并使用独立单写者通道或线程安全连接池（严禁 UI 线程与后台流水线共用裸连接），防止事务互锁导致页面卡死在 `running`。
+- 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。
+- 数据目录隔离与备份：新版默认数据根目录为 `%APPDATA%\NewMangaV2`（支持便携模式同级目录），严禁读写旧版 `%APPDATA%\com.newmanga.desktop`；设置页提供轻量整库备份/恢复（SQLite Online Backup API 导出单文件 `.zip`，恢复前自动备份当前库并跑 `PRAGMA integrity_check`）。
+- 凭据与字体：所有 API Key 必须通过 Rust `keyring` 存入 Windows 凭据管理器，严禁明文写入 SQLite 或 JSON；支持读取系统字体 + 外置 `fonts/` 目录自定义 `.ttf/.otf` 漫画字体，不随包分发商业字体。
+
+## 2. 外置模型插件与 7 阶段并行流水线
+- 模型外置与插件接口：
+  - 所有模型独立存放于外置 `models/{detector,ocr,inpaint,upscale}/&lt;model-id&gt;/`，不打入程序本体。
+  - 每个模型目录配 `model.json` 声明架构族、后端类型（`ort` / `candle` / `http_plugin`）、权重文件与 SHA-256；Rust 端定义统一 Trait（`DetectorEngine` / `OcrEngine` / `InpaintEngine` / `UpscaleEngine`），启动自动扫描注册。
+- 7 阶段流水线细节：
+  - 检测（`ort` v2 CUDA）：默认 `koharu-layout-rfdetr-seg-2xl-1152-onnx`（备选 `rtdetr-v2`）；长图 h/w &gt; 4.0 自动 1152px 切片 + 128px 重叠 NMS；利用 `panel` 分镜框排序阅读顺序；**统一输出 `in_bubble: bool` 与 `is_sfx: bool`**（`RF-DETR-seg` 中 `text` 框面积 &ge; 80% 落入 `bubble` 为 `true`，其余 `text` 与全部 `onomatopoeia` 为 `false`；`RT-DETR-v2` 中 `text_bubble` 映射为 `true`、`text_free` 为 `false`）；默认 `sfx_policy = SKIP` 跳过拟声词，设置中可一键开启。
+  - OCR（`ort` v2 CUDA）：阶段 2 先用现成 `hayai-ocr-v2.5-nova-onnx`（或 `kemolate-ocr`）跑通推理链路，随后导出并切换至 `Hayai OCR v2.7 Supernova` ONNX（日/韩/中/英通吃，带 KV-Cache 与 Batch）。
+  - 颜色分析：Rust 原生像素聚类采样每个气泡的原文字色、描边色、底色与字号（单页毫秒级，韩漫彩字必备）。
+  - 术语提取与 Prompt 模板：支持整卷汇总 + 人工 10 秒快速确认 + 书籍级术语表/禁翻表；内置 `prompt_templates` 表（默认提供「日漫自然口语」「韩漫现代条漫」「直译校对」3 套模板并支持用户自定义）。
+  - 翻译（`reqwest` 异步外接 OpenAI 兼容 API）：预设本地 Ollama / `llama-server`（推荐 `Qwen3.5-9B` 或 `Gemma 4 12B`，支持原生 VLM 看图纠错）、纯日漫 `Sakura` 及云端 API；3–5 页滑动窗口上下文。
+  - 擦除（`candle` CUDA 原生动态分辨率，绕开 ONNX FFT 坑）：加载 `mayocream/lama-manga` (`lama-manga.safetensors`)，设置项 `inpaint.strategy`：
+    1. `lama`（**默认**）：默认关闭纯色快填，所有待擦文字统一走 `candle` 原生动态 LaMa，杜绝误遮覆盖在画面上的文字。
+    2. `auto`（自动模式）：仅对 `in_bubble == true` 且掩膜外环像素高度均匀低方差的区域使用纯色快填，其余全部走动态 LaMa。
+    3. `solid_fill`（可选纯色快填）：用户手动显式开启时启用。
+    4. 工作台精修时，单框支持手动触发「强制 LaMa 重擦」或「可选生成式重绘」。
+  - 调度、容错与显存协同：OCR 完成后「外接 API 翻译 || Candle LaMa 擦除」并行执行；`ort` 与 `candle` 做好显存池限制与释放，与外部 Ollama 共存 16GB 显存不溢出；逐页写入 SQLite 断点保存，支持「一键重新翻译失败页面」。
+
+## 3. 精修工作台、阅读器与所见即所得导出
+- 精修高频能力：
+  - 页面级 Undo / Redo（`Ctrl+Z` / `Ctrl+Y`）操作历史栈。
+  - 支持合并相邻气泡框、中文避头尾标点智能断行（可一键撤销）以及右键「打开原图所在文件夹」（`RevealSource`）。
+  - 内置轻量 `issue_markers` 问题打点表：阅读器与工作台均可按页或坐标 `(x, y)` 钉选待修问题（`open / resolved`），精修时按列表快速跳转消项。
+- 阅读器记忆：按书独立保存阅读方向、单双页/条漫模式、书签与滚动进度（`scroll_offset_y`）。
+- 所见即所得导出：统一由前端复用工作台排版引擎光栅化出图，支持用户选择 `PNG / JPEG (q=92) / WebP (q=90)` 回传 Rust 打包 ZIP，或封装为带透明文本层的双层可检索 PDF，保证预览与成品 100% 一致。
+
+## 4. 质量对拍与调优规范（开发期强制）
+- 在 `tools/model-bench/` 维护独立对拍套件（绝不打包进发行版），使用 15–20 张固定黄金测试页（黑白日漫密集网点、竖排小字振假名、韩漫彩字条漫、跨人物拟声词）对比原版 PyTorch 与 Rust 端推理输出。
+- 必须输出量化指标与并排对比图：检测（框数/IoU）、日/韩 OCR（CER/逐字一致率）、`candle` LaMa 擦除（PSNR/SSIM/边缘放大图）与耗时。
+- 调优要求：Rust 侧 Resize 插值与归一化必须与原版预处理逐像素对齐；ONNX FP16 导出须保留输入/输出与 LayerNorm 为 FP32 防溢出。
+
+## 5. 数据安全红线（不可违背）
+- ReferencedSource 只读原则：导入本地图片、文件夹、ZIP/CBZ/PDF 时只建立索引与引用，绝不复制、覆盖或删除用户原文件。
+- 双独立锁保护（精细粒度）：拆分 `translation_locked`（译文锁）与 `inpaint_locked`（擦除锁），以及可选 `page_locked`；批量重跑或失败页重试时，翻译阶段跳过 `translation_locked`、擦除阶段跳过 `inpaint_locked`，确保重擦不丢译文、重译不丢修图，严禁静默覆盖人工精修。
+- 彻底删除应用内书籍时，永不顺带删除用户磁盘上的原始漫画文件。
+
+## 6. 代码整洁与 AI 协作约束
+- 仅保留 4 个一级页面：书架（Bookshelf）、工作台（Workbench）、阅读器（Reader）、设置（Settings）。
+- 单个源码文件严格控制在 300 行以内，超出必须按职责拆分组件或模块。
+- 每次修改完成后必须执行 `cargo check` 与 `npm run typecheck`，确保零编译错误后再交付。</pre>
+  </section>
+
+  <section>
+    <h2>参考资料与项目源码依据</h2>
+    <ol class="sources-list">
+      <li>现有项目核心代码与文档：<a href="https://drive.google.com/drive/folders/1Cmx-teY7yCSJQnyMFXQxjZoNqi41fqat" target="_blank" rel="noopener noreferrer">New Manga 仓库根目录</a>、<a href="https://drive.google.com/file/d/1FFRPVHcYFUzTTRG5XssbAMQVUH1FI330/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">HostRuntime.cs</a>、<a href="https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">connection.py (TASK-060)</a>、<a href="https://drive.google.com/file/d/1G_-uoUf2jDjQMXTjmNAUy888xKn4krR8/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">regions.py</a>、<a href="https://drive.google.com/file/d/1lxGlQS-RVy4fJWGLD-B1QaAZIGaPSeUk/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">issue_markers.py</a>、<a href="https://drive.google.com/file/d/1oaaHLBG9o8Q0jRJmkZQn1r7-Wz3ADDD2/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">prompt_templates.py</a>、<a href="https://drive.google.com/file/d/1YPVDNWFzFwf6rio1XEoVKxYyssNWZ0SQ/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">workbench_text_actions.py</a>、<a href="https://drive.google.com/file/d/1zYgtsQ5G0uAxjlZ0ciK5TLpXnPzWa5pY/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">qt_free.py</a>、<a href="https://drive.google.com/file/d/1DrXF33wnTcEIYRuIJwmJ1oKM64B553DA/view?usp=drivesdk" target="_blank" rel="noopener noreferrer">nmbak.py</a>。</li>
+      <li>检测与 OCR 模型：<a href="https://huggingface.co/ShiniShiho/koharu-layout-rfdetr-seg-2xl-1152-onnx" target="_blank" rel="noopener noreferrer">ShiniShiho/koharu-layout-rfdetr-seg-2xl-1152-onnx</a>、<a href="https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova" target="_blank" rel="noopener noreferrer">Hayai OCR v2.7 Supernova</a>、<a href="https://huggingface.co/bixii/hayai-ocr-v2.5-nova-onnx" target="_blank" rel="noopener noreferrer">Hayai v2.5 ONNX</a>、<a href="https://huggingface.co/azeranex/kemolate-ocr" target="_blank" rel="noopener noreferrer">Kemolate OCR</a>。</li>
+      <li>擦除与翻译模型：<a href="https://huggingface.co/mayocream/lama-manga/blob/main/lama-manga.safetensors" target="_blank" rel="noopener noreferrer">mayocream/lama-manga (SafeTensors)</a>、<a href="https://qwen.ai/blog?id=qwen3.5" target="_blank" rel="noopener noreferrer">Qwen 3.5 发布博客</a>、<a href="https://journal.qualiteg.com/llm-ranking-2026-09/" target="_blank" rel="noopener noreferrer">Japanese LLM Rankings 2026</a>、<a href="https://github.com/koharu-rs/koharu" target="_blank" rel="noopener noreferrer">koharu-rs/koharu</a>。</li>
+    </ol>
+  </section>
+
+</main>
+</body>
+</html>

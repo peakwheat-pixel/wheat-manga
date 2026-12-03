@@ -1,0 +1,111 @@
+# New Manga v2 — 外置模型插件与对拍规范 (`MODEL_PLUGIN_SPEC.md`)
+
+> 适用范围：阶段 2 接入 `ort`（ONNX CUDA）与 `candle`（SafeTensors CUDA）前先对齐此接口，确保所有模型热插拔、无硬编码、可量化对拍。
+
+## 1. 外置 `models/` 目录结构
+默认位于 `%APPDATA%\NewMangaV2\models\`（便携模式位于程序同级 `models\`），启动时由 `src-tauri/src/ai/registry.rs` 自动扫描注册：
+
+```text
+models/
+├── detector/
+│   ├── rfdetr-seg-2xl/        # 主力：koharu-layout-rfdetr-seg-2xl-1152-onnx
+│   │   ├── model.json
+│   │   └── rfdetr-seg-2xlarge.onnx
+│   └── rtdetr-v2/             # 备选：ogkalu RT-DETR-v2 + CTD
+├── ocr/
+│   ├── hayai-v2.5-onnx/       # 阶段 2 快速起跑现成 ONNX
+│   └── hayai-v2.7-onnx/       # 导出并对拍达标后替换的主力
+├── inpaint/
+│   └── lama-manga/            # 主力（方案 B）：candle 动态加载 lama-manga.safetensors
+└── upscale/
+    └── realesrgan-x2/         # 可选超分 ONNX
+```
+
+## 2. `model.json` 标准元数据格式
+每个模型子目录必须包含一个 `model.json`，示例（以 `lama-manga` 与 `rfdetr-seg-2xl` 为例）：
+
+```json
+{
+  "id": "rfdetr-seg-2xl",
+  "name": "Koharu RF-DETR-seg 2XL (1152)",
+  "task": "detector",
+  "backend": "ort",
+  "arch": "rfdetr_seg",
+  "languages": ["ja", "ko", "zh", "en"],
+  "files": [
+    { "role": "weights", "path": "rfdetr-seg-2xlarge.onnx", "sha256": "<optional-verified-hash>" }
+  ],
+  "input": { "size": 1152, "normalize": "imagenet", "dynamic_tiling_ratio": 4.0, "tile_overlap": 128 },
+  "defaults": { "conf_threshold": 0.35, "bubble_contain_ratio": 0.80 }
+}
+```
+
+```json
+{
+  "id": "lama-manga",
+  "name": "LaMa Manga Dynamic (Candle)",
+  "task": "inpaint",
+  "backend": "candle",
+  "arch": "lama_fourier",
+  "files": [
+    { "role": "weights", "path": "lama-manga.safetensors", "sha256": "<optional-verified-hash>" }
+  ],
+  "input": { "pad_multiple": 8, "dynamic_resolution": true },
+  "defaults": { "mask_dilate_px": 5 }
+}
+```
+
+`backend` 仅允许三个枚举值：`ort`（ONNX Runtime CUDA/CPU）、`candle`（Rust Candle SafeTensors CUDA/CPU）、`http_plugin`（可选外部 HTTP 扩展，供生成式重绘按需挂载）。
+
+## 3. Rust 统一推理 Trait 契约（`src-tauri/src/ai/traits.rs`）
+
+```rust
+pub struct DetectedRegion {
+    pub bbox: [f32; 4],            // 归一化 [x, y, w, h] (0..1)
+    pub mask_rle: Option<Vec<u8>>, // 像素级掩膜（或由多边形生成）
+    pub panel_index: Option<u32>,  // 分镜框编号（用于阅读顺序排序）
+    pub in_bubble: bool,           // 统一标志：true=气泡内，false=跨画面/旁白/拟声词
+    pub is_sfx: bool,              // true=拟声词（默认受 sfx_policy=skip 控制）
+    pub confidence: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InpaintStrategy {
+    Lama,       // 默认：关闭纯色快填，全部走 candle 动态 LaMa
+    Auto,       // 自动：仅 in_bubble && 外环像素低方差走纯色快填，其余走 LaMa
+    SolidFill,  // 可选：用户手动显式开启
+}
+
+pub trait DetectorEngine: Send + Sync {
+    fn detect(&self, rgb: &ImageBuffer, lang: &str) -> Result<Vec<DetectedRegion>>;
+}
+
+pub trait OcrEngine: Send + Sync {
+    fn recognize_batch(&self, crops: &[ImageBuffer], lang: &str) -> Result<Vec<String>>;
+}
+
+pub trait InpaintEngine: Send + Sync {
+    fn inpaint(&self, rgb: &ImageBuffer, mask: &MaskBuffer) -> Result<ImageBuffer>;
+}
+
+pub trait UpscaleEngine: Send + Sync {
+    fn upscale(&self, rgb: &ImageBuffer, scale: u8) -> Result<ImageBuffer>;
+}
+```
+
+### `in_bubble` 统一计算规则
+- **RF-DETR-seg**：`text` 框面积 >= 80% 落入 `bubble` 掩膜/框内时 `in_bubble = true`；其余 `text` 与全部 `onomatopoeia` 一律 `in_bubble = false`。
+- **RT-DETR-v2**：`text_bubble` 映射为 `in_bubble = true`；`text_free` 映射为 `in_bubble = false`。
+
+## 4. 16GB 显存协同规则（RTX 5070 Ti）
+- 视觉推理常驻上限控制在 **3–4 GB**，为外部 Ollama（`Qwen3.5-9B` / `Gemma 4 12B`）预留至少 10 GB 空间。
+- 整卷批翻结束或进入纯精修空闲超过 60 秒后，主动释放 `ort` / `candle` 临时显存缓存。
+- 默认 `cargo check` 不启用 CUDA（纯 CPU 占位后端），开启 GPU 时统一使用 `cargo build --features cuda`。
+
+## 5. 开发期质量对拍规范（`tools/model-bench/`，绝不打包）
+- **黄金测试集（15–20 页固定样本）**：覆盖黑白日漫密集网点、竖排小字振假名、韩漫彩字条漫（`h/w > 4`）、跨人物无气泡拟声词 4 类场景。
+- **强制验收阈值**（对比原版 PyTorch 输出）：
+  - **检测（`ort`）**：同图框数一致率 >= 98%，匹配框平均 IoU >= 0.95。
+  - **日/韩 OCR（`ort`）**：相对原版 PyTorch 的字符错误率（CER）差值 <= 0.5%；导出 FP16 时必须保留输入/输出与 LayerNorm 为 FP32。
+  - **动态 LaMa 擦除（`candle`）**：相对原版 PyTorch 的 PSNR >= 35 dB、SSIM >= 0.97，并输出掩膜边缘 4x 放大并排对比图供人工肉眼抽查。
+- **对齐铁律**：Rust 侧图像 Resize 插值算法（双线性/双三次）与像素归一化公式必须与原版预处理逐像素一致。

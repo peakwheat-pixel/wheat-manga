@@ -1,0 +1,40 @@
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+*.local
+.env
+.env.*
+!.env.example
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# 外置模型、字体与运行数据（遵循 AGENTS.md 规范）
+models/
+fonts/
+*.onnx
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# 日志与测试输出
+*.log
+npm-debug.log*
+tools/model-bench/output/
+
+# IDE 与系统文件
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
