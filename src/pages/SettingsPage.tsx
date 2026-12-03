@@ -117,10 +117,20 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         modelsDir={appInfo?.models_dir ?? ''}
         models={models}
         onRefresh={async () => {
-          setModels(await api.scanModels());
-          onNotify('info', '已完成 models/ 目录扫描');
+          try {
+            setModels(await api.scanModels());
+            onNotify('info', '已完成 models/ 目录扫描');
+          } catch (err) {
+            onNotify('error', String(err));
+          }
         }}
-        onOpenDir={() => void api.openAppSubdir('models')}
+        onOpenDir={async () => {
+          try {
+            await api.openAppSubdir('models');
+          } catch (err) {
+            onNotify('error', String(err));
+          }
+        }}
       />
 
       <ProvidersSection
@@ -136,7 +146,13 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         backups={backups}
         onCreateBackup={handleCreateBackup}
         onRestoreBackup={handleRestoreBackup}
-        onOpenBackupsDir={() => void api.openAppSubdir('backups')}
+        onOpenBackupsDir={async () => {
+          try {
+            await api.openAppSubdir('backups');
+          } catch (err) {
+            onNotify('error', String(err));
+          }
+        }}
       />
 
       <GeneralSection
@@ -145,7 +161,13 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         fonts={fonts}
         templates={templates}
         onSetSetting={handleSetSetting}
-        onOpenFontsDir={() => void api.openAppSubdir('fonts')}
+        onOpenFontsDir={async () => {
+          try {
+            await api.openAppSubdir('fonts');
+          } catch (err) {
+            onNotify('error', String(err));
+          }
+        }}
       />
     </div>
   );

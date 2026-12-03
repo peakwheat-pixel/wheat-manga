@@ -85,6 +85,7 @@ export interface ModelPluginInfo {
   languages: string[];
   dir_path: string;
   weights_ready: boolean;
+  sha256_verified: boolean | null;
   total_bytes: number;
   error: string | null;
 }
@@ -110,4 +111,5 @@ export interface FontItem {
   filename: string;
   path: string;
   format: string;
+  source: 'custom' | 'system';
 }

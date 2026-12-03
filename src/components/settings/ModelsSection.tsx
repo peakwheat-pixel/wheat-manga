@@ -64,6 +64,8 @@ export function ModelsSection({
               <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs text-[var(--ink-muted)]">
                 <Badge tone="neutral">{TASK_LABELS[m.task] ?? m.task}</Badge>
                 <Badge tone="accent">{m.backend}</Badge>
+                {m.sha256_verified === true && <Badge tone="success">SHA-256 已校验</Badge>}
+                {m.sha256_verified === false && <Badge tone="danger">SHA-256 不匹配</Badge>}
                 <span>{m.arch}</span>
                 {m.total_bytes > 0 && <span>· {formatBytes(m.total_bytes)}</span>}
               </div>

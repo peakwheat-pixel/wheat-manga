@@ -19,10 +19,9 @@ pub fn create_backup(
     prefix: &str,
 ) -> AppResult<BackupEntry> {
     let paths = db.paths().clone();
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let filename = format!("{prefix}-{stamp}.zip");
-    let dest_zip = paths.backups_dir.join(&filename);
-    let temp_sqlite = paths.backups_dir.join(format!(".tmp-{stamp}.sqlite"));
+    let base_stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let (filename, dest_zip) = unique_backup_path(&paths.backups_dir, prefix, &base_stamp);
+    let temp_sqlite = paths.backups_dir.join(format!(".tmp-{base_stamp}.sqlite"));
 
     db.read(|src_conn| {
         let mut dst_conn = Connection::open(&temp_sqlite)?;
@@ -153,12 +152,14 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
         // 恢复前自动备份当前库
         let _ = create_backup(db, false, "pre-restore")?;
 
-        // 暂停读写连接并原子替换
+        // 暂停读写连接并原子替换（仅放行 NotFound，严禁吞掉占锁导致的删除失败）
         db.replace_database(|p| {
             for suffix in ["", "-wal", "-shm"] {
                 let target = Path::new(&format!("{}{}", p.db_file.display(), suffix)).to_path_buf();
-                if target.exists() {
-                    let _ = fs::remove_file(target);
+                if let Err(e) = fs::remove_file(&target) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(AppError::Io(e));
+                    }
                 }
             }
             fs::copy(&staged_db, &p.db_file)?;
@@ -166,7 +167,7 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
             let staged_cache = stage_dir.join("cache").join("clean");
             if staged_cache.is_dir() {
                 if p.clean_cache_dir.exists() {
-                    let _ = fs::remove_dir_all(&p.clean_cache_dir);
+                    fs::remove_dir_all(&p.clean_cache_dir)?;
                 }
                 copy_dir_recursive(&staged_cache, &p.clean_cache_dir)?;
             }
@@ -199,6 +200,26 @@ fn append_dir_to_zip(
         }
     }
     Ok(())
+}
+
+fn unique_backup_path(
+    backups_dir: &Path,
+    prefix: &str,
+    stamp: &str,
+) -> (String, std::path::PathBuf) {
+    let first = format!("{prefix}-{stamp}.zip");
+    let first_path = backups_dir.join(&first);
+    if !first_path.exists() {
+        return (first, first_path);
+    }
+    for idx in 1..1000 {
+        let candidate = format!("{prefix}-{stamp}-{idx}.zip");
+        let path = backups_dir.join(&candidate);
+        if !path.exists() {
+            return (candidate, path);
+        }
+    }
+    (first, first_path)
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> AppResult<()> {

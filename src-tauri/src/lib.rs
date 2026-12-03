@@ -8,8 +8,9 @@ pub mod state;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
+use ai::registry::scan_models_dir;
 use db::paths::AppPaths;
 use db::DbManager;
 use state::AppState;
@@ -17,8 +18,12 @@ use state::AppState;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let paths = AppPaths::resolve_default().expect("无法初始化 NewMangaV2 数据目录");
+    let initial_models = scan_models_dir(&paths.models_dir).unwrap_or_default();
     let db = Arc::new(DbManager::open(paths).expect("无法初始化 SQLite WAL 连接池"));
-    let app_state = AppState { db };
+    let app_state = AppState {
+        db,
+        model_registry: Arc::new(RwLock::new(initial_models)),
+    };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

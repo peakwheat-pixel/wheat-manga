@@ -97,13 +97,12 @@ export function ReaderPage({
           </Select>
 
           <Select
-            value={state.layout_mode}
+            value={state.layout_mode === 'double' ? 'single' : state.layout_mode}
             onChange={(e) =>
               void updateState({ layout_mode: e.target.value as ReadingStateItem['layout_mode'] })
             }
           >
             <option value="single">单页模式</option>
-            <option value="double">双页模式</option>
             <option value="strip">长图瀑布流</option>
           </Select>
 
@@ -116,7 +115,7 @@ export function ReaderPage({
                 onClick={() => void updateState({ current_page_index: pageIdx - 1 })}
               >
                 <ChevronLeft className="h-4 w-4" />
-                上一页
+                {state.read_direction === 'rtl' ? '上一页 (RTL)' : '上一页'}
               </Button>
               <span className="px-2 text-xs font-medium text-[var(--ink-secondary)]">
                 {pages.length > 0 ? `${pageIdx + 1} / ${pages.length}` : '0 / 0'}
@@ -127,7 +126,7 @@ export function ReaderPage({
                 disabled={pageIdx >= pages.length - 1}
                 onClick={() => void updateState({ current_page_index: pageIdx + 1 })}
               >
-                下一页
+                {state.read_direction === 'rtl' ? '下一页 (RTL)' : '下一页'}
                 <ChevronRight className="h-4 w-4" />
               </Button>
             </div>

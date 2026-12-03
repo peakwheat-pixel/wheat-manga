@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, RwLock};
 use std::thread::{self, JoinHandle};
 
 use r2d2::{CustomizeConnection, Pool};
@@ -41,10 +41,10 @@ struct DbInner {
     writer: WriterRuntime,
 }
 
-/// 线程安全数据库管理器：r2d2 读池 + 独立单写者线程，支持整库恢复时原子替换
+/// 线程安全数据库管理器：RwLock 护航读池 + 独立单写者线程，确保恢复期间无活跃读句柄占锁
 pub struct DbManager {
     paths: AppPaths,
-    inner: Mutex<Option<DbInner>>,
+    inner: RwLock<Option<DbInner>>,
 }
 
 impl DbManager {
@@ -52,7 +52,7 @@ impl DbManager {
         let inner = Self::start_inner(&paths.db_file)?;
         Ok(Self {
             paths,
-            inner: Mutex::new(Some(inner)),
+            inner: RwLock::new(Some(inner)),
         })
     }
 
@@ -110,48 +110,45 @@ impl DbManager {
         &self.paths
     }
 
-    /// 执行只读查询（从 WAL 连接池获取连接）
+    /// 执行只读查询（持有读锁直到连接归还，防止整库恢复期间出现未释放连接）
     pub fn read<F, T>(&self, f: F) -> AppResult<T>
     where
         F: FnOnce(&Connection) -> AppResult<T>,
     {
-        let pool = {
-            let guard = self
-                .inner
-                .lock()
-                .map_err(|_| AppError::Channel("数据库状态锁异常".to_string()))?;
-            let inner = guard
-                .as_ref()
-                .ok_or_else(|| AppError::Validation("数据库正在恢复中，请稍后重试".to_string()))?;
-            inner.pool.clone()
-        };
-        let conn = pool.get()?;
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| AppError::Channel("数据库读锁异常".to_string()))?;
+        let inner = guard
+            .as_ref()
+            .ok_or_else(|| AppError::Validation("数据库正在恢复中，请稍后重试".to_string()))?;
+        let conn = inner.pool.get()?;
         f(&conn)
     }
 
-    /// 通过独立单写者通道串行执行写入或事务，严禁多线程裸写互锁
+    /// 通过独立单写者通道串行执行写入或事务（写操作同时持读锁避免与整库替换交叉）
     pub fn write<F, T>(&self, f: F) -> AppResult<T>
     where
         F: FnOnce(&mut Connection) -> AppResult<T> + Send + 'static,
         T: Send + 'static,
     {
-        let tx = {
-            let guard = self
-                .inner
-                .lock()
-                .map_err(|_| AppError::Channel("数据库状态锁异常".to_string()))?;
-            let inner = guard
-                .as_ref()
-                .ok_or_else(|| AppError::Validation("数据库正在恢复中，请稍后重试".to_string()))?;
-            inner.writer.tx.clone()
-        };
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| AppError::Channel("数据库状态锁异常".to_string()))?;
+        let inner = guard
+            .as_ref()
+            .ok_or_else(|| AppError::Validation("数据库正在恢复中，请稍后重试".to_string()))?;
 
         let (res_tx, res_rx) = mpsc::channel::<AppResult<T>>();
         let job: WriteTask = Box::new(move |conn| {
             let out = f(conn);
             let _ = res_tx.send(out);
         });
-        tx.send(job)
+        inner
+            .writer
+            .tx
+            .send(job)
             .map_err(|e| AppError::Channel(format!("投递写任务失败: {e}")))?;
 
         res_rx
@@ -159,15 +156,15 @@ impl DbManager {
             .map_err(|e| AppError::Channel(format!("接收写回执失败: {e}")))?
     }
 
-    /// 整库恢复专用：暂停写队列并释放读池，原子替换数据库后重建 WAL 连接池
+    /// 整库恢复专用：获取排他写锁，等待所有活跃读连接与写任务结束后再原子替换数据库
     pub fn replace_database<F>(&self, swap_fn: F) -> AppResult<()>
     where
         F: FnOnce(&AppPaths) -> AppResult<()>,
     {
         let mut guard = self
             .inner
-            .lock()
-            .map_err(|_| AppError::Channel("数据库状态锁异常".to_string()))?;
+            .write()
+            .map_err(|_| AppError::Channel("数据库排他锁异常".to_string()))?;
 
         if let Some(old) = guard.take() {
             drop(old.pool);
@@ -176,8 +173,12 @@ impl DbManager {
         }
 
         let swap_res = swap_fn(&self.paths);
-        let new_inner = Self::start_inner(&self.paths.db_file)?;
-        *guard = Some(new_inner);
-        swap_res
+        match Self::start_inner(&self.paths.db_file) {
+            Ok(new_inner) => {
+                *guard = Some(new_inner);
+                swap_res
+            }
+            Err(start_err) => Err(swap_res.err().unwrap_or(start_err)),
+        }
     }
 }

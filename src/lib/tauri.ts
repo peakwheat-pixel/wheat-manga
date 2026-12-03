@@ -39,41 +39,41 @@ export const api = {
   importFolder: (path: string, languageHint?: LanguageHint, sfxPolicy?: SfxPolicy) =>
     invoke<BookSummary>('import_book_folder', {
       path,
-      language_hint: languageHint ?? null,
-      sfx_policy: sfxPolicy ?? null,
+      languageHint: languageHint ?? null,
+      sfxPolicy: sfxPolicy ?? null,
     }),
   importArchive: (path: string, languageHint?: LanguageHint, sfxPolicy?: SfxPolicy) =>
     invoke<BookSummary>('import_book_archive', {
       path,
-      language_hint: languageHint ?? null,
-      sfx_policy: sfxPolicy ?? null,
+      languageHint: languageHint ?? null,
+      sfxPolicy: sfxPolicy ?? null,
     }),
   importPdf: (path: string, languageHint?: LanguageHint, sfxPolicy?: SfxPolicy) =>
     invoke<BookSummary>('import_book_pdf', {
       path,
-      language_hint: languageHint ?? null,
-      sfx_policy: sfxPolicy ?? null,
+      languageHint: languageHint ?? null,
+      sfxPolicy: sfxPolicy ?? null,
     }),
   importImages: (paths: string[], languageHint?: LanguageHint, sfxPolicy?: SfxPolicy) =>
     invoke<BookSummary>('import_book_images', {
       paths,
-      language_hint: languageHint ?? null,
-      sfx_policy: sfxPolicy ?? null,
+      languageHint: languageHint ?? null,
+      sfxPolicy: sfxPolicy ?? null,
     }),
-  listBookPages: (bookId: string) => invoke<PageItem[]>('list_book_pages', { book_id: bookId }),
+  listBookPages: (bookId: string) => invoke<PageItem[]>('list_book_pages', { bookId }),
   updateBookOptions: (bookId: string, languageHint: LanguageHint, sfxPolicy: SfxPolicy) =>
     invoke<void>('update_book_options', {
-      book_id: bookId,
-      language_hint: languageHint,
-      sfx_policy: sfxPolicy,
+      bookId,
+      languageHint,
+      sfxPolicy,
     }),
-  deleteBook: (bookId: string) => invoke<void>('delete_book', { book_id: bookId }),
+  deleteBook: (bookId: string) => invoke<void>('delete_book', { bookId }),
   getReadingState: (bookId: string) =>
-    invoke<ReadingStateItem>('get_reading_state', { book_id: bookId }),
+    invoke<ReadingStateItem>('get_reading_state', { bookId }),
   saveReadingState: (readingState: ReadingStateItem) =>
-    invoke<void>('save_reading_state', { reading_state: readingState }),
+    invoke<void>('save_reading_state', { readingState }),
   revealBookSource: (bookId: string, pageId?: string) =>
-    invoke<void>('reveal_book_source', { book_id: bookId, page_id: pageId ?? null }),
+    invoke<void>('reveal_book_source', { bookId, pageId: pageId ?? null }),
 
   getAppInfo: () => invoke<AppInfo>('get_app_info'),
   scanModels: () => invoke<ModelPluginInfo[]>('scan_models'),
@@ -85,9 +85,9 @@ export const api = {
   listProviders: () => invoke<ProviderConfig[]>('list_providers'),
   saveProvider: (input: SaveProviderInput) => invoke<ProviderConfig[]>('save_provider', { input }),
   deleteProviderSecret: (providerId: string) =>
-    invoke<void>('delete_provider_secret', { provider_id: providerId }),
+    invoke<void>('delete_provider_secret', { providerId }),
   createBackup: (includeCleanCache: boolean) =>
-    invoke<BackupEntry>('create_backup', { include_clean_cache: includeCleanCache }),
+    invoke<BackupEntry>('create_backup', { includeCleanCache }),
   listBackups: () => invoke<BackupEntry[]>('list_backups'),
   restoreBackup: (filename: string) => invoke<void>('restore_backup', { filename }),
   openAppSubdir: (kind: 'root' | 'models' | 'fonts' | 'backups') =>

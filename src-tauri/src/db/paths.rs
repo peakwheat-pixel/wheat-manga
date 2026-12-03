@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use directories::BaseDirs;
 
@@ -60,12 +60,29 @@ impl AppPaths {
         Ok(())
     }
 
-    /// 将相对缓存路径安全解析为 clean_cache_dir 下路径，防止路径穿越
+    /// 将相对缓存路径安全限定在 clean_cache_dir 内（拦截 ..、绝对路径与盘符相对路径）
     pub fn resolve_clean_image(&self, rel_path: &str) -> Option<PathBuf> {
         let normalized = rel_path.replace('\\', "/");
-        if normalized.contains("..") || Path::new(&normalized).is_absolute() {
+        if !normalized.starts_with("cache/clean/") {
             return None;
         }
-        Some(self.root.join(normalized))
+        let rel_path_obj = Path::new(&normalized);
+        if rel_path_obj.is_absolute()
+            || !rel_path_obj
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+        {
+            return None;
+        }
+
+        let joined = self.root.join(rel_path_obj);
+        if joined.exists() {
+            let base_canon = fs::canonicalize(&self.clean_cache_dir).ok()?;
+            let target_canon = fs::canonicalize(&joined).ok()?;
+            if !target_canon.starts_with(&base_canon) {
+                return None;
+            }
+        }
+        Some(joined)
     }
 }

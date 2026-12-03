@@ -1,12 +1,22 @@
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use tauri::State;
 
 use crate::db::models::{BookSummary, PageItem, ReadingStateItem};
-use crate::db::repo_books;
+use crate::db::{repo_books, repo_reading};
 use crate::error::{AppError, AppResult};
 use crate::media::{importer, reveal};
 use crate::state::AppState;
+
+fn normalize_import_opts(
+    language_hint: Option<String>,
+    sfx_policy: Option<String>,
+) -> (String, String) {
+    (
+        language_hint.unwrap_or_else(|| "auto".to_string()),
+        sfx_policy.unwrap_or_else(|| "skip".to_string()),
+    )
+}
 
 #[tauri::command]
 pub fn list_books(state: State<'_, AppState>) -> AppResult<Vec<BookSummary>> {
@@ -20,8 +30,7 @@ pub fn import_book_folder(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
-    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
     importer::import_folder(&state.db, &PathBuf::from(path), lang, sfx)
 }
 
@@ -32,8 +41,7 @@ pub fn import_book_archive(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
-    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
     importer::import_archive(&state.db, &PathBuf::from(path), lang, sfx)
 }
 
@@ -44,8 +52,7 @@ pub fn import_book_pdf(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
-    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
     importer::import_pdf(&state.db, &PathBuf::from(path), lang, sfx)
 }
 
@@ -56,8 +63,7 @@ pub fn import_book_images(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let lang = language_hint.unwrap_or_else(|| "auto".to_string());
-    let sfx = sfx_policy.unwrap_or_else(|| "skip".to_string());
+    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
     let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     importer::import_images(&state.db, &path_bufs, lang, sfx)
 }
@@ -87,7 +93,7 @@ pub fn get_reading_state(
     state: State<'_, AppState>,
     book_id: String,
 ) -> AppResult<ReadingStateItem> {
-    repo_books::get_reading_state(&state.db, &book_id)
+    repo_reading::get_reading_state(&state.db, &book_id)
 }
 
 #[tauri::command]
@@ -95,7 +101,7 @@ pub fn save_reading_state(
     state: State<'_, AppState>,
     reading_state: ReadingStateItem,
 ) -> AppResult<()> {
-    repo_books::save_reading_state(&state.db, reading_state)
+    repo_reading::save_reading_state(&state.db, reading_state)
 }
 
 #[tauri::command]
@@ -111,7 +117,12 @@ pub fn reveal_book_source(
         let pages = repo_books::list_pages(&state.db, &book_id)?;
         if let Some(page) = pages.into_iter().find(|p| p.id == pid) {
             if book.source_type == "folder" {
-                let target = PathBuf::from(&book.source_path).join(&page.rel_path);
+                let mut target = PathBuf::from(&book.source_path);
+                for comp in Path::new(&page.rel_path).components() {
+                    if let Component::Normal(seg) = comp {
+                        target.push(seg);
+                    }
+                }
                 return reveal::reveal_path(&target);
             }
             if book.source_type == "images" {

@@ -102,4 +102,5 @@ pub struct FontItem {
     pub filename: String,
     pub path: String,
     pub format: String,
+    pub source: String,
 }

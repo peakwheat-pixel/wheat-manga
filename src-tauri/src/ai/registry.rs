@@ -1,7 +1,9 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::AppResult;
 
@@ -25,6 +27,10 @@ pub struct ModelManifest {
     pub languages: Vec<String>,
     #[serde(default)]
     pub files: Vec<ModelFileManifest>,
+    #[serde(default)]
+    pub input: Option<serde_json::Value>,
+    #[serde(default)]
+    pub defaults: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,11 +43,14 @@ pub struct ModelPluginInfo {
     pub languages: Vec<String>,
     pub dir_path: String,
     pub weights_ready: bool,
+    pub sha256_verified: Option<bool>,
     pub total_bytes: u64,
+    pub input: Option<serde_json::Value>,
+    pub defaults: Option<serde_json::Value>,
     pub error: Option<String>,
 }
 
-/// 扫描外置 models/{detector,ocr,inpaint,upscale}/<model-id>/model.json
+/// 扫描外置 models/{detector,ocr,inpaint,upscale}/<model-id>/model.json 并校验权重与 SHA-256
 pub fn scan_models_dir(models_dir: &Path) -> AppResult<Vec<ModelPluginInfo>> {
     let mut plugins = Vec::new();
     for task in MODEL_TASKS {
@@ -106,31 +115,45 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
 
     let mut weights_ready = true;
     let mut total_bytes: u64 = 0;
-    let mut missing = Vec::new();
+    let mut issues = Vec::new();
+    let mut sha_checked = false;
+    let mut sha_all_ok = true;
 
     for f in &manifest.files {
         if f.path.contains("..") || Path::new(&f.path).is_absolute() {
             weights_ready = false;
-            missing.push(f.path.clone());
+            issues.push(format!("非法路径: {}", f.path));
             continue;
         }
         let target = model_dir.join(&f.path);
         match fs::metadata(&target) {
             Ok(meta) if meta.is_file() => {
                 total_bytes += meta.len();
+                if let Some(expected_sha) = f.sha256.as_deref().map(str::trim) {
+                    if !expected_sha.is_empty() && !expected_sha.starts_with('<') {
+                        sha_checked = true;
+                        match verify_file_sha256(&target, expected_sha) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                weights_ready = false;
+                                sha_all_ok = false;
+                                issues.push(format!("SHA-256 校验失败: {}", f.path));
+                            }
+                            Err(e) => {
+                                weights_ready = false;
+                                sha_all_ok = false;
+                                issues.push(format!("读取权重失败 ({}): {e}", f.path));
+                            }
+                        }
+                    }
+                }
             }
             _ => {
                 weights_ready = false;
-                missing.push(f.path.clone());
+                issues.push(format!("缺少权重文件: {}", f.path));
             }
         }
     }
-
-    let error = if weights_ready {
-        None
-    } else {
-        Some(format!("缺少权重文件: {}", missing.join(", ")))
-    };
 
     ModelPluginInfo {
         id: manifest.id,
@@ -141,9 +164,31 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         languages: manifest.languages,
         dir_path: model_dir.to_string_lossy().to_string(),
         weights_ready,
+        sha256_verified: sha_checked.then_some(sha_all_ok),
         total_bytes,
-        error,
+        input: manifest.input,
+        defaults: manifest.defaults,
+        error: (!issues.is_empty()).then(|| issues.join("; ")),
     }
+}
+
+fn verify_file_sha256(path: &Path, expected_hex: &str) -> std::io::Result<bool> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Ok(actual.eq_ignore_ascii_case(expected_hex))
 }
 
 fn invalid_info(task: &str, id: String, model_dir: &Path, err: String) -> ModelPluginInfo {
@@ -156,7 +201,10 @@ fn invalid_info(task: &str, id: String, model_dir: &Path, err: String) -> ModelP
         languages: Vec::new(),
         dir_path: model_dir.to_string_lossy().to_string(),
         weights_ready: false,
+        sha256_verified: None,
         total_bytes: 0,
+        input: None,
+        defaults: None,
         error: Some(err),
     }
 }

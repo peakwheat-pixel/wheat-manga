@@ -10,11 +10,11 @@ use zip::ZipWriter;
 use crate::ai::registry::scan_models_dir;
 use crate::db::backup::{create_backup, restore_backup};
 use crate::db::paths::AppPaths;
-use crate::db::repo_books::{delete_book, list_books, list_pages};
+use crate::db::repo_books::{delete_book, get_book_summary, list_books, list_pages};
 use crate::db::repo_settings::list_prompt_templates;
 use crate::db::DbManager;
 use crate::media::importer::{import_archive, import_folder, import_images};
-use crate::media::reader::read_clean_or_raw;
+use crate::media::reader::{pdf_placeholder_svg, read_clean_or_raw};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("nmv2-test-{name}-{}", Uuid::new_v4()));
@@ -170,6 +170,74 @@ fn test_models_scan_and_clean_cache_fallback() {
 
     let payload = read_clean_or_raw(&db, &pages[0].id).unwrap();
     assert_eq!(payload.bytes, tiny_png());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn test_clean_image_path_security() {
+    let root = temp_dir("pathsec");
+    let paths = AppPaths::from_root(root.clone(), false).unwrap();
+
+    assert!(paths.resolve_clean_image("cache/clean/b1/p1.png").is_some());
+    assert!(paths.resolve_clean_image("library.sqlite").is_none());
+    assert!(paths.resolve_clean_image("cache/clean/../../etc/passwd").is_none());
+    assert!(paths.resolve_clean_image("C:foo.png").is_none());
+    assert!(paths.resolve_clean_image("/abs/path.png").is_none());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn test_model_sha256_and_manifest_fields() {
+    let root = temp_dir("sha256");
+    let paths = AppPaths::from_root(root.clone(), false).unwrap();
+    let det_dir = paths.models_dir.join("detector").join("m1");
+    fs::create_dir_all(&det_dir).unwrap();
+    fs::write(det_dir.join("w.onnx"), b"abc").unwrap();
+    // sha256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    fs::write(
+        det_dir.join("model.json"),
+        r#"{"id":"m1","name":"M1","task":"detector","backend":"ort","arch":"rfdetr","files":[{"role":"weights","path":"w.onnx","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}],"input":{"size":1152},"defaults":{"conf":0.35}}"#,
+    )
+    .unwrap();
+
+    let ok_scan = scan_models_dir(&paths.models_dir).unwrap();
+    assert_eq!(ok_scan.len(), 1);
+    assert!(ok_scan[0].weights_ready);
+    assert_eq!(ok_scan[0].sha256_verified, Some(true));
+    assert!(ok_scan[0].input.is_some());
+    assert!(ok_scan[0].defaults.is_some());
+
+    fs::write(det_dir.join("w.onnx"), b"tampered").unwrap();
+    let bad_scan = scan_models_dir(&paths.models_dir).unwrap();
+    assert!(!bad_scan[0].weights_ready);
+    assert_eq!(bad_scan[0].sha256_verified, Some(false));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn test_backup_uniqueness_single_query_and_pdf_fallback() {
+    let root = temp_dir("bkuniq");
+    let src_dir = root.join("manga");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(src_dir.join("01.png"), tiny_png()).unwrap();
+
+    let paths = AppPaths::from_root(root.join("appdata"), false).unwrap();
+    let db = DbManager::open(paths).unwrap();
+    let book = import_folder(&db, &src_dir, "auto".into(), "skip".into()).unwrap();
+
+    assert!(get_book_summary(&db, &book.id).unwrap().is_some());
+    assert!(get_book_summary(&db, "missing-id").unwrap().is_none());
+
+    let b1 = create_backup(&db, false, "backup").unwrap();
+    let b2 = create_backup(&db, false, "backup").unwrap();
+    assert_ne!(b1.filename, b2.filename);
+
+    let svg = pdf_placeholder_svg(3);
+    assert_eq!(svg.mime, "image/svg+xml");
+    assert!(String::from_utf8_lossy(&svg.bytes).contains("PDF 第 3 页"));
 
     let _ = fs::remove_dir_all(root);
 }

@@ -122,28 +122,33 @@ fn read_pdf_page_image(pdf_path: &str, rel_path: &str) -> AppResult<MediaPayload
     if let Ok(doc) = Document::load(pdf_path) {
         if let Some(&obj_id) = doc.get_pages().get(&page_num) {
             if let Ok(images) = doc.get_page_images(obj_id) {
-                if let Some(first) = images.first() {
-                    let bytes = first.content.to_vec();
-                    let mime = mime_from_magic(&bytes).unwrap_or("image/jpeg");
-                    return Ok(MediaPayload { bytes, mime });
+                for img in images {
+                    let bytes = img.content.to_vec();
+                    if let Some(mime) = mime_from_magic(&bytes) {
+                        return Ok(MediaPayload { bytes, mime });
+                    }
                 }
             }
         }
     }
 
-    // 矢量文本页兜底清晰 SVG 占位（阶段 1 不引入重型 pdfium 原生库）
+    Ok(pdf_placeholder_svg(page_num))
+}
+
+pub(crate) fn pdf_placeholder_svg(page_num: u32) -> MediaPayload {
+    // 非标准图片流（如 FlateDecode 原始像素流）或矢量文本页兜底清晰 SVG 占位
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1130" viewBox="0 0 800 1130">
   <rect width="800" height="1130" fill="#f8fafc"/>
   <rect x="32" y="32" width="736" height="1066" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
   <text x="400" y="540" text-anchor="middle" font-family="sans-serif" font-size="28" fill="#0f172a">PDF 第 {page_num} 页</text>
-  <text x="400" y="585" text-anchor="middle" font-family="sans-serif" font-size="16" fill="#64748b">当前页为矢量排版，无内嵌位图流</text>
+  <text x="400" y="585" text-anchor="middle" font-family="sans-serif" font-size="16" fill="#64748b">当前页为矢量或非直接封装位图流</text>
 </svg>"##
     );
-    Ok(MediaPayload {
+    MediaPayload {
         bytes: svg.into_bytes(),
         mime: "image/svg+xml",
-    })
+    }
 }
 
 fn mime_from_path(path: &Path, bytes: &[u8]) -> &'static str {

@@ -1,18 +1,39 @@
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::db::models::FontItem;
 use crate::error::AppResult;
 
-/// 扫描外置 fonts/ 目录下的自定义 .ttf / .otf 漫画字体
-pub fn scan_custom_fonts(fonts_dir: &Path) -> AppResult<Vec<FontItem>> {
-    let mut fonts = Vec::new();
-    if !fonts_dir.is_dir() {
-        return Ok(fonts);
-    }
+/// 扫描外置 fonts/ 目录与系统字体目录（自定义字体优先，不随包分发商业字体）
+pub fn scan_all_fonts(custom_fonts_dir: &Path) -> AppResult<Vec<FontItem>> {
+    let mut seen = HashSet::new();
+    let mut custom = collect_dir_fonts(custom_fonts_dir, "custom", &["ttf", "otf"], &mut seen);
+    custom.sort_by(|a, b| natord::compare(&a.name, &b.name));
 
-    for entry in fs::read_dir(fonts_dir)? {
-        let entry = entry?;
+    let mut system = Vec::new();
+    for sys_dir in system_font_dirs() {
+        let mut found = collect_dir_fonts(&sys_dir, "system", &["ttf", "otf", "ttc"], &mut seen);
+        system.append(&mut found);
+    }
+    system.sort_by(|a, b| natord::compare(&a.name, &b.name));
+
+    custom.extend(system);
+    Ok(custom)
+}
+
+fn collect_dir_fonts(
+    dir: &Path,
+    source: &str,
+    allowed_exts: &[&str],
+    seen: &mut HashSet<String>,
+) -> Vec<FontItem> {
+    let mut fonts = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return fonts;
+    };
+
+    for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
@@ -22,7 +43,7 @@ pub fn scan_custom_fonts(fonts_dir: &Path) -> AppResult<Vec<FontItem>> {
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        if !matches!(ext.as_str(), "ttf" | "otf") {
+        if !allowed_exts.contains(&ext.as_str()) {
             continue;
         }
         let filename = path
@@ -33,15 +54,46 @@ pub fn scan_custom_fonts(fonts_dir: &Path) -> AppResult<Vec<FontItem>> {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| filename.clone());
-
+        let dedup_key = format!("{source}:{}", filename.to_ascii_lowercase());
+        if !seen.insert(dedup_key) {
+            continue;
+        }
         fonts.push(FontItem {
             name,
             filename,
             path: path.to_string_lossy().to_string(),
             format: ext,
+            source: source.to_string(),
         });
     }
+    fonts
+}
 
-    fonts.sort_by(|a, b| natord::compare(&a.name, &b.name));
-    Ok(fonts)
+fn system_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(windir) = std::env::var_os("WINDIR") {
+            dirs.push(PathBuf::from(windir).join("Fonts"));
+        }
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(
+                PathBuf::from(local_app)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts"),
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+    }
+    dirs
 }

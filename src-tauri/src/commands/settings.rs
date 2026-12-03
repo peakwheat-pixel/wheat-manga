@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::ai::registry::{scan_models_dir, ModelPluginInfo};
@@ -8,13 +8,13 @@ use crate::db::backup;
 use crate::db::models::{
     AppInfo, BackupEntry, FontItem, PromptTemplateItem, ProviderConfig, SaveProviderInput,
 };
-use crate::db::repo_settings;
+use crate::db::{repo_settings, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::media::{fonts, reveal};
 use crate::security::credentials;
 use crate::state::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct StoredProvider {
     provider_id: String,
     name: String,
@@ -22,6 +22,15 @@ struct StoredProvider {
     model: String,
     #[serde(default)]
     vlm_enabled: bool,
+}
+
+fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
+    let settings = repo_settings::get_all_settings(db)?;
+    let raw = settings
+        .get("translation.providers")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    Ok(serde_json::from_value(raw).unwrap_or_default())
 }
 
 #[tauri::command]
@@ -40,12 +49,16 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
 
 #[tauri::command]
 pub fn scan_models(state: State<'_, AppState>) -> AppResult<Vec<ModelPluginInfo>> {
-    scan_models_dir(&state.db.paths().models_dir)
+    let models = scan_models_dir(&state.db.paths().models_dir)?;
+    if let Ok(mut guard) = state.model_registry.write() {
+        *guard = models.clone();
+    }
+    Ok(models)
 }
 
 #[tauri::command]
 pub fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> {
-    fonts::scan_custom_fonts(&state.db.paths().fonts_dir)
+    fonts::scan_all_fonts(&state.db.paths().fonts_dir)
 }
 
 #[tauri::command]
@@ -71,13 +84,7 @@ pub fn list_prompt_templates(state: State<'_, AppState>) -> AppResult<Vec<Prompt
 
 #[tauri::command]
 pub fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<ProviderConfig>> {
-    let settings = repo_settings::get_all_settings(&state.db)?;
-    let raw = settings
-        .get("translation.providers")
-        .cloned()
-        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-    let stored: Vec<StoredProvider> = serde_json::from_value(raw).unwrap_or_default();
-
+    let stored = read_stored_providers(&state.db)?;
     Ok(stored
         .into_iter()
         .map(|p| {
@@ -99,37 +106,25 @@ pub fn save_provider(
     state: State<'_, AppState>,
     input: SaveProviderInput,
 ) -> AppResult<Vec<ProviderConfig>> {
-    let settings = repo_settings::get_all_settings(&state.db)?;
-    let raw = settings
-        .get("translation.providers")
-        .cloned()
-        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-    let mut stored: Vec<serde_json::Value> = serde_json::from_value(raw).unwrap_or_default();
+    let mut stored = read_stored_providers(&state.db)?;
+    let entry = StoredProvider {
+        provider_id: input.provider_id.clone(),
+        name: input.name,
+        base_url: input.base_url,
+        model: input.model,
+        vlm_enabled: input.vlm_enabled,
+    };
 
-    let updated_entry = serde_json::json!({
-        "provider_id": input.provider_id,
-        "name": input.name,
-        "base_url": input.base_url,
-        "model": input.model,
-        "vlm_enabled": input.vlm_enabled,
-    });
-
-    let mut replaced = false;
-    for item in &mut stored {
-        if item.get("provider_id").and_then(|v| v.as_str()) == Some(&input.provider_id) {
-            *item = updated_entry.clone();
-            replaced = true;
-            break;
-        }
-    }
-    if !replaced {
-        stored.push(updated_entry);
+    if let Some(existing) = stored.iter_mut().find(|p| p.provider_id == input.provider_id) {
+        *existing = entry;
+    } else {
+        stored.push(entry);
     }
 
     repo_settings::set_setting(
         &state.db,
         "translation.providers".to_string(),
-        serde_json::Value::Array(stored),
+        serde_json::to_value(&stored)?,
     )?;
 
     if let Some(key) = input.api_key {

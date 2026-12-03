@@ -1,9 +1,26 @@
 use chrono::Utc;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Row};
 
-use crate::db::models::{BookSummary, PageItem, ReadingStateItem};
+use crate::db::models::{BookSummary, PageItem};
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
+
+fn map_book_summary(row: &Row<'_>) -> rusqlite::Result<BookSummary> {
+    Ok(BookSummary {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        source_type: row.get(2)?,
+        source_path: row.get(3)?,
+        language_hint: row.get(4)?,
+        page_count: row.get(5)?,
+        cover_page_id: row.get(6)?,
+        sfx_policy: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        done_count: row.get(10)?,
+        failed_count: row.get(11)?,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct NewPageInput {
@@ -109,22 +126,7 @@ pub fn list_books(db: &DbManager) -> AppResult<Vec<BookSummary>> {
              ORDER BY b.updated_at DESC",
         )?;
 
-        let rows = stmt.query_map([], |row| {
-            Ok(BookSummary {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                source_type: row.get(2)?,
-                source_path: row.get(3)?,
-                language_hint: row.get(4)?,
-                page_count: row.get(5)?,
-                cover_page_id: row.get(6)?,
-                sfx_policy: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
-                done_count: row.get(10)?,
-                failed_count: row.get(11)?,
-            })
-        })?;
+        let rows = stmt.query_map([], map_book_summary)?;
 
         let mut list = Vec::new();
         for item in rows {
@@ -135,8 +137,22 @@ pub fn list_books(db: &DbManager) -> AppResult<Vec<BookSummary>> {
 }
 
 pub fn get_book_summary(db: &DbManager, book_id: &str) -> AppResult<Option<BookSummary>> {
-    let list = list_books(db)?;
-    Ok(list.into_iter().find(|b| b.id == book_id))
+    db.read(|conn| {
+        conn.query_row(
+            "SELECT b.id, b.title, b.source_type, b.source_path, b.language_hint, b.page_count,
+                    b.cover_page_id, b.sfx_policy, b.created_at, b.updated_at,
+                    COALESCE(SUM(CASE WHEN p.status = 'done' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN p.status = 'failed' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0)
+             FROM books b
+             LEFT JOIN pages p ON p.book_id = b.id
+             WHERE b.id = ?1
+             GROUP BY b.id",
+            params![book_id],
+            map_book_summary,
+        )
+        .optional()
+        .map_err(AppError::from)
+    })
 }
 
 pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
@@ -217,64 +233,4 @@ pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
         let _ = std::fs::remove_dir_all(cache_dir);
     }
     Ok(())
-}
-
-pub fn get_reading_state(db: &DbManager, book_id: &str) -> AppResult<ReadingStateItem> {
-    db.read(|conn| {
-        let row = conn
-            .query_row(
-                "SELECT book_id, current_page_index, scroll_offset_y, read_direction, layout_mode, bookmarks_json, updated_at
-                 FROM reading_state WHERE book_id = ?1",
-                params![book_id],
-                |r| {
-                    Ok(ReadingStateItem {
-                        book_id: r.get(0)?,
-                        current_page_index: r.get(1)?,
-                        scroll_offset_y: r.get(2)?,
-                        read_direction: r.get(3)?,
-                        layout_mode: r.get(4)?,
-                        bookmarks_json: r.get(5)?,
-                        updated_at: r.get(6)?,
-                    })
-                },
-            )
-            .optional()?;
-
-        Ok(row.unwrap_or_else(|| ReadingStateItem {
-            book_id: book_id.to_string(),
-            current_page_index: 0,
-            scroll_offset_y: 0.0,
-            read_direction: "rtl".to_string(),
-            layout_mode: "single".to_string(),
-            bookmarks_json: "[]".to_string(),
-            updated_at: Utc::now().to_rfc3339(),
-        }))
-    })
-}
-
-pub fn save_reading_state(db: &DbManager, state: ReadingStateItem) -> AppResult<()> {
-    db.write(move |conn| {
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO reading_state (book_id, current_page_index, scroll_offset_y, read_direction, layout_mode, bookmarks_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(book_id) DO UPDATE SET
-               current_page_index = excluded.current_page_index,
-               scroll_offset_y = excluded.scroll_offset_y,
-               read_direction = excluded.read_direction,
-               layout_mode = excluded.layout_mode,
-               bookmarks_json = excluded.bookmarks_json,
-               updated_at = excluded.updated_at",
-            params![
-                state.book_id,
-                state.current_page_index,
-                state.scroll_offset_y,
-                state.read_direction,
-                state.layout_mode,
-                state.bookmarks_json,
-                now
-            ],
-        )?;
-        Ok(())
-    })
 }

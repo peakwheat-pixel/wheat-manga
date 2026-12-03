@@ -98,7 +98,13 @@ export function WorkbenchPage({
             <Button
               size="sm"
               variant="outline"
-              onClick={() => void api.revealBookSource(activeBook.id, activePage.id)}
+              onClick={async () => {
+                try {
+                  await api.revealBookSource(activeBook.id, activePage.id);
+                } catch (err) {
+                  onNotify('error', String(err));
+                }
+              }}
             >
               <FolderSearch className="h-3.5 w-3.5" />
               定位原图
