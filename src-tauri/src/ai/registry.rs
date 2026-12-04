@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::AppResult;
+use crate::security::credentials;
 
 const MODEL_TASKS: [&str; 4] = ["detector", "ocr", "inpaint", "upscale"];
 static SHA_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, String)>>> = OnceLock::new();
@@ -53,6 +54,8 @@ pub struct ModelPluginInfo {
     pub files: Vec<ModelFileManifest>,
     pub input: Option<serde_json::Value>,
     pub defaults: Option<serde_json::Value>,
+    #[serde(default)]
+    pub has_secret: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -100,11 +103,34 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         Ok(m) => m,
         Err(e) => return invalid_info(expected_task, fallback_id, model_dir, format!("解析 model.json 失败: {e}")),
     };
+    if !credentials::is_valid_plugin_id(&manifest.id) {
+        return invalid_info(
+            expected_task,
+            fallback_id,
+            model_dir,
+            "model.json 的 id 仅允许 1..64 位 ASCII 字母数字及 - _ . 字符".to_string(),
+        );
+    }
     if !matches!(manifest.backend.as_str(), "ort" | "candle" | "http_plugin") {
         return invalid_info(expected_task, manifest.id, model_dir, format!("不支持的 backend 类型: {}", manifest.backend));
     }
     if manifest.task != expected_task {
         return invalid_info(expected_task, manifest.id, model_dir, format!("目录分类 ({expected_task}) 与 task ({}) 不一致", manifest.task));
+    }
+    let combo_ok = matches!(
+        (manifest.task.as_str(), manifest.backend.as_str()),
+        ("detector", "ort")
+            | ("ocr", "ort")
+            | ("inpaint", "candle" | "http_plugin")
+            | ("upscale", "ort" | "http_plugin")
+    );
+    if !combo_ok {
+        return invalid_info(
+            expected_task,
+            manifest.id,
+            model_dir,
+            format!("任务 `{}` 不支持 `{}` 后端", manifest.task, manifest.backend),
+        );
     }
 
     let is_http_plugin = manifest.backend == "http_plugin";
@@ -166,6 +192,11 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         }
     }
 
+    let has_secret = is_http_plugin.then(|| {
+        credentials::has_secret(&credentials::http_plugin_account_scoped(&manifest.task, &manifest.id))
+            || credentials::has_secret(&credentials::http_plugin_account(&manifest.id))
+    });
+
     ModelPluginInfo {
         id: manifest.id,
         name: manifest.name,
@@ -180,6 +211,7 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         files: manifest.files,
         input: manifest.input,
         defaults: manifest.defaults,
+        has_secret,
         error: (!issues.is_empty()).then(|| issues.join("; ")),
     }
 }
@@ -221,6 +253,7 @@ fn invalid_info(task: &str, id: String, model_dir: &Path, err: String) -> ModelP
         files: Vec::new(),
         input: None,
         defaults: None,
+        has_secret: None,
         error: Some(err),
     }
 }

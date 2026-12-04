@@ -80,7 +80,7 @@ export function RegionInspector(props: RegionInspectorProps) {
 
   const busy = busyRegionId === region.id;
   const anyLock = region.translation_locked || region.inpaint_locked || region.region_locked;
-  const patch = (fields: Partial<RegionItem>) => onUpdateRegion({ ...region, ...fields });
+  const patch = (fields: Partial<RegionItem>) => onUpdateRegion({ ...region, manual_edited: true, ...fields });
   const customFonts = fonts.filter((f) => f.source === 'custom');
   const systemFonts = fonts.filter((f) => f.source === 'system').slice(0, 60);
   const commitStyle = () => {
@@ -124,7 +124,7 @@ export function RegionInspector(props: RegionInspectorProps) {
                 size="sm"
                 variant={locked ? 'primary' : 'outline'}
                 disabled={disabled}
-                onClick={() => patch({ [key]: !locked })}
+                onClick={() => onUpdateRegion({ ...region, [key]: !locked })}
               >
                 {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                 {label}

@@ -7,14 +7,11 @@ use crate::db::models_workbench::{
     UpdateIssueMarkerInput, UpdateRegionInput,
 };
 use crate::db::{repo_issues, repo_workbench, repo_workbench_sync};
-use crate::error::{AppError, AppResult};
-use crate::state::AppState;
+use crate::error::AppResult;
+use crate::state::{AppState, PipelineLockGuard};
 
-fn ensure_pipeline_idle(state: &AppState) -> AppResult<tokio::sync::MutexGuard<'_, ()>> {
-    state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("流水线正在运行中，请等待完成或停止后再编辑".to_string()))
+fn ensure_pipeline_idle<'a>(state: &'a AppState) -> AppResult<PipelineLockGuard<'a>> {
+    state.try_acquire_lock("精修写入", "编辑")
 }
 
 #[tauri::command]

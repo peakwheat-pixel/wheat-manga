@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
+import { canStepSpread } from '@/lib/readerLayout';
 import type { ReadingStateItem } from '@/lib/types';
 
 interface ReaderToolbarProps {
@@ -20,6 +21,7 @@ interface ReaderToolbarProps {
   state: ReadingStateItem;
   bookmarks: number[];
   showTranslated: boolean;
+  coverSingle: boolean;
   pinMode: boolean;
   immersive: boolean;
   openIssueCount: number;
@@ -27,6 +29,7 @@ interface ReaderToolbarProps {
   onStepPage: (delta: number) => void;
   onToggleBookmark: () => void;
   onToggleTranslated: () => void;
+  onToggleCoverSingle: () => void;
   onTogglePinMode: () => void;
   onToggleImmersive: () => void;
   onOpenWorkbenchPage: () => void;
@@ -35,12 +38,14 @@ interface ReaderToolbarProps {
 
 export function ReaderToolbar(props: ReaderToolbarProps) {
   const {
-    title, pageCount, pageIdx, state, bookmarks, showTranslated, pinMode,
+    title, pageCount, pageIdx, state, bookmarks, showTranslated, coverSingle, pinMode,
     immersive, openIssueCount, onSaveState, onStepPage, onToggleBookmark,
-    onToggleTranslated, onTogglePinMode, onToggleImmersive, onOpenWorkbenchPage, onOpenExport,
+    onToggleTranslated, onToggleCoverSingle, onTogglePinMode, onToggleImmersive, onOpenWorkbenchPage, onOpenExport,
   } = props;
   const isBookmarked = bookmarks.includes(pageIdx);
   const rtl = state.read_direction === 'rtl';
+  const leftDelta = rtl ? 1 : -1;
+  const rightDelta = rtl ? -1 : 1;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -75,15 +80,21 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
           <option value="strip">条漫瀑布流</option>
         </Select>
 
+        {state.layout_mode === 'double' && (
+          <Button size="sm" variant={coverSingle ? 'secondary' : 'outline'} onClick={onToggleCoverSingle} title="封面第 1 页单独展示，从第 2 页开始左右对开">
+            封面单页
+          </Button>
+        )}
+
         {state.layout_mode !== 'strip' && (
           <div className="flex items-center gap-1">
-            <Button size="sm" variant="outline" disabled={rtl ? pageIdx >= pageCount - 1 : pageIdx <= 0} onClick={() => onStepPage(rtl ? 1 : -1)} title={rtl ? '下一页 (RTL)' : '上一页'}>
+            <Button size="sm" variant="outline" disabled={!canStepSpread(pageIdx, leftDelta, pageCount, state.layout_mode, coverSingle)} onClick={() => onStepPage(leftDelta)} title={rtl ? '下一页 (RTL)' : '上一页'}>
               <ChevronLeft className="h-3.5 w-3.5" />
             </Button>
             <span className="min-w-14 text-center text-xs font-medium text-[var(--ink-secondary)]">
               {pageCount > 0 ? `${pageIdx + 1} / ${pageCount}` : '0 / 0'}
             </span>
-            <Button size="sm" variant="outline" disabled={rtl ? pageIdx <= 0 : pageIdx >= pageCount - 1} onClick={() => onStepPage(rtl ? -1 : 1)} title={rtl ? '上一页 (RTL)' : '下一页'}>
+            <Button size="sm" variant="outline" disabled={!canStepSpread(pageIdx, rightDelta, pageCount, state.layout_mode, coverSingle)} onClick={() => onStepPage(rightDelta)} title={rtl ? '上一页 (RTL)' : '下一页'}>
               <ChevronRight className="h-3.5 w-3.5" />
             </Button>
           </div>

@@ -25,7 +25,7 @@ pub struct DetectedRegionInsert {
     pub writing_mode: String,
 }
 
-fn map_region(row: &Row<'_>) -> rusqlite::Result<RegionItem> {
+pub(crate) fn map_region(row: &Row<'_>) -> rusqlite::Result<RegionItem> {
     Ok(RegionItem {
         id: row.get(0)?,
         page_id: row.get(1)?,

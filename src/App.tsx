@@ -75,6 +75,7 @@ export default function App() {
           books={books}
           selectedBookId={selectedBookId}
           targetPage={workbenchTargetPage}
+          onConsumeTargetPage={() => setWorkbenchTargetPage(null)}
           onSelectBook={setSelectedBookId}
           onNotify={notify}
         />

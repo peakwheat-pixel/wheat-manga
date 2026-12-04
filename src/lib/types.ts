@@ -88,6 +88,7 @@ export interface ModelPluginInfo {
   weights_ready: boolean;
   sha256_verified: boolean | null;
   total_bytes: number;
+  has_secret?: boolean | null;
   error: string | null;
 }
 

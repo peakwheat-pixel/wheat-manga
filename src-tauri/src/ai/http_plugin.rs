@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use image::{GrayImage, ImageFormat, RgbImage};
@@ -9,10 +10,53 @@ use crate::ai::traits::{ImageBuffer, InpaintEngine, MaskBuffer, UpscaleEngine};
 use crate::error::{AppError, AppResult};
 use crate::security::credentials;
 
+pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_HTTP_ERROR_BYTES: usize = 8 * 1024;
+
+static HTTP_PLUGIN_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn shared_http_runtime() -> AppResult<&'static tokio::runtime::Runtime> {
+    if let Some(rt) = HTTP_PLUGIN_RT.get() {
+        return Ok(rt);
+    }
+    let built = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| AppError::Channel(format!("创建 HTTP 插件共享运行时失败: {e}")))?;
+    Ok(HTTP_PLUGIN_RT.get_or_init(|| built))
+}
+
+async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> AppResult<Vec<u8>> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > max_bytes {
+            return Err(AppError::Validation(format!(
+                "HTTP 插件响应体积 ({len} bytes) 超出上限 ({max_bytes} bytes)"
+            )));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| AppError::Validation(format!("读取 HTTP 模型插件响应失败: {e}")))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::Validation(format!(
+                "HTTP 插件响应流超出上限 ({max_bytes} bytes)，已中止读取"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 struct HttpPluginEndpoint {
     id: String,
+    task: String,
     endpoint: String,
     timeout_secs: u64,
+    default_scale: u8,
     client: Client,
 }
 
@@ -34,20 +78,30 @@ impl HttpPluginEndpoint {
             .and_then(|v| v.as_u64())
             .unwrap_or(120)
             .clamp(5, 600);
+        let default_scale = info
+            .defaults
+            .as_ref()
+            .and_then(|d| d.get("scale"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v.clamp(2, 4) as u8)
+            .unwrap_or(2);
         let client = Client::builder()
             .timeout(Duration::from_secs(timeout_secs))
             .build()
             .map_err(|e| AppError::Validation(format!("创建 HTTP 插件客户端失败: {e}")))?;
         Ok(Self {
             id: info.id.clone(),
+            task: info.task.clone(),
             endpoint,
             timeout_secs,
+            default_scale,
             client,
         })
     }
 
     fn post_binary(&self, body: Vec<u8>, extra_headers: &[(&str, &str)]) -> AppResult<Vec<u8>> {
-        let token = credentials::get_secret(&credentials::http_plugin_account(&self.id));
+        let token = credentials::get_secret(&credentials::http_plugin_account_scoped(&self.task, &self.id))
+            .or_else(|| credentials::get_secret(&credentials::http_plugin_account(&self.id)));
         let client = self.client.clone();
         let url = self.endpoint.clone();
         let headers: Vec<(String, String)> = extra_headers
@@ -56,7 +110,7 @@ impl HttpPluginEndpoint {
             .collect();
         let secs = self.timeout_secs;
 
-        let exec = move || async move {
+        let exec = async move {
             let mut req = client
                 .post(&url)
                 .timeout(Duration::from_secs(secs))
@@ -76,23 +130,22 @@ impl HttpPluginEndpoint {
                 .map_err(|e| AppError::Validation(format!("请求 HTTP 模型插件失败: {e}")))?;
             if !resp.status().is_success() {
                 let code = resp.status();
-                let txt = resp.text().await.unwrap_or_default();
+                let raw_err = read_bounded_bytes(resp, MAX_HTTP_ERROR_BYTES).await.unwrap_or_default();
+                let txt = String::from_utf8_lossy(&raw_err);
                 return Err(AppError::Validation(format!(
                     "HTTP 模型插件返回错误 ({code}): {}",
                     txt.chars().take(180).collect::<String>()
                 )));
             }
-            resp.bytes()
-                .await
-                .map(|b| b.to_vec())
-                .map_err(|e| AppError::Validation(format!("读取 HTTP 模型插件响应失败: {e}")))
+            read_bounded_bytes(resp, MAX_HTTP_RESPONSE_BYTES).await
         };
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| AppError::Channel(format!("创建 HTTP 插件运行时失败: {e}")))?;
-        rt.block_on(exec())
+        let rt = shared_http_runtime()?;
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::task::block_in_place(|| rt.block_on(exec))
+        } else {
+            rt.block_on(exec)
+        }
     }
 }
 
@@ -114,18 +167,26 @@ fn encode_mask_png(mask: &MaskBuffer) -> AppResult<Vec<u8>> {
     Ok(out)
 }
 
-fn decode_response_rgb(bytes: &[u8]) -> AppResult<ImageBuffer> {
+fn decode_response_rgb(bytes: &[u8], expected_dims: Option<(u32, u32)>) -> AppResult<ImageBuffer> {
     let dyn_img = image::load_from_memory(bytes)
         .map_err(|e| AppError::Validation(format!("解码 HTTP 插件返回图像失败: {e}")))?;
     let rgb = dyn_img.to_rgb8();
+    let (rw, rh) = (rgb.width(), rgb.height());
+    if let Some((ew, eh)) = expected_dims {
+        if rw != ew || rh != eh {
+            return Err(AppError::Validation(format!(
+                "HTTP 擦除插件返回图像尺寸 ({rw}x{rh}) 与请求尺寸 ({ew}x{eh}) 不一致"
+            )));
+        }
+    }
     Ok(ImageBuffer {
-        width: rgb.width(),
-        height: rgb.height(),
+        width: rw,
+        height: rh,
         rgb: rgb.into_raw(),
     })
 }
 
-/// 通用 HTTP 擦除/生成式重绘插件（二进制 PNG+Mask 帧协议，凭据走 keyring http_plugin:{model_id}）
+/// 通用 HTTP 擦除/生成式重绘插件（二进制 PNG+Mask 帧协议，凭据走 keyring http_plugin:{task}:{model_id}）
 pub struct HttpInpaintPlugin(HttpPluginEndpoint);
 
 impl HttpInpaintPlugin {
@@ -138,16 +199,20 @@ impl InpaintEngine for HttpInpaintPlugin {
     fn inpaint(&self, rgb: &ImageBuffer, mask: &MaskBuffer) -> AppResult<ImageBuffer> {
         let img_png = encode_rgb_png(rgb)?;
         let mask_png = encode_mask_png(mask)?;
-        let len_be = (img_png.len() as u32).to_be_bytes();
+        if img_png.len() > MAX_HTTP_RESPONSE_BYTES || img_png.len().saturating_add(mask_png.len()) > MAX_HTTP_RESPONSE_BYTES {
+            return Err(AppError::Validation("HTTP 擦除请求图像编码超出 64MB 帧长度上限".to_string()));
+        }
+        let img_len_u32 = u32::try_from(img_png.len())
+            .map_err(|_| AppError::Validation("HTTP 擦除请求图像长度超出 u32 上限".to_string()))?;
         let mut frame = Vec::with_capacity(4 + img_png.len() + mask_png.len());
-        frame.extend_from_slice(&len_be);
+        frame.extend_from_slice(&img_len_u32.to_be_bytes());
         frame.extend_from_slice(&img_png);
         frame.extend_from_slice(&mask_png);
         let resp_bytes = self.0.post_binary(
             frame,
             &[("X-NM-Task", "inpaint"), ("X-NM-Format", "len32-img-mask-png")],
         )?;
-        decode_response_rgb(&resp_bytes)
+        decode_response_rgb(&resp_bytes, Some((rgb.width, rgb.height)))
     }
 }
 
@@ -163,11 +228,12 @@ impl HttpUpscalePlugin {
 impl UpscaleEngine for HttpUpscalePlugin {
     fn upscale(&self, rgb: &ImageBuffer, scale: u8) -> AppResult<ImageBuffer> {
         let img_png = encode_rgb_png(rgb)?;
-        let scale_str = scale.max(2).to_string();
+        let eff_scale = if scale >= 2 { scale } else { self.0.default_scale };
+        let scale_str = eff_scale.to_string();
         let resp_bytes = self.0.post_binary(
             img_png,
             &[("X-NM-Task", "upscale"), ("X-NM-Scale", &scale_str)],
         )?;
-        decode_response_rgb(&resp_bytes)
+        decode_response_rgb(&resp_bytes, None)
     }
 }

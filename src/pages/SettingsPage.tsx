@@ -151,17 +151,19 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
           upscale: String(settingsMap['model.active.upscale'] ?? ''),
         }}
         onSelectActiveModel={(task, id) => void handleSetSetting(`model.active.${task}`, id)}
-        onSaveHttpSecret={async (mid, tok) => {
+        onSaveHttpSecret={async (mid, tok, task) => {
           try {
-            await api.saveHttpPluginSecret(mid, tok);
+            await api.saveHttpPluginSecret(mid, tok, task);
+            setModels(await api.scanModels());
             onNotify('info', `已保存插件 ${mid} 的凭据到 Windows 凭据管理器`);
           } catch (err) {
             onNotify('error', String(err));
           }
         }}
-        onDeleteHttpSecret={async (mid) => {
+        onDeleteHttpSecret={async (mid, task) => {
           try {
-            await api.deleteHttpPluginSecret(mid);
+            await api.deleteHttpPluginSecret(mid, task);
+            setModels(await api.scanModels());
             onNotify('info', `已清除插件 ${mid} 的凭据`);
           } catch (err) {
             onNotify('error', String(err));

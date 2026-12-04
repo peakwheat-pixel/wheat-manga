@@ -14,7 +14,7 @@ export function useWorkbenchIssues(
   const [issues, setIssues] = useState<IssueMarkerItem[]>([]);
   const [focusedIssueId, setFocusedIssueId] = useState<string | null>(null);
   const [pendingIssuePin, setPendingIssuePin] = useState<{ posX: number; posY: number; regionId?: string } | null>(null);
-  const [focusPoint, setFocusPoint] = useState<{ x: number; y: number; seq: number } | null>(null);
+  const [focusPoint, setFocusPoint] = useState<{ pageId: string; x: number; y: number; seq: number } | null>(null);
 
   const loadIssues = useCallback(async (bid: string) => {
     try { setIssues(await api.listIssueMarkers(bid)); } catch (err) { onNotify('error', String(err)); }
@@ -73,7 +73,7 @@ export function useWorkbenchIssues(
     setFocusedIssueId(issue.id);
     if (issue.region_id) setSelectedRegionIds([issue.region_id]);
     if (issue.pos_x !== null && issue.pos_y !== null) {
-      setFocusPoint({ x: issue.pos_x, y: issue.pos_y, seq: Date.now() });
+      setFocusPoint({ pageId: issue.page_id, x: issue.pos_x, y: issue.pos_y, seq: Date.now() });
     }
   };
 

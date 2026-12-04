@@ -12,8 +12,18 @@ pub fn provider_account(provider_id: &str) -> String {
     format!("provider:{provider_id}")
 }
 
+pub fn is_valid_plugin_id(id: &str) -> bool {
+    let len = id.len();
+    (1..=64).contains(&len)
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub fn http_plugin_account(model_id: &str) -> String {
     format!("http_plugin:{model_id}")
+}
+
+pub fn http_plugin_account_scoped(task: &str, model_id: &str) -> String {
+    format!("http_plugin:{task}:{model_id}")
 }
 
 /// 写入 API Key 到系统凭据管理器（严禁落入 SQLite 或 JSON）

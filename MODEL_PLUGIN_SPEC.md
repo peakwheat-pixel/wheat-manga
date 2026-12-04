@@ -55,7 +55,9 @@ models/
 }
 ```
 
-`backend` 仅允许三个枚举值：`ort`（ONNX Runtime CUDA/CPU）、`candle`（Rust Candle SafeTensors CUDA/CPU）、`http_plugin`（可选外部 HTTP 扩展，供生成式重绘按需挂载）。
+`backend` 仅允许三个枚举值：`ort`（ONNX Runtime CUDA/CPU）、`candle`（Rust Candle SafeTensors CUDA/CPU）、`http_plugin`（可选外部 HTTP 扩展，供 `inpaint` 生成式重绘或 `upscale` 超分按需挂载）。
+- **允许的 `(task, backend)` 矩阵**：`detector` 仅支持 `ort`；`ocr` 仅支持 `ort`；`inpaint` 支持 `candle` / `http_plugin`；`upscale` 支持 `ort` / `http_plugin`。
+- **`id` 命名规则**：1..64 位 ASCII 字母数字及 `-` / `_` / `.`，严禁包含冒号或路径字符。
 
 ## 3. Rust 统一推理 Trait 契约（`src-tauri/src/ai/traits.rs`）
 
@@ -93,6 +95,12 @@ pub trait UpscaleEngine: Send + Sync {
     fn upscale(&self, rgb: &ImageBuffer, scale: u8) -> Result<ImageBuffer>;
 }
 ```
+
+### ONNX 超分与 `http_plugin` 扩展协议（阶段 4）
+- **ONNX 超分 (`task="upscale", backend="ort"`)**：输入张量 NCHW `[1, 3, H, W]` 值域 `[0, 1]`（FP32）；可选 `input.pad_multiple`（1..64）用于自动边缘复制补边并按实际缩放比例裁回；`defaults.scale` 范围 2..4，分块（512px / 32px 重叠）按首块实际输出倍率分配画布，防止裁切。
+- **`http_plugin` 通用协议**（`defaults.endpoint` 为 `http(s)://`，可选 `defaults.timeout_secs` 5..600，凭据存系统 `keyring` 账户 `http_plugin:{task}:{model_id}` 并以 `Authorization: Bearer <token>` 发送，响应体积上限 64MB）：
+  - **擦除 (`X-NM-Task: inpaint`, `X-NM-Format: len32-img-mask-png`)**：请求体为 `[4 字节大端序图像 PNG 长度][图像 PNG][灰度掩膜 PNG]`；响应必须返回与请求图像同宽高的 PNG/JPEG/WebP。
+  - **超分 (`X-NM-Task: upscale`, `X-NM-Scale: <2..4>`)**：请求体为图像 PNG；响应返回放大后的 PNG/JPEG/WebP。
 
 ### `in_bubble` 统一计算规则
 - **RF-DETR-seg**：`text` 框面积 >= 80% 落入 `bubble` 掩膜/框内时 `in_bubble = true`；其余 `text` 与全部 `onomatopoeia` 一律 `in_bubble = false`。

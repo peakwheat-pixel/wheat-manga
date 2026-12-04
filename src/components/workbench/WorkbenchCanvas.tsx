@@ -21,7 +21,7 @@ interface WorkbenchCanvasProps {
   toolMode: WorkbenchToolMode;
   selectedRegionIds: string[];
   focusedIssueId: string | null;
-  focusPoint: { x: number; y: number; seq: number } | null;
+  focusPoint: { pageId: string; x: number; y: number; seq: number } | null;
   running: boolean;
   onViewModeChange: (mode: 'raw' | 'clean') => void;
   onSelectRegions: (ids: string[]) => void;

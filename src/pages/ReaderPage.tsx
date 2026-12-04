@@ -56,6 +56,7 @@ export function ReaderPage({
           state={st.state}
           bookmarks={st.bookmarks}
           showTranslated={st.showTranslated}
+          coverSingle={st.coverSingle}
           pinMode={st.pinMode}
           immersive={st.immersive}
           openIssueCount={st.issues.filter((i) => i.state === 'open').length}
@@ -63,6 +64,7 @@ export function ReaderPage({
           onStepPage={st.stepPage}
           onToggleBookmark={() => st.toggleBookmark(st.pageIdx)}
           onToggleTranslated={() => st.setShowTranslated((v) => !v)}
+          onToggleCoverSingle={() => st.setCoverSingle((v) => !v)}
           onTogglePinMode={() => { st.setPinMode((v) => !v); st.setPendingPin(null); }}
           onToggleImmersive={() => st.setImmersive(true)}
           onOpenWorkbenchPage={() => onOpenWorkbenchAtPage(activeBook.id, st.pageIdx)}
@@ -116,6 +118,7 @@ export function ReaderPage({
         pages={st.pages}
         pageIdx={st.pageIdx}
         state={st.state}
+        coverSingle={st.coverSingle}
         regionsMap={st.regionsMap}
         issues={st.issues}
         fonts={st.fonts}

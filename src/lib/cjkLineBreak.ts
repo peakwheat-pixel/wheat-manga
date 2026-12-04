@@ -9,10 +9,11 @@ const LINE_START_FORBIDDEN = new Set(
 const LINE_END_FORBIDDEN = new Set('（〔【《「『“‘〈([{<'.split(''));
 
 function tokenizeLine(line: string): string[] {
+  const chars = Array.from(line);
   const tokens: string[] = [];
-  for (let i = 0; i < line.length; ) {
-    const ch = line[i];
-    if ((ch === '…' || ch === '—') && line[i + 1] === ch) {
+  for (let i = 0; i < chars.length; ) {
+    const ch = chars[i];
+    if ((ch === '…' || ch === '—') && chars[i + 1] === ch) {
       tokens.push(ch + ch);
       i += 2;
       continue;
@@ -24,8 +25,9 @@ function tokenizeLine(line: string): string[] {
 }
 
 function tokenWidth(tok: string): number {
-  if (tok.length >= 2) return 2;
-  return tok.charCodeAt(0) <= 0x7f ? 0.55 : 1.0;
+  if (tok.length >= 2 && (tok[0] === '…' || tok[0] === '—')) return 2;
+  const cp = tok.codePointAt(0) ?? 0;
+  return cp <= 0x7f ? 0.55 : 1.0;
 }
 
 export function estimateMaxCharsPerLine(

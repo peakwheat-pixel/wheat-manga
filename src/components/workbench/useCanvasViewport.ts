@@ -7,13 +7,14 @@ export function useCanvasViewport(
   pageId: string,
   pageWidth: number,
   pageHeight: number,
-  focusPoint: { x: number; y: number; seq: number } | null,
+  focusPoint: { pageId: string; x: number; y: number; seq: number } | null,
   onZoomChange?: (zoom: number, actions: { setZoom: (z: number) => void; fit: () => void }) => void,
 ) {
   const [natSize, setNatSize] = useState({ w: pageWidth || 800, h: pageHeight || 1200 });
   const [vp, setVp] = useState({ zoom: 0.6, tx: 24, ty: 16 });
   const [spaceDown, setSpaceDown] = useState(false);
   const vpRef = useRef(vp);
+  const lastFocusedSeqRef = useRef<number | null>(null);
   vpRef.current = vp;
 
   const natW = natSize.w || pageWidth || 800;
@@ -61,10 +62,11 @@ export function useCanvasViewport(
   }, [pageId, pageWidth, pageHeight]);
 
   useEffect(() => {
-    if (focusPoint) {
+    if (focusPoint && focusPoint.pageId === pageId && focusPoint.seq !== lastFocusedSeqRef.current) {
+      lastFocusedSeqRef.current = focusPoint.seq;
       focusNormPoint(focusPoint.x, focusPoint.y);
     }
-  }, [focusPoint?.seq, focusNormPoint]);
+  }, [focusPoint, pageId, focusNormPoint]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {

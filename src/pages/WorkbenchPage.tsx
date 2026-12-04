@@ -20,6 +20,7 @@ interface WorkbenchPageProps {
   books: BookSummary[];
   selectedBookId: string | null;
   targetPage?: { bookId: string; pageIndex: number; seq: number } | null;
+  onConsumeTargetPage?: () => void;
   onSelectBook: (bookId: string) => void;
   onNotify: (kind: 'info' | 'error', text: string) => void;
 }
@@ -28,6 +29,7 @@ export function WorkbenchPage({
   books,
   selectedBookId,
   targetPage,
+  onConsumeTargetPage,
   onSelectBook,
   onNotify,
 }: WorkbenchPageProps) {
@@ -40,7 +42,8 @@ export function WorkbenchPage({
     if (!targetPage || targetPage.bookId !== selectedBookId || st.pages.length === 0) return;
     const idx = Math.min(Math.max(targetPage.pageIndex, 0), st.pages.length - 1);
     st.setActivePageIdx(idx);
-  }, [targetPage?.seq, selectedBookId, st.pages.length]);
+    onConsumeTargetPage?.();
+  }, [targetPage?.seq, selectedBookId, st.pages.length, onConsumeTargetPage]);
 
   if (!activeBook) {
     return (
@@ -176,7 +179,7 @@ export function WorkbenchPage({
           }}
           onCommitRegionBox={(id, [x, y, w, h]) => {
             const r = st.regions.find((item) => item.id === id);
-            if (r) void st.handleUpdateRegion({ ...r, bbox_x: x, bbox_y: y, bbox_w: w, bbox_h: h });
+            if (r) void st.handleUpdateRegion({ ...r, bbox_x: x, bbox_y: y, bbox_w: w, bbox_h: h, manual_edited: true });
           }}
           onCreateRegionBox={(box) => void st.handleCreateRegionBox(box)}
           onPinIssueAt={(posX, posY, regionId) => {

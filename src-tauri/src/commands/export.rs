@@ -50,12 +50,7 @@ pub async fn append_export_page(
 
     let use_upscale = state.export_manager.is_upscale_enabled(&session_id)?;
     let _pipeline_guard = if use_upscale {
-        Some(
-            state
-                .pipeline_lock
-                .try_lock()
-                .map_err(|_| AppError::Validation("流水线正在占用 GPU 显存，请等待完成再启用超分导出".to_string()))?,
-        )
+        Some(state.try_acquire_lock("超分导出", "执行超分导出")?)
     } else {
         None
     };
@@ -81,13 +76,14 @@ pub async fn append_export_page(
 
     let manager = state.export_manager.clone();
     let hub = state.engine_hub.clone();
+    let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let upscaler = if use_upscale {
             Some(hub.get_upscaler_with_pref(&registry, active_upscale.as_deref())?)
         } else {
             None
         };
-        manager.append_page(&session_id, page_index, page_id, width, height, bytes, upscaler)
+        manager.append_page(&db, &session_id, page_index, page_id, width, height, bytes, upscaler)
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
@@ -110,20 +106,40 @@ pub fn cancel_export_session(state: State<'_, AppState>, session_id: String) {
     state.export_manager.cancel_session(&session_id);
 }
 
-#[tauri::command]
-pub fn save_http_plugin_secret(model_id: String, api_key: String) -> AppResult<()> {
+fn validate_plugin_secret_args(model_id: &str, task: Option<&str>) -> AppResult<(String, Option<String>)> {
     let trimmed_id = model_id.trim();
-    if trimmed_id.is_empty() {
-        return Err(AppError::Validation("模型插件 ID 不能为空".to_string()));
+    if !credentials::is_valid_plugin_id(trimmed_id) {
+        return Err(AppError::Validation(
+            "模型插件 ID 非法（仅允许 1..64 位 ASCII 字母数字与 - _ .）".to_string(),
+        ));
     }
-    credentials::set_secret(&credentials::http_plugin_account(trimmed_id), &api_key)
+    let scoped_task = match task.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(t) if matches!(t, "inpaint" | "upscale") => Some(t.to_string()),
+        Some(other) => return Err(AppError::Validation(format!("不支持凭据作用域的插件任务: {other}"))),
+    };
+    Ok((trimmed_id.to_string(), scoped_task))
 }
 
 #[tauri::command]
-pub fn delete_http_plugin_secret(model_id: String) -> AppResult<()> {
-    let trimmed_id = model_id.trim();
-    if trimmed_id.is_empty() {
-        return Err(AppError::Validation("模型插件 ID 不能为空".to_string()));
+pub fn save_http_plugin_secret(
+    model_id: String,
+    api_key: String,
+    task: Option<String>,
+) -> AppResult<()> {
+    let (id, scoped_task) = validate_plugin_secret_args(&model_id, task.as_deref())?;
+    let account = match scoped_task {
+        Some(t) => credentials::http_plugin_account_scoped(&t, &id),
+        None => credentials::http_plugin_account(&id),
+    };
+    credentials::set_secret(&account, &api_key)
+}
+
+#[tauri::command]
+pub fn delete_http_plugin_secret(model_id: String, task: Option<String>) -> AppResult<()> {
+    let (id, scoped_task) = validate_plugin_secret_args(&model_id, task.as_deref())?;
+    if let Some(t) = scoped_task {
+        credentials::delete_secret(&credentials::http_plugin_account_scoped(&t, &id))?;
     }
-    credentials::delete_secret(&credentials::http_plugin_account(trimmed_id))
+    credentials::delete_secret(&credentials::http_plugin_account(&id))
 }

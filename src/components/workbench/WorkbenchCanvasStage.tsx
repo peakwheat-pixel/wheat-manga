@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import {
   clampNum,
@@ -7,7 +7,7 @@ import {
   type DragSession,
   type HandleDir,
 } from '@/components/workbench/canvasGeometry';
-import { RegionTextOverlay } from '@/components/workbench/RegionTextOverlay';
+import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
 import { useCanvasViewport } from '@/components/workbench/useCanvasViewport';
 import type { FontItem, IssueMarkerItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -23,7 +23,7 @@ interface WorkbenchCanvasStageProps {
   toolMode: WorkbenchToolMode;
   selectedRegionIds: string[];
   focusedIssueId: string | null;
-  focusPoint: { x: number; y: number; seq: number } | null;
+  focusPoint: { pageId: string; x: number; y: number; seq: number } | null;
   pageLocked: boolean;
   running: boolean;
   showText: boolean;
@@ -55,6 +55,14 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
   const { natW, natH, setNatSize, vp, setVp, vpRef, spaceDown, toNorm } = useCanvasViewport(
     viewportRef, pageId, pageWidth, pageHeight, focusPoint, onZoomChange,
   );
+  const effectiveRegions = useMemo(() => {
+    if (!draftBox) return regions;
+    return regions.map((r) =>
+      r.id === draftBox.id
+        ? { ...r, bbox_x: draftBox.box[0], bbox_y: draftBox.box[1], bbox_w: draftBox.box[2], bbox_h: draftBox.box[3] }
+        : r,
+    );
+  }, [regions, draftBox]);
 
   const onStagePointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button === 1 || (ev.button === 0 && spaceDown)) {
@@ -175,10 +183,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
           }}
           className="block h-full w-full pointer-events-none"
         />
-        {regions.map((r) => {
-          const eff = draftBox?.id === r.id ? { ...r, bbox_x: draftBox.box[0], bbox_y: draftBox.box[1], bbox_w: draftBox.box[2], bbox_h: draftBox.box[3] } : r;
-          return <RegionTextOverlay key={`txt-${r.id}`} region={eff} pageW={natW} pageH={natH} fonts={fonts} visible={showText} />;
-        })}
+        <PageTextCanvasLayer regions={effectiveRegions} pageW={natW} pageH={natH} fonts={fonts} visible={showText} />
         {showBoxes && regions.map((r, idx) => {
           const box = draftBox?.id === r.id ? draftBox.box : [r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h];
           const sel = selectedRegionIds.includes(r.id);

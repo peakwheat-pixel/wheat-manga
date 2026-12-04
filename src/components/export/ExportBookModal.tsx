@@ -64,21 +64,23 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       const [pages, fonts] = await Promise.all([api.listBookPages(book.id), api.listFonts()]);
       if (pages.length === 0) throw new Error('当前书籍没有任何可导出页面');
 
+      const upscaleActive = upscaleEnabled && hasUpscaler;
       sessionId = await api.beginExportSession({
         book_id: book.id,
         export_format: exportFormat,
         image_format: imageFormat,
         output_path: picked,
-        upscale_enabled: upscaleEnabled && hasUpscaler,
+        upscale_enabled: upscaleActive,
       });
 
+      const rasterFormat: ExportImageFormat = upscaleActive ? 'png' : imageFormat;
       for (let i = 0; i < pages.length; i += 1) {
         if (cancelFlagRef.current) throw new Error('导出已取消');
         const p = pages[i];
         setProgress(`正在光栅化并打包第 ${i + 1} / ${pages.length} 页...`);
         const regions = await api.listPageRegions(p.id);
         const { bytes, width, height } = await rasterizePageToBytes(
-          p, regions, fonts as FontItem[], imageFormat, includeText,
+          p, regions, fonts as FontItem[], rasterFormat, includeText,
         );
         await api.appendExportPage(sessionId, i, p.id, width, height, bytes);
       }
@@ -139,6 +141,11 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
           <input type="checkbox" disabled={exporting || !hasUpscaler} checked={upscaleEnabled && hasUpscaler} onChange={(e) => setUpscaleEnabled(e.target.checked)} />
           <span>启用超分模型放大（{hasUpscaler ? '已检测到可用超分插件' : '未检测到就绪超分插件，需放入 models/upscale/'}）</span>
         </label>
+        {upscaleEnabled && hasUpscaler && imageFormat === 'webp' && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+            启用超分时 WebP 将采用无损编码（体积较大），如需更小体积建议改选 JPEG (q=92)。
+          </div>
+        )}
 
         {progress && (
           <div className="rounded-md border border-blue-200 bg-[var(--accent-soft)] px-3 py-2 text-[var(--accent)]">

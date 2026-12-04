@@ -218,8 +218,8 @@ export const api = {
     invoke<ExportResult>('finalize_export_session', { sessionId }),
   cancelExportSession: (sessionId: string) =>
     invoke<void>('cancel_export_session', { sessionId }),
-  saveHttpPluginSecret: (modelId: string, apiKey: string) =>
-    invoke<void>('save_http_plugin_secret', { modelId, apiKey }),
-  deleteHttpPluginSecret: (modelId: string) =>
-    invoke<void>('delete_http_plugin_secret', { modelId }),
+  saveHttpPluginSecret: (modelId: string, apiKey: string, task?: string) =>
+    invoke<void>('save_http_plugin_secret', { modelId, apiKey, task: task ?? null }),
+  deleteHttpPluginSecret: (modelId: string, task?: string) =>
+    invoke<void>('delete_http_plugin_secret', { modelId, task: task ?? null }),
 };

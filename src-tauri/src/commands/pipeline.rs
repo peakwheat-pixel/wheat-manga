@@ -50,10 +50,7 @@ async fn execute_pipeline_run(
     template_id: Option<&str>,
     provider_id: Option<&str>,
 ) -> AppResult<PipelineRunSummary> {
-    let _guard = state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("已有流水线任务正在运行，请等待完成或先取消".to_string()))?;
+    let _guard = state.try_acquire_lock("流水线", "运行流水线")?;
     state.pipeline_cancel.store(false, Ordering::Relaxed);
     let registry = snapshot_registry(state)?;
     run_book_pages(
@@ -131,10 +128,7 @@ pub fn cancel_pipeline(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub async fn re_inpaint_region(state: State<'_, AppState>, region_id: String) -> AppResult<()> {
-    let _guard = state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("流水线正在运行中，请稍后再执行单框重擦".to_string()))?;
+    let _guard = state.try_acquire_lock("单框重擦", "执行单框重擦")?;
     let registry = snapshot_registry(&state)?;
     re_inpaint_single_region(&state.db, &state.engine_hub, &registry, &region_id).await
 }
@@ -146,10 +140,7 @@ pub async fn retranslate_region(
     template_id: Option<String>,
     provider_id: Option<String>,
 ) -> AppResult<String> {
-    let _guard = state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("流水线正在运行中，请稍后再执行单框重译".to_string()))?;
+    let _guard = state.try_acquire_lock("单框重译", "执行单框重译")?;
     retranslate_single_region(
         &state.db,
         &region_id,
@@ -161,10 +152,7 @@ pub async fn retranslate_region(
 
 #[tauri::command]
 pub async fn release_vram(state: State<'_, AppState>) -> AppResult<()> {
-    let _guard = state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("流水线正在运行中，请先停止后再释放显存".to_string()))?;
+    let _guard = state.try_acquire_lock("显存释放", "释放显存")?;
     let hub = state.engine_hub.clone();
     tauri::async_runtime::spawn_blocking(move || hub.release_vram())
         .await
@@ -198,10 +186,7 @@ pub async fn extract_book_glossary(
     book_id: String,
     provider_id: Option<String>,
 ) -> AppResult<Vec<GlossaryTermItem>> {
-    let _guard = state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("流水线正在运行中，请先停止后再提取术语表".to_string()))?;
+    let _guard = state.try_acquire_lock("术语提取", "提取术语表")?;
     let cfg = resolve_llm_config(&state.db, provider_id.as_deref())?;
     let client = Client::new();
     glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id).await

@@ -110,10 +110,7 @@ pub fn update_book_options(
 
 #[tauri::command]
 pub fn delete_book(state: State<'_, AppState>, book_id: String) -> AppResult<()> {
-    let _guard = state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("流水线正在运行中，请先取消后再移除书籍".to_string()))?;
+    let _guard = state.try_acquire_lock("删除书籍", "移除书籍")?;
     repo_books::delete_book(&state.db, book_id)
 }
 

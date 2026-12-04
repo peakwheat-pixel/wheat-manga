@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
+import { clampPageIndex, stepSpreadIndex } from '@/lib/readerLayout';
 import { api } from '@/lib/tauri';
 import type { FontItem, IssueKind, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
 
@@ -24,13 +25,16 @@ export function useReaderState(
   const [regionsMap, setRegionsMap] = useState<Record<string, RegionItem[]>>({});
   const [showTranslated, setShowTranslated] = useState(true);
   const [immersive, setImmersive] = useState(false);
+  const [coverSingle, setCoverSingle] = useState(true);
   const [pinMode, setPinMode] = useState(false);
   const [pendingPin, setPendingPin] = useState<{ pageId: string; pageIndex: number; posX: number; posY: number } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
 
-  const loadingPagesRef = useRef<Set<string>>(new Set());
+  const loadedPagesRef = useRef<Set<string>>(new Set());
   const stateRef = useRef(state);
+  const activeBookRef = useRef(selectedBookId);
   stateRef.current = state;
+  activeBookRef.current = selectedBookId;
 
   useEffect(() => {
     void api.listFonts().then((list) => {
@@ -42,8 +46,9 @@ export function useReaderState(
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     setRegionsMap({});
-    loadingPagesRef.current.clear();
+    loadedPagesRef.current.clear();
     setPendingPin(null);
     setPinMode(false);
     if (!selectedBookId) {
@@ -52,31 +57,43 @@ export function useReaderState(
       setIssues([]);
       return;
     }
+    const targetBookId = selectedBookId;
     Promise.all([
-      api.listBookPages(selectedBookId),
-      api.getReadingState(selectedBookId),
-      api.listIssueMarkers(selectedBookId),
+      api.listBookPages(targetBookId),
+      api.getReadingState(targetBookId),
+      api.listIssueMarkers(targetBookId),
     ])
       .then(([pList, rState, iss]) => {
+        if (cancelled || activeBookRef.current !== targetBookId) return;
         setPages(pList);
         setState(rState);
         setIssues(iss);
       })
-      .catch((err) => onNotify('error', String(err)));
+      .catch((err) => {
+        if (!cancelled) onNotify('error', String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedBookId, onNotify]);
 
   const ensurePageRegions = useCallback((pageId: string) => {
-    if (regionsMap[pageId] || loadingPagesRef.current.has(pageId)) return;
-    loadingPagesRef.current.add(pageId);
+    if (loadedPagesRef.current.has(pageId)) return;
+    loadedPagesRef.current.add(pageId);
+    const bookAtStart = activeBookRef.current;
     void api.listPageRegions(pageId)
-      .then((list) => setRegionsMap((cur) => ({ ...cur, [pageId]: list })))
-      .catch(() => undefined)
-      .finally(() => loadingPagesRef.current.delete(pageId));
-  }, [regionsMap]);
+      .then((list) => {
+        if (activeBookRef.current !== bookAtStart) return;
+        setRegionsMap((cur) => ({ ...cur, [pageId]: list }));
+      })
+      .catch(() => {
+        loadedPagesRef.current.delete(pageId);
+      });
+  }, []);
 
   const saveState = useCallback(async (patch: Partial<ReadingStateItem>) => {
     const cur = stateRef.current;
-    if (!cur) return;
+    if (!cur || cur.book_id !== activeBookRef.current) return;
     const next: ReadingStateItem = { ...cur, ...patch };
     setState(next);
     stateRef.current = next;
@@ -87,21 +104,16 @@ export function useReaderState(
     }
   }, [onNotify]);
 
-  const pageIdx = useMemo(() => {
-    if (!state || pages.length === 0) return 0;
-    return Math.min(Math.max(state.current_page_index, 0), pages.length - 1);
-  }, [state?.current_page_index, pages.length]);
+  const pageIdx = useMemo(
+    () => (state ? clampPageIndex(state.current_page_index, pages.length) : 0),
+    [state?.current_page_index, pages.length],
+  );
 
   useEffect(() => {
-    if (pages.length === 0 || !state) return;
-    if (state.layout_mode === 'strip') {
-      const end = Math.min(pages.length, Math.max(12, pageIdx + 8));
-      for (let i = 0; i < end; i += 1) ensurePageRegions(pages[i].id);
-    } else {
-      for (let d = -1; d <= 2; d += 1) {
-        const p = pages[pageIdx + d];
-        if (p) ensurePageRegions(p.id);
-      }
+    if (pages.length === 0 || !state || state.layout_mode === 'strip') return;
+    for (let d = -1; d <= 2; d += 1) {
+      const p = pages[pageIdx + d];
+      if (p) ensurePageRegions(p.id);
     }
   }, [pages, pageIdx, state?.layout_mode, ensurePageRegions]);
 
@@ -114,15 +126,15 @@ export function useReaderState(
 
   const stepPage = useCallback((deltaPages: number) => {
     if (!state || pages.length === 0) return;
-    const step = state.layout_mode === 'double' ? deltaPages * 2 : deltaPages;
-    const target = Math.min(Math.max(pageIdx + step, 0), pages.length - 1);
+    const target = stepSpreadIndex(pageIdx, deltaPages, pages.length, state.layout_mode, coverSingle);
     if (target !== pageIdx) void saveState({ current_page_index: target, scroll_offset_y: 0 });
-  }, [state, pages.length, pageIdx, saveState]);
+  }, [state, pages.length, pageIdx, coverSingle, saveState]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
       const el = ev.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
       if (ev.key === 'Escape') {
         setPinMode(false);
         setPendingPin(null);
@@ -179,8 +191,8 @@ export function useReaderState(
 
   return {
     pages, state, fonts, issues, regionsMap, pageIdx, bookmarks,
-    showTranslated, immersive, pinMode, pendingPin, exportOpen,
-    setShowTranslated, setImmersive, setPinMode, setPendingPin, setExportOpen,
+    showTranslated, immersive, coverSingle, pinMode, pendingPin, exportOpen,
+    setShowTranslated, setImmersive, setCoverSingle, setPinMode, setPendingPin, setExportOpen,
     saveState, ensurePageRegions, toggleBookmark, stepPage, submitPinIssue,
   };
 }

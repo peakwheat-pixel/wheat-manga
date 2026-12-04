@@ -125,6 +125,16 @@ where
                 }
             }
             let repaired = inpainter.inpaint(&lama_input, &lama_mask)?;
+            let expected_len = (job.raw_rgb.width as usize) * (job.raw_rgb.height as usize) * 3;
+            if repaired.width != job.raw_rgb.width
+                || repaired.height != job.raw_rgb.height
+                || repaired.rgb.len() != expected_len
+            {
+                return Err(AppError::Validation(format!(
+                    "擦除引擎输出尺寸 ({}x{}) 与原图 ({}x{}) 不一致",
+                    repaired.width, repaired.height, job.raw_rgb.width, job.raw_rgb.height
+                )));
+            }
             for (idx, &mv) in lama_mask.data.iter().enumerate() {
                 if mv > 127 && locked_mask.as_ref().is_none_or(|lm| lm.data[idx] == 0) {
                     let p = idx * 3;
@@ -175,6 +185,13 @@ fn inpaint_local_crop(
         &ImageBuffer { width: cw, height: ch, rgb: crop_rgb },
         &MaskBuffer { width: cw, height: ch, data: crop_mask.clone() },
     )?;
+    let expected_len = (cw as usize) * (ch as usize) * 3;
+    if repaired.width != cw || repaired.height != ch || repaired.rgb.len() != expected_len {
+        return Err(AppError::Validation(format!(
+            "局部擦除引擎输出尺寸 ({}x{}) 与裁剪区 ({cw}x{ch}) 不一致",
+            repaired.width, repaired.height
+        )));
+    }
     for dy in 0..ch {
         for dx in 0..cw {
             let local_idx = (dy * cw + dx) as usize;

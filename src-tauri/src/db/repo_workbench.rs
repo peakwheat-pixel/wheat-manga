@@ -82,20 +82,48 @@ pub fn create_region(db: &DbManager, input: CreateRegionInput) -> AppResult<Regi
     get_region(db, &rid_q)?.ok_or_else(|| AppError::NotFound("新建气泡查询失败".to_string()))
 }
 
+#[allow(clippy::type_complexity)]
 pub fn update_region(db: &DbManager, input: UpdateRegionInput) -> AppResult<RegionItem> {
     validate_region_enums(&input.writing_mode, &input.text_align, &input.inpaint_mode)?;
     let (bx, by, bw, bh) = clamp_bbox(input.bbox_x, input.bbox_y, input.bbox_w, input.bbox_h);
     let (lh, ls, sw, rot, fs) = sanitize_style_nums(input.line_height, input.letter_spacing, input.stroke_width, input.rotation, input.font_size);
     let rid_q = input.id.clone();
     db.write(move |conn| {
-        let page_id: String = conn
-            .query_row("SELECT page_id FROM regions WHERE id = ?1", params![input.id], |r| r.get(0))
-            .optional()?
+        let cur = get_region_row_conn(conn, &input.id)?
             .ok_or_else(|| AppError::NotFound("目标气泡不存在".to_string()))?;
-        ensure_page_unlocked(conn, &page_id)?;
+        ensure_page_unlocked(conn, &cur.page_id)?;
         let now = Utc::now().to_rfc3339();
         let font_fam = input.font_family.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let tc = if input.text_color.trim().is_empty() { "#000000".to_string() } else { input.text_color.trim().to_string() };
+        let sc = input.stroke_color.filter(|s| !s.trim().is_empty());
+        let bg = input.bg_color.filter(|s| !s.trim().is_empty());
+        let f64_eq = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+        let opt_f64_eq = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-4,
+            (None, None) => true,
+            _ => false,
+        };
+        let content_or_style_changed = !f64_eq(cur.bbox_x, bx)
+            || !f64_eq(cur.bbox_y, by)
+            || !f64_eq(cur.bbox_w, bw)
+            || !f64_eq(cur.bbox_h, bh)
+            || cur.in_bubble != input.in_bubble
+            || cur.is_sfx != input.is_sfx
+            || cur.source_text != input.source_text
+            || cur.translated_text != input.translated_text
+            || cur.font_family != font_fam
+            || !opt_f64_eq(cur.font_size, fs)
+            || cur.writing_mode != input.writing_mode
+            || cur.text_color != tc
+            || cur.stroke_color != sc
+            || cur.bg_color != bg
+            || !f64_eq(cur.stroke_width, sw)
+            || !f64_eq(cur.rotation, rot)
+            || !f64_eq(cur.line_height, lh)
+            || !f64_eq(cur.letter_spacing, ls)
+            || cur.text_align != input.text_align
+            || cur.inpaint_mode != input.inpaint_mode;
+        let effective_manual = cur.manual_edited || input.manual_edited || content_or_style_changed;
         conn.execute(
             "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, in_bubble=?5, is_sfx=?6,
                 source_text=?7, translated_text=?8, font_family=?9, font_size=?10, writing_mode=?11,
@@ -106,15 +134,30 @@ pub fn update_region(db: &DbManager, input: UpdateRegionInput) -> AppResult<Regi
             params![
                 bx, by, bw, bh, i64::from(input.in_bubble), i64::from(input.is_sfx),
                 input.source_text, input.translated_text, font_fam, fs, input.writing_mode,
-                tc, input.stroke_color.filter(|s| !s.trim().is_empty()), input.bg_color.filter(|s| !s.trim().is_empty()),
-                sw, rot, lh, ls, input.text_align, input.inpaint_mode,
+                tc, sc, bg, sw, rot, lh, ls, input.text_align, input.inpaint_mode,
                 i64::from(input.translation_locked), i64::from(input.inpaint_locked),
-                i64::from(input.region_locked), i64::from(input.manual_edited), now, input.id
+                i64::from(input.region_locked), i64::from(effective_manual), now, input.id
             ],
         )?;
         Ok(())
     })?;
     get_region(db, &rid_q)?.ok_or_else(|| AppError::NotFound("更新后气泡不存在".to_string()))
+}
+
+fn get_region_row_conn(conn: &Connection, region_id: &str) -> AppResult<Option<RegionItem>> {
+    use crate::db::repo_regions::map_region;
+    Ok(conn
+        .query_row(
+            "SELECT id, page_id, sort_order, panel_index, bbox_x, bbox_y, bbox_w, bbox_h,
+                    polygon_json, in_bubble, is_sfx, source_text, translated_text, font_family,
+                    font_size, writing_mode, text_color, stroke_color, bg_color, stroke_width,
+                    rotation, line_height, letter_spacing, text_align, style_json, inpaint_mode,
+                    translation_locked, inpaint_locked, region_locked, manual_edited, updated_at
+             FROM regions WHERE id = ?1",
+            params![region_id],
+            map_region,
+        )
+        .optional()?)
 }
 
 pub fn delete_regions(db: &DbManager, page_id: String, region_ids: Vec<String>) -> AppResult<Vec<RegionItem>> {

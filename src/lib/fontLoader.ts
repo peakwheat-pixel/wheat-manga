@@ -32,14 +32,43 @@ const WINDOWS_FONT_FILE_TO_FAMILY: Record<string, string> = {
 
 const loadedFonts = new Map<string, Promise<string>>();
 
-export function customFontCssFamily(font: Pick<FontItem, 'filename' | 'name'>): string {
+function fnv1aHashHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function legacyCustomFontCssFamily(font: Pick<FontItem, 'filename' | 'name'>): string {
   const safe = (font.filename || font.name).replace(/[^a-zA-Z0-9_-]/g, '_');
   return `nm-custom-${safe}`;
+}
+
+/** 生成稳定的外置字体 CSS family（追加文件名 FNV-1a 哈希，彻底防止中文名字体塌缩冲突） */
+export function customFontCssFamily(font: Pick<FontItem, 'filename' | 'name'>): string {
+  const key = font.filename || font.name;
+  const safePrefix = key.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+  return `nm-custom-${safePrefix}-${fnv1aHashHex(key)}`;
 }
 
 export function systemFontCssFamily(font: Pick<FontItem, 'name'>): string {
   const key = font.name.trim().toLowerCase();
   return WINDOWS_FONT_FILE_TO_FAMILY[key] ?? font.name;
+}
+
+export function findMatchingCustomFont(target: string | null | undefined, fonts: FontItem[]): FontItem | undefined {
+  const raw = target?.trim();
+  if (!raw) return undefined;
+  return (
+    fonts.find(
+      (f) =>
+        f.source === 'custom' &&
+        (customFontCssFamily(f) === raw || f.filename === raw || f.name === raw),
+    ) ??
+    fonts.find((f) => f.source === 'custom' && legacyCustomFontCssFamily(f) === raw)
+  );
 }
 
 /** 通过 nm://localhost/font/{filename} 按需注册外置 .ttf/.otf 字体到 document.fonts */
@@ -73,11 +102,7 @@ export function resolveRegionFontFamily(fontFamily: string | null, fonts: FontIt
   const fallback = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
   const raw = fontFamily?.trim();
   if (!raw) return fallback;
-  const matchedCustom = fonts.find(
-    (f) =>
-      f.source === 'custom' &&
-      (customFontCssFamily(f) === raw || f.filename === raw || f.name === raw),
-  );
+  const matchedCustom = findMatchingCustomFont(raw, fonts);
   if (matchedCustom) {
     return `"${customFontCssFamily(matchedCustom)}", ${fallback}`;
   }

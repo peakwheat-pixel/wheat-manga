@@ -25,8 +25,9 @@ use crate::media::importer::import_folder;
 
 fn tmp_p4(name: &str) -> (PathBuf, AppPaths, Arc<DbManager>, String, Vec<crate::db::models::PageItem>) {
     let root = std::env::temp_dir().join(format!("nmv2-p4-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root).unwrap();
-    let paths = AppPaths::from_root(root.clone(), false).unwrap();
+    let app_dir = root.join("appdata");
+    fs::create_dir_all(&app_dir).unwrap();
+    let paths = AppPaths::from_root(app_dir, false).unwrap();
     let db = Arc::new(DbManager::open(paths.clone()).unwrap());
     let src = root.join("manga");
     fs::create_dir_all(&src).unwrap();
@@ -50,11 +51,12 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
     let mgr = ExportManager::new();
     let zip_path = root.join("out.zip");
 
-    // 禁止覆盖源目录或数据库
-    assert!(mgr.begin_session(&db, BeginExportInput {
+    // 禁止覆盖数据目录或数据库/缓存子路径
+    let err_db = mgr.begin_session(&db, BeginExportInput {
         book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
         output_path: db.paths().db_file.to_string_lossy().to_string(), upscale_enabled: false,
-    }).is_err());
+    }).unwrap_err();
+    assert!(err_db.to_string().contains("应用数据目录"));
 
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
@@ -62,12 +64,14 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
     }).unwrap();
     let b1 = sample_png_bytes(60, 80, [10, 20, 30]);
     let b2 = sample_png_bytes(60, 80, [40, 50, 60]);
-    mgr.append_page(&sid, 1, pages[1].id.clone(), 60, 80, b2.clone(), None).unwrap();
-    mgr.append_page(&sid, 0, pages[0].id.clone(), 60, 80, b1.clone(), None).unwrap();
+    mgr.append_page(&db, &sid, 1, pages[1].id.clone(), 60, 80, b2.clone(), None).unwrap();
+    mgr.append_page(&db, &sid, 0, pages[0].id.clone(), 60, 80, b1.clone(), None).unwrap();
 
     let res = mgr.finalize_session(&db, &sid).unwrap();
     assert_eq!(res.page_count, 2);
     assert!(zip_path.is_file());
+    let session_tmp = std::env::temp_dir().join(format!("nmv2-export-{sid}"));
+    assert!(!session_tmp.exists());
 
     let mut archive = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
     assert_eq!(archive.len(), 2);
@@ -79,7 +83,10 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
         book_id, export_format: "zip".into(), image_format: "png".into(),
         output_path: root.join("cancel.zip").to_string_lossy().to_string(), upscale_enabled: false,
     }).unwrap();
+    let cancel_tmp = std::env::temp_dir().join(format!("nmv2-export-{sid_cancel}"));
+    assert!(cancel_tmp.is_dir());
     mgr.cancel_session(&sid_cancel);
+    assert!(!cancel_tmp.exists());
     assert!(mgr.finalize_session(&db, &sid_cancel).is_err());
     let _ = fs::remove_dir_all(root);
 }
@@ -90,7 +97,7 @@ fn test_phase4_searchable_pdf_with_cjk_tounicode() {
     create_region(&db, CreateRegionInput {
         page_id: pages[0].id.clone(), bbox_x: 0.1, bbox_y: 0.2, bbox_w: 0.4, bbox_h: 0.2,
         in_bubble: true, is_sfx: false, writing_mode: "vertical".into(),
-        source_text: Some("テスト".into()), translated_text: Some("你好世界".into()),
+        source_text: Some("テスト".into()), translated_text: Some("你好\n世界".into()),
     }).unwrap();
 
     let mgr = ExportManager::new();
@@ -99,19 +106,22 @@ fn test_phase4_searchable_pdf_with_cjk_tounicode() {
         book_id, export_format: "pdf".into(), image_format: "png".into(),
         output_path: pdf_path.to_string_lossy().to_string(), upscale_enabled: false,
     }).unwrap();
-    mgr.append_page(&sid, 0, pages[0].id.clone(), 100, 140, sample_png_bytes(100, 140, [200, 210, 220]), None).unwrap();
-    mgr.append_page(&sid, 1, pages[1].id.clone(), 100, 140, sample_png_bytes(100, 140, [180, 190, 200]), None).unwrap();
+    mgr.append_page(&db, &sid, 0, pages[0].id.clone(), 100, 140, sample_png_bytes(100, 140, [200, 210, 220]), None).unwrap();
+    mgr.append_page(&db, &sid, 1, pages[1].id.clone(), 100, 140, sample_png_bytes(100, 140, [180, 190, 200]), None).unwrap();
 
     let res = mgr.finalize_session(&db, &sid).unwrap();
     assert_eq!(res.page_count, 2);
     let doc = Document::load(&pdf_path).unwrap();
     assert_eq!(doc.get_pages().len(), 2);
 
-    // 验证生成了 ToUnicode CMap 且包含 "你"(4F60) 映射以及 3 Tr 不可见检索模式
     let mut found_tounicode = false;
     let mut found_invisible_tr = false;
+    let mut found_dct_image = false;
     for obj in doc.objects.values() {
         if let Ok(stream) = obj.as_stream() {
+            if stream.dict.get(b"Filter").ok().and_then(|o| o.as_name().ok()) == Some(b"DCTDecode") {
+                found_dct_image = true;
+            }
             if let Ok(bytes) = stream.decompressed_content().or_else(|_| Ok::<_, lopdf::Error>(stream.content.clone())) {
                 let s = String::from_utf8_lossy(&bytes);
                 if s.contains("beginbfchar") && s.contains("4F60") {
@@ -125,6 +135,7 @@ fn test_phase4_searchable_pdf_with_cjk_tounicode() {
     }
     assert!(found_tounicode);
     assert!(found_invisible_tr);
+    assert!(found_dct_image);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -140,16 +151,19 @@ fn test_phase4_http_plugin_manifest_and_mock_e2e() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
     let addr = listener.local_addr().unwrap();
-    let ret_png = sample_png_bytes(8, 8, [12, 34, 56]);
-    let ret_clone = ret_png.clone();
+    let ret_up = sample_png_bytes(8, 8, [12, 34, 56]);
+    let ret_inp = sample_png_bytes(4, 4, [78, 90, 12]);
+    let ret_up_c = ret_up.clone();
+    let ret_inp_c = ret_inp.clone();
     rt.spawn(async move {
-        for _ in 0..2 {
+        for i in 0..2 {
             if let Ok((mut sock, _)) = listener.accept().await {
                 let mut buf = [0u8; 4096];
                 let _ = sock.read(&mut buf).await;
-                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", ret_clone.len());
+                let payload = if i == 0 { &ret_up_c } else { &ret_inp_c };
+                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len());
                 let _ = sock.write_all(hdr.as_bytes()).await;
-                let _ = sock.write_all(&ret_clone).await;
+                let _ = sock.write_all(payload).await;
             }
         }
     });
@@ -174,7 +188,7 @@ fn test_phase4_http_plugin_manifest_and_mock_e2e() {
     let up_res = up_plugin.upscale(&src_img, 2).unwrap();
     assert_eq!((up_res.width, up_res.height, &up_res.rgb[0..3]), (8, 8, &[12_u8, 34, 56][..]));
     let inp_res = inp_plugin.inpaint(&src_img, &MaskBuffer { width: 4, height: 4, data: vec![255; 16] }).unwrap();
-    assert_eq!((inp_res.width, inp_res.height), (8, 8));
+    assert_eq!((inp_res.width, inp_res.height, &inp_res.rgb[0..3]), (4, 4, &[78_u8, 90, 12][..]));
     let _ = fs::remove_dir_all(root);
 }
 

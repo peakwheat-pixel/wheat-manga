@@ -14,8 +14,8 @@ interface ModelsSectionProps {
   models: ModelPluginInfo[];
   activeModels: Record<string, string>;
   onSelectActiveModel: (task: string, modelId: string) => void;
-  onSaveHttpSecret: (modelId: string, apiKey: string) => Promise<void>;
-  onDeleteHttpSecret: (modelId: string) => Promise<void>;
+  onSaveHttpSecret: (modelId: string, apiKey: string, task: string) => Promise<void>;
+  onDeleteHttpSecret: (modelId: string, task: string) => Promise<void>;
   onRefresh: () => void;
   onOpenDir: () => void;
 }
@@ -72,6 +72,7 @@ export function ModelsSection({
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           {models.map((m) => {
             const isActive = activeModels[m.task] === m.id;
+            const inputKey = `${m.task}:${m.id}`;
             return (
               <div
                 key={`${m.task}-${m.id}`}
@@ -103,30 +104,38 @@ export function ModelsSection({
                   )}
                 </div>
                 {m.backend === 'http_plugin' && (
-                  <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--border)] pt-2">
-                    <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                    <Input
-                      type="password"
-                      className="h-7 text-xs"
-                      value={tokenInputs[m.id] ?? ''}
-                      placeholder="可选 Bearer Token（存 Windows 凭据管理器）"
-                      onChange={(e) => setTokenInputs((prev) => ({ ...prev, [m.id]: e.target.value }))}
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        const tok = (tokenInputs[m.id] ?? '').trim();
-                        if (!tok) return;
-                        await onSaveHttpSecret(m.id, tok);
-                        setTokenInputs((prev) => ({ ...prev, [m.id]: '' }));
-                      }}
-                    >
-                      保存
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => void onDeleteHttpSecret(m.id)}>
-                      清除
-                    </Button>
+                  <div className="mt-2 space-y-1.5 border-t border-[var(--border)] pt-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--ink-muted)]">Bearer 凭据状态（Windows 凭据管理器）</span>
+                      <Badge tone={m.has_secret ? 'success' : 'neutral'}>
+                        {m.has_secret ? '凭据已配置' : '未配置凭据'}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                      <Input
+                        type="password"
+                        className="h-7 text-xs"
+                        value={tokenInputs[inputKey] ?? ''}
+                        placeholder={m.has_secret ? '已保存（输入新 Token 覆盖）' : '可选 Bearer Token（存 Windows 凭据管理器）'}
+                        onChange={(e) => setTokenInputs((prev) => ({ ...prev, [inputKey]: e.target.value }))}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          const tok = (tokenInputs[inputKey] ?? '').trim();
+                          if (!tok) return;
+                          await onSaveHttpSecret(m.id, tok, m.task);
+                          setTokenInputs((prev) => ({ ...prev, [inputKey]: '' }));
+                        }}
+                      >
+                        保存
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => void onDeleteHttpSecret(m.id, m.task)}>
+                        清除
+                      </Button>
+                    </div>
                   </div>
                 )}
                 {m.error && <p className="mt-2 text-xs text-[var(--danger)]">{m.error}</p>}

@@ -232,6 +232,7 @@ fn test_rtdetr_plugin_manifest_mapping() {
         files: Vec::new(),
         input: None,
         defaults: None,
+        has_secret: None,
         error: Some("missing".into()),
     };
     assert!(RtDetrDetector::load_from_plugin(&dummy).is_err());
@@ -280,7 +281,7 @@ fn test_audit_fixes_tiling_feather_and_detector_routing() {
     let mk = |id: &str, arch: &str| ModelPluginInfo {
         id: id.into(), name: id.into(), task: "detector".into(), backend: "ort".into(),
         arch: arch.into(), languages: vec!["ja".into()], dir_path: "x".into(),
-        weights_ready: true, sha256_verified: None, total_bytes: 1, files: Vec::new(), input: None, defaults: None, error: None,
+        weights_ready: true, sha256_verified: None, total_bytes: 1, files: Vec::new(), input: None, defaults: None, has_secret: None, error: None,
     };
     let rank = |m: &ModelPluginInfo| match m.arch.as_str() {
         "rfdetr_seg" => Some(0),

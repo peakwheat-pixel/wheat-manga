@@ -197,10 +197,7 @@ pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<BackupEntry>> {
 
 #[tauri::command]
 pub async fn restore_backup(state: State<'_, AppState>, filename: String) -> AppResult<RestoreBackupResult> {
-    let _guard = state
-        .pipeline_lock
-        .try_lock()
-        .map_err(|_| AppError::Validation("流水线正在运行中，请先取消后再恢复备份".to_string()))?;
+    let _guard = state.try_acquire_lock("备份恢复", "恢复备份")?;
     let db = state.db.clone();
     let res = tauri::async_runtime::spawn_blocking(move || backup::restore_backup(&db, &filename))
         .await

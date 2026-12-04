@@ -25,6 +25,8 @@ mod tests_phase3_audit;
 mod tests_phase3_workbench;
 #[cfg(test)]
 mod tests_phase4_export;
+#[cfg(test)]
+mod tests_phase4_fixes;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -74,6 +76,7 @@ pub fn run() {
     if let Err(e) = recover_interrupted_pages(&db) {
         eprintln!("[startup] 恢复上次中断残留页面状态失败: {e}");
     }
+    export::cleanup_stale_export_dirs();
 
     let model_registry = Arc::new(RwLock::new(Vec::new()));
     let reg_bg = model_registry.clone();
@@ -85,6 +88,7 @@ pub fn run() {
         engine_hub: engine_hub.clone(),
         pipeline_cancel: Arc::new(AtomicBool::new(false)),
         pipeline_lock: pipeline_lock.clone(),
+        pipeline_lock_holder: Arc::new(RwLock::new(None)),
         export_manager: Arc::new(export::ExportManager::new()),
     };
 

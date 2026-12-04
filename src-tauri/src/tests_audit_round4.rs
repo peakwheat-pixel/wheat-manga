@@ -57,7 +57,7 @@ fn mock_registry(paths: &AppPaths) -> Vec<ModelPluginInfo> {
             arch: arch.into(), languages: vec!["ja".into()], dir_path: d.to_string_lossy().into(),
             weights_ready: true, sha256_verified: None, total_bytes: 4,
             files: vec![ModelFileManifest { role: "weights".into(), path: fname.into(), sha256: None }],
-            input: None, defaults: None, error: None,
+            input: None, defaults: None, has_secret: None, error: None,
         }
     };
     let _ = scan_models_dir(&paths.models_dir);
