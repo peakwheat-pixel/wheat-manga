@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use reqwest::Client;
 use serde::Deserialize;
 
@@ -50,30 +51,41 @@ pub(crate) fn sample_lines_evenly(page_lines: &[Vec<String>], max_lines: usize) 
     out
 }
 
-/// 整卷 OCR 文本均匀采样汇总并调用外部 LLM 提取专有名词建议，标为 auto 待确认入库
+/// 整卷 OCR 文本均匀采样汇总并调用外部 LLM 提取专有名词建议，库操作全部移入阻塞池防占用异步线程
 pub async fn extract_book_glossary(
-    db: &DbManager,
+    db: &Arc<DbManager>,
     client: &Client,
     cfg: &LlmEndpointConfig,
     book_id: &str,
 ) -> AppResult<Vec<GlossaryTermItem>> {
-    let pages = repo_books::list_pages(db, book_id)?;
-    let mut page_lines = Vec::with_capacity(pages.len());
-    for p in &pages {
-        let mut lines = Vec::new();
-        for r in repo_regions::list_page_regions(db, &p.id)? {
-            let txt = r.source_text.trim();
-            if !txt.is_empty() {
-                lines.push(txt.to_string());
+    let db_r = db.clone();
+    let bid_r = book_id.to_string();
+    let page_lines = tokio::task::spawn_blocking(move || -> AppResult<Vec<Vec<String>>> {
+        let pages = repo_books::list_pages(&db_r, &bid_r)?;
+        let mut pl = Vec::with_capacity(pages.len());
+        for p in &pages {
+            let mut lines = Vec::new();
+            for r in repo_regions::list_page_regions(&db_r, &p.id)? {
+                let txt = r.source_text.trim();
+                if !txt.is_empty() {
+                    lines.push(txt.to_string());
+                }
+            }
+            if !lines.is_empty() {
+                pl.push(lines);
             }
         }
-        if !lines.is_empty() {
-            page_lines.push(lines);
-        }
-    }
+        Ok(pl)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))??;
     let sampled = sample_lines_evenly(&page_lines, 240);
     if sampled.is_empty() {
-        return repo_glossary::list_glossary_terms(db, Some(book_id));
+        let db_q = db.clone();
+        let bid_q = book_id.to_string();
+        return tokio::task::spawn_blocking(move || repo_glossary::list_glossary_terms(&db_q, Some(&bid_q)))
+            .await
+            .map_err(|e| AppError::Channel(e.to_string()))?;
     }
 
     let body = serde_json::json!({
@@ -94,33 +106,36 @@ pub async fn extract_book_glossary(
     let raw = post_chat_completion(client, cfg, &body).await?;
     let no_think = strip_think_blocks(&raw);
     let cleaned = strip_json_fence(&no_think);
-    let parsed: Vec<ExtractedTerm> = serde_json::from_str(cleaned).map_err(|e| {
-        let preview: String = cleaned.chars().take(160).collect();
-        AppError::Validation(format!("解析术语 JSON 失败: {e}; 原文: {preview}"))
-    })?;
+    let parsed: Vec<ExtractedTerm> = serde_json::from_str(cleaned)
+        .map_err(|_| AppError::Validation("解析术语提取结果 JSON 格式失败（响应非合法术语数组）".to_string()))?;
 
-    let existing = repo_glossary::list_glossary_terms(db, Some(book_id))?;
-    for item in parsed {
-        let src = item.source_term.trim();
-        if src.is_empty() || existing.iter().any(|e| e.source_term == src) {
-            continue;
+    let db_w = db.clone();
+    let bid_w = book_id.to_string();
+    tokio::task::spawn_blocking(move || -> AppResult<Vec<GlossaryTermItem>> {
+        let existing = repo_glossary::list_glossary_terms(&db_w, Some(&bid_w))?;
+        for item in parsed {
+            let src = item.source_term.trim();
+            if src.is_empty() || existing.iter().any(|e| e.source_term == src) {
+                continue;
+            }
+            let tagged_note = match item.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(n) => format!("auto: {n}"),
+                None => "auto".to_string(),
+            };
+            let _ = repo_glossary::upsert_glossary_term(
+                &db_w,
+                SaveGlossaryInput {
+                    id: None,
+                    book_id: Some(bid_w.clone()),
+                    source_term: src.to_string(),
+                    target_term: item.target_term,
+                    is_do_not_translate: item.is_do_not_translate,
+                    note: Some(tagged_note),
+                },
+            );
         }
-        let tagged_note = match item.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(n) => format!("auto: {n}"),
-            None => "auto".to_string(),
-        };
-        let _ = repo_glossary::upsert_glossary_term(
-            db,
-            SaveGlossaryInput {
-                id: None,
-                book_id: Some(book_id.to_string()),
-                source_term: src.to_string(),
-                target_term: item.target_term,
-                is_do_not_translate: item.is_do_not_translate,
-                note: Some(tagged_note),
-            },
-        );
-    }
-
-    repo_glossary::list_glossary_terms(db, Some(book_id))
+        repo_glossary::list_glossary_terms(&db_w, Some(&bid_w))
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
 }

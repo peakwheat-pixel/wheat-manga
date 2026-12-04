@@ -112,7 +112,9 @@ def _load_timing(case_dir: pathlib.Path) -> dict[str, Any]:
     return json.loads(tp.read_text(encoding="utf-8")) if tp.is_file() else {}
 
 
-def evaluate_case(ref_case: pathlib.Path, rust_case: pathlib.Path, out_dir: pathlib.Path) -> dict[str, Any]:
+def evaluate_case(
+    ref_case: pathlib.Path, rust_case: pathlib.Path, out_dir: pathlib.Path, require_clean: bool = True
+) -> dict[str, Any]:
     ref_reg = json.loads((ref_case / "ref_regions.json").read_text(encoding="utf-8"))
     rust_reg = json.loads((rust_case / "regions.json").read_text(encoding="utf-8"))
     ious, box_cers, total_edits, total_chars = [], [], 0, 0
@@ -132,7 +134,9 @@ def evaluate_case(ref_case: pathlib.Path, rust_case: pathlib.Path, out_dir: path
 
     ref_n, rust_n = len(ref_reg), len(rust_reg)
     count_match_rate = 1.0 if (ref_n == 0 and rust_n == 0) else max(0.0, 1.0 - abs(ref_n - rust_n) / max(ref_n, rust_n, 1))
-    has_clean = (ref_case / "ref_clean.png").is_file() and (rust_case / "clean.png").is_file()
+    ref_has_clean = (ref_case / "ref_clean.png").is_file()
+    rust_has_clean = (rust_case / "clean.png").is_file()
+    has_clean = ref_has_clean and rust_has_clean
     inp = {"psnr": 0.0, "ssim": 0.0, "psnr_mask": 0.0, "ssim_mask": 0.0, "outside_changed_px": 0}
     if has_clean:
         img_ref, img_rust = Image.open(ref_case / "ref_clean.png"), Image.open(rust_case / "clean.png")
@@ -145,7 +149,11 @@ def evaluate_case(ref_case: pathlib.Path, rust_case: pathlib.Path, out_dir: path
     char_cer = (total_edits / total_chars) if total_chars > 0 else 0.0
     box_cer_mean = sum(box_cers) / max(len(box_cers), 1) if box_cers else 0.0
     t_rust, t_ref = _load_timing(rust_case), _load_timing(ref_case)
-    inpaint_ok = (not has_clean) or (inp["psnr_mask"] >= 35.0 and inp["ssim_mask"] >= 0.97 and inp["outside_changed_px"] == 0)
+    inpaint_ok = (
+        (not require_clean or (ref_has_clean and rust_has_clean))
+        and ((not ref_has_clean) or rust_has_clean)
+        and ((not has_clean) or (inp["psnr_mask"] >= 35.0 and inp["ssim_mask"] >= 0.97 and inp["outside_changed_px"] == 0))
+    )
     passed = count_match_rate >= 0.98 and mean_iou >= 0.95 and inpaint_ok
     return {
         "case": ref_case.name, "ref_count": ref_n, "rust_count": rust_n,
@@ -161,20 +169,32 @@ def main() -> None:
     parser.add_argument("--ref-dir", required=True)
     parser.add_argument("--rust-dir", required=True)
     parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--min-cases", type=int, default=15)
+    parser.add_argument("--allow-missing-clean", action="store_true")
     args = parser.parse_args()
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cases = [
-        evaluate_case(rc, pathlib.Path(args.rust_dir) / rc.name, out_dir)
-        for rc in sorted(pathlib.Path(args.ref_dir).iterdir())
-        if rc.is_dir() and (pathlib.Path(args.rust_dir) / rc.name).is_dir()
-    ]
+    cases = []
+    for rc in sorted(pathlib.Path(args.ref_dir).iterdir()):
+        if not rc.is_dir():
+            continue
+        rust_case = pathlib.Path(args.rust_dir) / rc.name
+        if not (rust_case / "regions.json").is_file():
+            cases.append({
+                "case": rc.name, "ref_count": 0, "rust_count": 0, "count_match_rate": 0.0,
+                "mean_iou": 0.0, "cer_diff": 1.0, "cer_box_mean": 1.0, "ocr_edits": 0,
+                "ocr_chars": 0, "psnr": 0.0, "ssim": 0.0, "psnr_mask": 0.0, "ssim_mask": 0.0,
+                "outside_changed_px": 0, "rust_ms": None, "ref_ms": None, "passed": False,
+                "missing_rust_output": True,
+            })
+            continue
+        cases.append(evaluate_case(rc, rust_case, out_dir, require_clean=not args.allow_missing_clean))
     tot_edits = sum(c["ocr_edits"] for c in cases)
     tot_chars = sum(c["ocr_chars"] for c in cases)
     dataset_cer = round((tot_edits / tot_chars) if tot_chars > 0 else 0.0, 6)
     min_psnr_m = min((c["psnr_mask"] for c in cases if c["psnr_mask"] > 0), default=0.0)
     min_ssim_m = min((c["ssim_mask"] for c in cases if c["ssim_mask"] > 0), default=0.0)
-    all_ok = bool(cases) and all(c["passed"] for c in cases) and dataset_cer <= 0.005
+    all_ok = len(cases) >= args.min_cases and all(c["passed"] for c in cases) and dataset_cer <= 0.005
     payload = {
         "all_passed": all_ok,
         "case_count": len(cases),

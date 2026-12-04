@@ -187,11 +187,11 @@ fn test_r4_join_error_panic_e2e_and_partial_missing_translation() {
     assert!(panic_hit.load(Ordering::Relaxed));
 
     let p_after = list_pages(&db, &book.id).unwrap().pop().unwrap();
-    assert_eq!(p_after.translate_status, "done");
+    assert_eq!(p_after.translate_status, "failed");
     assert_eq!(p_after.inpaint_status, "failed");
     assert!(p_after.error_message.as_deref().is_some_and(|m| m.contains("漏翻")));
     assert_eq!(get_region(&db, &regs[0].id).unwrap().unwrap().translated_text, "甲");
-    assert_eq!(get_region(&db, &regs[1].id).unwrap().unwrap().translated_text, "B");
+    assert_eq!(get_region(&db, &regs[1].id).unwrap().unwrap().translated_text, "");
     let (retry_list, _) = select_target_pages(&[p_after], None, true);
     assert_eq!(retry_list.len(), 1);
     let _ = fs::remove_dir_all(root);

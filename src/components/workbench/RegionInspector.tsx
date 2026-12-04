@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Eraser, Languages, Lock, Merge, RotateCcw, Trash2, Unlock, WrapText } from 'lucide-react';
+import { Eraser, Languages, Lock, Merge, RotateCcw, Sparkles, Trash2, Unlock, WrapText } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { Input, Select } from '@/components/ui/Input';
+import { Select } from '@/components/ui/Input';
+import { RegionStyleFields } from '@/components/workbench/RegionStyleFields';
 import { BUILTIN_SYSTEM_FAMILIES, customFontCssFamily, ensureCustomFontLoaded, systemFontCssFamily } from '@/lib/fontLoader';
 import type { FontItem, RegionItem } from '@/lib/types';
 
@@ -16,8 +17,9 @@ interface RegionInspectorProps {
   onUpdateRegion: (next: RegionItem) => void;
   onSmartBreak: (regionId: string) => void;
   onStripBreaks: (regionId: string) => void;
-  onReInpaint: (regionId: string) => void;
+  onReInpaint: (regionId: string, engine?: 'lama' | 'http_plugin') => void;
   onRetranslate: (regionId: string) => void;
+  hasHttpInpaint?: boolean;
   onMergeSelected: () => void;
   onDeleteSelected: () => void;
 }
@@ -26,7 +28,7 @@ export function RegionInspector(props: RegionInspectorProps) {
   const {
     regions, selectedIds, fonts, pageLocked, running, busyRegionId,
     onUpdateRegion, onSmartBreak, onStripBreaks, onReInpaint, onRetranslate,
-    onMergeSelected, onDeleteSelected,
+    hasHttpInpaint = false, onMergeSelected, onDeleteSelected,
   } = props;
 
   const selectedIndex = regions.findIndex((r) => r.id === selectedIds[0]);
@@ -238,35 +240,7 @@ export function RegionInspector(props: RegionInspectorProps) {
         </Select>
       </label>
 
-      <div className="grid grid-cols-3 gap-2">
-        <label className="space-y-1">
-          <span className="text-[var(--ink-muted)]">字号(px)</span>
-          <Input type="number" min={8} max={180} disabled={disabled} value={draftStyle.fs} placeholder="自动" onChange={(e) => setDraftStyle((s) => ({ ...s, fs: e.target.value }))} onBlur={commitStyle} />
-        </label>
-        <label className="space-y-1">
-          <span className="text-[var(--ink-muted)]">行高</span>
-          <Input type="number" step={0.05} min={0.8} max={2.5} disabled={disabled} value={draftStyle.lh} onChange={(e) => setDraftStyle((s) => ({ ...s, lh: e.target.value }))} onBlur={commitStyle} />
-        </label>
-        <label className="space-y-1">
-          <span className="text-[var(--ink-muted)]">旋转(deg)</span>
-          <Input type="number" min={-180} max={180} disabled={disabled} value={draftStyle.rot} onChange={(e) => setDraftStyle((s) => ({ ...s, rot: e.target.value }))} onBlur={commitStyle} />
-        </label>
-      </div>
-
-      <div className="grid grid-cols-3 gap-2">
-        <label className="space-y-1">
-          <span className="text-[var(--ink-muted)]">字色</span>
-          <input type="color" disabled={disabled} value={draftStyle.tc} onChange={(e) => setDraftStyle((s) => ({ ...s, tc: e.target.value }))} onBlur={commitStyle} className="h-8 w-full cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5" />
-        </label>
-        <label className="space-y-1">
-          <span className="text-[var(--ink-muted)]">描边色</span>
-          <input type="color" disabled={disabled} value={draftStyle.sc} onChange={(e) => setDraftStyle((s) => ({ ...s, sc: e.target.value, sw: Number(s.sw) > 0 ? s.sw : '1.5' }))} onBlur={commitStyle} className="h-8 w-full cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5" />
-        </label>
-        <label className="space-y-1">
-          <span className="text-[var(--ink-muted)]">描边宽</span>
-          <Input type="number" step={0.5} min={0} max={10} disabled={disabled} value={draftStyle.sw} onChange={(e) => setDraftStyle((s) => ({ ...s, sw: e.target.value }))} onBlur={commitStyle} />
-        </label>
-      </div>
+      <RegionStyleFields draftStyle={draftStyle} disabled={disabled} onChange={setDraftStyle} onCommit={commitStyle} />
 
       <div className="flex flex-wrap items-center gap-3 text-[var(--ink-secondary)]">
         <label className="inline-flex items-center gap-1 cursor-pointer">
@@ -280,10 +254,16 @@ export function RegionInspector(props: RegionInspectorProps) {
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2">
-        <Button size="sm" variant="outline" disabled={disabled || busy || region.inpaint_locked} onClick={() => onReInpaint(region.id)}>
+        <Button size="sm" variant="outline" disabled={disabled || busy || region.inpaint_locked} onClick={() => onReInpaint(region.id, 'lama')}>
           <Eraser className="h-3 w-3" />
-          强制重擦
+          强制 LaMa
         </Button>
+        {hasHttpInpaint && (
+          <Button size="sm" variant="outline" disabled={disabled || busy || region.inpaint_locked} onClick={() => onReInpaint(region.id, 'http_plugin')}>
+            <Sparkles className="h-3 w-3" />
+            AI重绘
+          </Button>
+        )}
         <Button size="sm" variant="outline" disabled={disabled || busy || region.translation_locked} onClick={() => onRetranslate(region.id)}>
           <Languages className="h-3 w-3" />
           重译

@@ -8,14 +8,14 @@ fn entry_for(account: &str) -> AppResult<Entry> {
     Entry::new(SERVICE_NAME, account).map_err(|e| AppError::Keyring(e.to_string()))
 }
 
-pub fn provider_account(provider_id: &str) -> String {
-    format!("provider:{provider_id}")
-}
-
 pub fn is_valid_plugin_id(id: &str) -> bool {
     let len = id.len();
     (1..=64).contains(&len)
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn provider_account(provider_id: &str) -> String {
+    format!("provider:{provider_id}")
 }
 
 pub fn http_plugin_account(model_id: &str) -> String {
@@ -58,4 +58,73 @@ pub fn get_secret(account: &str) -> Option<String> {
         .ok()
         .and_then(|entry| entry.get_password().ok())
         .filter(|val| !val.trim().is_empty())
+}
+
+fn mask_token_prefix(input: &str, prefix: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let lower = input.to_ascii_lowercase();
+    let needle = prefix.to_ascii_lowercase();
+    let mut i = 0;
+    while i < input.len() {
+        if lower[i..].starts_with(&needle) {
+            let start_tok = i + prefix.len();
+            out.push_str(&input[i..start_tok]);
+            let mut end_tok = start_tok;
+            while end_tok < input.len() {
+                let b = input.as_bytes()[end_tok];
+                if b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b',' | b';' | b'&' | b')' | b']' | b'}') {
+                    break;
+                }
+                end_tok += 1;
+            }
+            if end_tok > start_tok {
+                out.push_str("[REDACTED]");
+                i = end_tok;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 脱敏远端错误或连接异常文本：抹除已知密钥、Bearer/sk-/查询参数 token 并限制长度
+pub fn sanitize_remote_error(raw: &str, secrets: &[&str]) -> String {
+    let mut s = raw.replace(['\r', '\n', '\t'], " ");
+    for sec in secrets {
+        let trimmed = sec.trim();
+        if trimmed.len() >= 3 {
+            s = s.replace(trimmed, "[REDACTED]");
+        }
+    }
+    for prefix in ["Bearer ", "sk-", "api_key=", "apikey=", "token=", "access_token=", "key="] {
+        s = mask_token_prefix(&s, prefix);
+    }
+    s.chars().take(160).collect()
+}
+
+/// 构造安全 HTTP 错误摘要：绝不原文拼接远端错误正文，仅提取受控安全错误码
+pub fn safe_http_error_summary(prefix: &str, status: reqwest::StatusCode, raw_body: &str, secrets: &[&str]) -> String {
+    let code_opt = serde_json::from_str::<serde_json::Value>(raw_body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("code").or_else(|| e.get("type")))
+                .or_else(|| v.get("code"))
+                .and_then(|c| c.as_str())
+                .map(str::trim)
+                .filter(|c| {
+                    !c.is_empty()
+                        && c.len() <= 48
+                        && c.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                        && !secrets.iter().any(|s| !s.trim().is_empty() && c.contains(s.trim()))
+                })
+                .map(str::to_string)
+        });
+    match code_opt {
+        Some(code) => format!("{prefix} (HTTP {}, code: {code})", status.as_u16()),
+        None => format!("{prefix} (HTTP {})", status.as_u16()),
+    }
 }

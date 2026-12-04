@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_pipeline::GlossaryTermItem;
 use crate::error::{AppError, AppResult};
+use crate::security::credentials::{safe_http_error_summary, sanitize_remote_error};
 
 #[derive(Debug, Clone)]
 pub struct TranslateBubbleInput {
@@ -150,19 +151,26 @@ pub(crate) async fn post_chat_completion<T: Serialize>(
             req = req.bearer_auth(key.trim());
         }
     }
+    let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
     let resp = req
         .send()
         .await
-        .map_err(|e| AppError::Channel(format!("翻译请求连接失败 ({endpoint}): {e}")))?;
+        .map_err(|e| AppError::Channel(format!("翻译请求连接失败: {}", sanitize_remote_error(&e.without_url().to_string(), &secrets))))?;
     let status = resp.status();
     let text = resp
         .text()
         .await
-        .map_err(|e| AppError::Channel(format!("读取翻译响应失败: {e}")))?;
+        .map_err(|e| AppError::Channel(format!("读取翻译响应失败: {}", sanitize_remote_error(&e.without_url().to_string(), &secrets))))?;
     if !status.is_success() {
-        return Err(AppError::Validation(format!("翻译接口返回错误 ({status}): {text}")));
+        return Err(AppError::Validation(safe_http_error_summary(
+            "翻译接口返回错误",
+            status,
+            &text,
+            &secrets,
+        )));
     }
-    let parsed: ChatResponse = serde_json::from_str(&text)?;
+    let parsed: ChatResponse = serde_json::from_str(&text)
+        .map_err(|_| AppError::Validation("翻译接口返回了无法解析的 JSON 响应结构".to_string()))?;
     parsed
         .choices
         .into_iter()
@@ -187,7 +195,11 @@ pub fn parse_translation_json(
     raw: &str,
     bubbles: &[TranslateBubbleInput],
 ) -> AppResult<HashMap<String, String>> {
-    Ok(parse_translation_json_detailed(raw, bubbles)?.translations)
+    let mut parsed = parse_translation_json_detailed(raw, bubbles)?;
+    for b in bubbles {
+        parsed.translations.entry(b.id.clone()).or_insert_with(|| b.source_text.clone());
+    }
+    Ok(parsed.translations)
 }
 
 pub fn parse_translation_json_detailed(
@@ -196,10 +208,8 @@ pub fn parse_translation_json_detailed(
 ) -> AppResult<ParsedTranslation> {
     let no_think = strip_think_blocks(raw);
     let cleaned = strip_json_fence(&no_think);
-    let map: HashMap<String, serde_json::Value> = serde_json::from_str(cleaned).map_err(|e| {
-        let preview: String = cleaned.chars().take(200).collect();
-        AppError::Validation(format!("解析翻译 JSON 失败: {e}; 原文: {preview}"))
-    })?;
+    let map: HashMap<String, serde_json::Value> = serde_json::from_str(cleaned)
+        .map_err(|_| AppError::Validation("解析翻译 JSON 失败（响应非合法键值对象）".to_string()))?;
     let mut out = HashMap::new();
     let mut missing_indices = Vec::new();
     let mut matched = 0usize;
@@ -211,7 +221,6 @@ pub fn parse_translation_json_detailed(
             }
             None => {
                 missing_indices.push(b.index);
-                out.insert(b.id.clone(), b.source_text.clone());
             }
         }
     }

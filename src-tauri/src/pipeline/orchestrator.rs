@@ -98,17 +98,25 @@ pub async fn run_book_pages(
     cancel_flag: &Arc<AtomicBool>,
     params: BookPipelineParams<'_>,
 ) -> AppResult<PipelineRunSummary> {
-    let book = repo_books::get_book_summary(db, params.book_id)?
-        .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
-    let all_pages = repo_books::list_pages(db, params.book_id)?;
+    let db_r = db.clone();
+    let bid_r = params.book_id.to_string();
+    let tid_r = params.template_id.map(str::to_string);
+    let pid_r = params.provider_id.map(str::to_string);
+    let (book, all_pages, llm_cfg, template, glossary, strategy, (act_det, act_ocr, act_inp)) =
+        tokio::task::spawn_blocking(move || -> AppResult<_> {
+            let book = repo_books::get_book_summary(&db_r, &bid_r)?
+                .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
+            let all_pages = repo_books::list_pages(&db_r, &bid_r)?;
+            let llm_cfg = resolve_llm_config(&db_r, pid_r.as_deref())?;
+            let template = resolve_template(&db_r, tid_r.as_deref())?;
+            let raw_glossary = repo_glossary::list_glossary_terms(&db_r, Some(&bid_r))?;
+            let strategy = resolve_inpaint_strategy(&db_r)?;
+            let act = resolve_active_models(&db_r);
+            Ok((book, all_pages, llm_cfg, template, filter_confirmed_glossary(&raw_glossary), strategy, act))
+        })
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))??;
     let (pages, pre_skipped) = select_target_pages(&all_pages, params.only_page_id, params.retry_failed_only);
-
-    let llm_cfg = resolve_llm_config(db, params.provider_id)?;
-    let template = resolve_template(db, params.template_id)?;
-    let raw_glossary = repo_glossary::list_glossary_terms(db, Some(params.book_id))?;
-    let glossary = filter_confirmed_glossary(&raw_glossary);
-    let strategy = resolve_inpaint_strategy(db)?;
-    let (act_det, act_ocr, act_inp) = resolve_active_models(db);
     let client = Client::new();
 
     let cfg = PageRunConfig {
@@ -151,7 +159,12 @@ pub async fn run_book_pages(
         }
         let is_contiguous = last_page_idx == Some(page.page_index - 1);
         if (params.retry_failed_only || params.only_page_id.is_some()) && (window.is_empty() || !is_contiguous) {
-            window = seed_window_from_preceding(db, &all_pages, &page.id);
+            let db_w = db.clone();
+            let ap = all_pages.clone();
+            let pid_w = page.id.clone();
+            window = tokio::task::spawn_blocking(move || seed_window_from_preceding(&db_w, &ap, &pid_w))
+                .await
+                .map_err(|e| AppError::Channel(e.to_string()))?;
         }
         // 整卷增量批翻遇到「已完成但底图缓存缺失」的页时仅补跑擦除分支，绝不覆盖译文
         let page_branch = if params.only_page_id.is_none()

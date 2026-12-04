@@ -127,10 +127,14 @@ pub fn cancel_pipeline(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn re_inpaint_region(state: State<'_, AppState>, region_id: String) -> AppResult<()> {
+pub async fn re_inpaint_region(
+    state: State<'_, AppState>,
+    region_id: String,
+    engine: Option<String>,
+) -> AppResult<()> {
     let _guard = state.try_acquire_lock("单框重擦", "执行单框重擦")?;
     let registry = snapshot_registry(&state)?;
-    re_inpaint_single_region(&state.db, &state.engine_hub, &registry, &region_id).await
+    re_inpaint_single_region(&state.db, &state.engine_hub, &registry, &region_id, engine.as_deref()).await
 }
 
 #[tauri::command]
@@ -187,7 +191,11 @@ pub async fn extract_book_glossary(
     provider_id: Option<String>,
 ) -> AppResult<Vec<GlossaryTermItem>> {
     let _guard = state.try_acquire_lock("术语提取", "提取术语表")?;
-    let cfg = resolve_llm_config(&state.db, provider_id.as_deref())?;
+    let db_r = state.db.clone();
+    let pid = provider_id.clone();
+    let cfg = tauri::async_runtime::spawn_blocking(move || resolve_llm_config(&db_r, pid.as_deref()))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))??;
     let client = Client::new();
     glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id).await
 }

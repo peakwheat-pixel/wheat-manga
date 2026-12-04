@@ -83,6 +83,9 @@ impl OrtUpscaler {
             return Err(AppError::Validation(format!("非法的超分输出维度: {:?}", &*shape)));
         }
         let (full_oh, full_ow) = (shape[2] as usize, shape[3] as usize);
+        if full_ow == 0 || full_oh == 0 {
+            return Err(AppError::Validation("超分模型返回零空间维度输出".to_string()));
+        }
         let crop_ow = if pw == tw { full_ow } else { ((tw as f64 / pw as f64) * full_ow as f64).round() as usize };
         let crop_oh = if ph == th { full_oh } else { ((th as f64 / ph as f64) * full_oh as f64).round() as usize };
         let (ow, oh) = (crop_ow.clamp(1, full_ow), crop_oh.clamp(1, full_oh));
@@ -210,8 +213,16 @@ where
                 res
             };
             let margin = (overlap as f32 * actual_sx * 0.5).max(1.0);
-            let ox0 = (x0 as f32 * actual_sx).round() as u32;
-            let oy0 = (y0 as f32 * actual_sy).round() as u32;
+            let ox0 = if x1 == rgb.width {
+                out_w.saturating_sub(ow)
+            } else {
+                (x0 as f32 * actual_sx).round() as u32
+            };
+            let oy0 = if y1 == rgb.height {
+                out_h.saturating_sub(oh)
+            } else {
+                (y0 as f32 * actual_sy).round() as u32
+            };
             for oy in 0..oh {
                 let wy = feather_weight_1d(oy, oh, margin);
                 let gy = oy0 + oy;
@@ -231,6 +242,9 @@ where
         }
     }
 
+    if wsum.iter().any(|&w| w <= 0.0) {
+        return Err(AppError::Validation("超分拼缝存在未覆盖的空白像素".to_string()));
+    }
     let rgb_out = (0..(out_w as usize * out_h as usize))
         .flat_map(|i| {
             let d = wsum[i].max(1e-6);

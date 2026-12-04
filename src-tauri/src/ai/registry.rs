@@ -12,7 +12,7 @@ use crate::error::AppResult;
 use crate::security::credentials;
 
 const MODEL_TASKS: [&str; 4] = ["detector", "ocr", "inpaint", "upscale"];
-static SHA_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, String)>>> = OnceLock::new();
+static SHA_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u32, u64, String)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelFileManifest {
@@ -165,11 +165,16 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         match fs::metadata(&target) {
             Ok(meta) if meta.is_file() => {
                 total_bytes += meta.len();
-                let mtime_secs = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                let (mtime_secs, mtime_nanos) = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| (d.as_secs(), d.subsec_nanos()))
+                    .unwrap_or((0, 0));
                 if let Some(expected_sha) = f.sha256.as_deref().map(str::trim) {
                     if !expected_sha.is_empty() && !expected_sha.starts_with('<') {
                         sha_checked = true;
-                        match verify_file_sha256(&target, expected_sha, mtime_secs, meta.len()) {
+                        match verify_file_sha256(&target, expected_sha, mtime_secs, mtime_nanos, meta.len()) {
                             Ok(true) => {}
                             Ok(false) => {
                                 weights_ready = false;
@@ -192,10 +197,8 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         }
     }
 
-    let has_secret = is_http_plugin.then(|| {
-        credentials::has_secret(&credentials::http_plugin_account_scoped(&manifest.task, &manifest.id))
-            || credentials::has_secret(&credentials::http_plugin_account(&manifest.id))
-    });
+    let has_secret = is_http_plugin
+        .then(|| credentials::has_secret(&credentials::http_plugin_account_scoped(&manifest.task, &manifest.id)));
 
     ModelPluginInfo {
         id: manifest.id,
@@ -216,10 +219,16 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
     }
 }
 
-fn verify_file_sha256(path: &Path, expected_hex: &str, mtime_secs: u64, size: u64) -> std::io::Result<bool> {
+fn verify_file_sha256(
+    path: &Path,
+    expected_hex: &str,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    size: u64,
+) -> std::io::Result<bool> {
     let cache = SHA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some((cm, cs, hex)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-        if *cm == mtime_secs && *cs == size {
+    if let Some((cm, cn, cs, hex)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        if *cm == mtime_secs && *cn == mtime_nanos && *cs == size {
             return Ok(hex.eq_ignore_ascii_case(expected_hex));
         }
     }
@@ -234,7 +243,10 @@ fn verify_file_sha256(path: &Path, expected_hex: &str, mtime_secs: u64, size: u6
         hasher.update(&buf[..n]);
     }
     let actual = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (mtime_secs, size, actual.clone()));
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_path_buf(), (mtime_secs, mtime_nanos, size, actual.clone()));
     Ok(actual.eq_ignore_ascii_case(expected_hex))
 }
 

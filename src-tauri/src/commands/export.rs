@@ -4,7 +4,7 @@ use tauri::State;
 use crate::ai::registry::scan_models_dir;
 use crate::db::repo_settings;
 use crate::error::{AppError, AppResult};
-use crate::export::{BeginExportInput, ExportResult};
+use crate::export::{BeginExportInput, ExportResult, PdfTextRun};
 use crate::security::credentials;
 use crate::state::AppState;
 
@@ -87,6 +87,19 @@ pub async fn append_export_page(
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn set_export_page_text(
+    state: State<'_, AppState>,
+    session_id: String,
+    page_index: usize,
+    page_id: String,
+    runs: Vec<PdfTextRun>,
+) -> AppResult<()> {
+    state
+        .export_manager
+        .set_page_text(&state.db, &session_id, page_index, page_id, runs)
 }
 
 #[tauri::command]

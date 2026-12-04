@@ -1,24 +1,25 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{Cursor, Write};
+use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
-use image::codecs::jpeg::JpegEncoder;
-use image::{ImageFormat, RgbImage};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
 
 use crate::ai::traits::{ImageBuffer, UpscaleEngine};
 use crate::db::repo_books::{get_book_summary, list_pages};
+use crate::db::repo_regions::list_page_regions;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::export::export_fs::{safe_replace_file, validate_export_output_path};
-use crate::export::pdf_builder::{build_searchable_pdf, PdfPageSource};
+use crate::export::archive::{encode_image_bytes, finalize_inner, StoredExportPage};
+use crate::export::export_fs::validate_export_output_path;
+use crate::export::pdf_builder::PdfTextRun;
 
 const MAX_EXPORT_PAGE_BYTES: usize = 64 * 1024 * 1024;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BeginExportInput {
@@ -27,6 +28,8 @@ pub struct BeginExportInput {
     pub image_format: String,
     pub output_path: String,
     pub upscale_enabled: bool,
+    #[serde(default = "default_true")]
+    pub include_text: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,14 +39,6 @@ pub struct ExportResult {
     pub total_bytes: u64,
 }
 
-struct StoredExportPage {
-    page_index: usize,
-    page_id: String,
-    width: u32,
-    height: u32,
-    file_path: PathBuf,
-}
-
 pub(crate) struct ExportSession {
     pub(crate) book_id: String,
     pub(crate) export_format: String,
@@ -51,7 +46,12 @@ pub(crate) struct ExportSession {
     pub(crate) output_path: PathBuf,
     pub(crate) tmp_dir: PathBuf,
     pub(crate) upscale_enabled: bool,
-    pages: Vec<StoredExportPage>,
+    pub(crate) include_text: bool,
+    pub(crate) cancelled: bool,
+    pub(crate) finalizing: bool,
+    pub(crate) in_flight_appends: usize,
+    pub(crate) pages: Vec<StoredExportPage>,
+    pending_text: HashMap<usize, (String, Vec<PdfTextRun>)>,
 }
 
 impl Drop for ExportSession {
@@ -60,8 +60,22 @@ impl Drop for ExportSession {
     }
 }
 
+type SessionEntry = Arc<(Mutex<ExportSession>, Condvar)>;
+
+struct InFlightGuard<'a> {
+    entry: &'a SessionEntry,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.entry.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.in_flight_appends = g.in_flight_appends.saturating_sub(1);
+        self.entry.1.notify_all();
+    }
+}
+
 pub struct ExportManager {
-    sessions: Mutex<HashMap<String, ExportSession>>,
+    sessions: Mutex<HashMap<String, SessionEntry>>,
 }
 
 impl Default for ExportManager {
@@ -86,15 +100,10 @@ impl ExportManager {
         if out_trim.is_empty() {
             return Err(AppError::Validation("导出目标路径不能为空".to_string()));
         }
-        let book = get_book_summary(db, &input.book_id)?
-            .ok_or_else(|| AppError::NotFound("目标书籍不存在".to_string()))?;
-        let output_path = validate_export_output_path(
-            db,
-            &input.book_id,
-            &book.source_type,
-            &book.source_path,
-            PathBuf::from(out_trim).as_path(),
-        )?;
+        if get_book_summary(db, &input.book_id)?.is_none() {
+            return Err(AppError::NotFound("目标书籍不存在".to_string()));
+        }
+        let output_path = validate_export_output_path(db, PathBuf::from(out_trim).as_path())?;
 
         let sid = Uuid::new_v4().to_string();
         let tmp_dir = std::env::temp_dir().join(format!("nmv2-export-{sid}"));
@@ -106,38 +115,85 @@ impl ExportManager {
             output_path,
             tmp_dir,
             upscale_enabled: input.upscale_enabled,
+            include_text: input.include_text,
+            cancelled: false,
+            finalizing: false,
+            in_flight_appends: 0,
             pages: Vec::new(),
+            pending_text: HashMap::new(),
         };
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), session);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sid.clone(), Arc::new((Mutex::new(session), Condvar::new())));
         Ok(sid)
     }
 
     pub fn is_upscale_enabled(&self, session_id: &str) -> AppResult<bool> {
-        let g = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let sess = g.get(session_id).ok_or_else(|| AppError::NotFound("导出会话不存在或已结束".to_string()))?;
-        Ok(sess.upscale_enabled)
+        let entry = self.get_session_entry(session_id)?;
+        let g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.cancelled || g.finalizing {
+            return Err(AppError::NotFound("导出会话已取消或已进入封装终态".to_string()));
+        }
+        Ok(g.upscale_enabled)
+    }
+
+    fn get_session_entry(&self, session_id: &str) -> AppResult<SessionEntry> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound("导出会话不存在或已结束".to_string()))
+    }
+
+    pub fn set_page_text(&self, db: &DbManager, session_id: &str, page_index: usize, page_id: String, runs: Vec<PdfTextRun>) -> AppResult<()> {
+        let entry = self.get_session_entry(session_id)?;
+        let book_id = {
+            let g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+            if g.cancelled || g.finalizing {
+                return Err(AppError::NotFound("导出会话已取消或已进入封装终态".to_string()));
+            }
+            g.book_id.clone()
+        };
+        let belongs = list_pages(db, &book_id)?.iter().any(|p| p.id == page_id);
+        if !belongs {
+            return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{book_id}`")));
+        }
+        let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.cancelled || g.finalizing {
+            return Err(AppError::NotFound("导出会话已取消或已进入封装终态".to_string()));
+        }
+        if let Some(p) = g.pages.iter_mut().find(|p| p.page_index == page_index && p.page_id == page_id) {
+            p.text_runs = Some(runs);
+        } else {
+            g.pending_text.insert(page_index, (page_id, runs));
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn append_page(
-        &self,
-        db: &DbManager,
-        session_id: &str,
-        page_index: usize,
-        page_id: String,
-        width: u32,
-        height: u32,
-        bytes: Vec<u8>,
-        upscaler: Option<Arc<dyn UpscaleEngine>>,
+        &self, db: &DbManager, session_id: &str, page_index: usize,
+        page_id: String, width: u32, height: u32, bytes: Vec<u8>, upscaler: Option<Arc<dyn UpscaleEngine>>,
     ) -> AppResult<()> {
         if bytes.is_empty() || bytes.len() > MAX_EXPORT_PAGE_BYTES {
             return Err(AppError::Validation("单页导出图像字节长度无效或超出 64MB 上限".to_string()));
         }
-        let (book_id, tmp_dir, img_format) = {
-            let g = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let sess = g.get(session_id).ok_or_else(|| AppError::NotFound("导出会话不存在或已结束".to_string()))?;
-            (sess.book_id.clone(), sess.tmp_dir.clone(), sess.image_format.clone())
+        let entry = self.get_session_entry(session_id)?;
+        let (book_id, img_format, include_text) = {
+            let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+            if g.cancelled {
+                return Err(AppError::NotFound("导出会话已取消".to_string()));
+            }
+            if g.finalizing {
+                return Err(AppError::Validation("导出会话已开始封装，拒绝新增页面".to_string()));
+            }
+            g.in_flight_appends += 1;
+            (g.book_id.clone(), g.image_format.clone(), g.include_text)
         };
+        let _in_flight = InFlightGuard { entry: &entry };
+
         let belongs = list_pages(db, &book_id)?.iter().any(|p| p.id == page_id);
         if !belongs {
             return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{book_id}`")));
@@ -155,101 +211,76 @@ impl ExportManager {
             (width, height, bytes)
         };
 
+        let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.cancelled {
+            return Err(AppError::NotFound("导出会话已取消".to_string()));
+        }
+        let text_runs = g
+            .pending_text
+            .remove(&page_index)
+            .and_then(|(pid, runs)| (pid == page_id).then_some(runs));
+        let regions_snapshot = if include_text && text_runs.is_none() {
+            list_page_regions(db, &page_id)?
+        } else {
+            Vec::new()
+        };
+
         let ext = match img_format.as_str() {
             "jpeg" => "jpg",
             "webp" => "webp",
             _ => "png",
         };
-        let file_path = tmp_dir.join(format!("{page_index:05}.{ext}"));
+        let file_path = g.tmp_dir.join(format!("{page_index:05}.{ext}"));
         fs::write(&file_path, &final_bytes)?;
-
-        let mut g = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(sess) = g.get_mut(session_id) else {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            return Err(AppError::NotFound("导出会话已取消".to_string()));
+        let entry_page = StoredExportPage {
+            page_index,
+            page_id,
+            width: final_w,
+            height: final_h,
+            file_path,
+            regions: regions_snapshot,
+            text_runs,
         };
-        let entry = StoredExportPage { page_index, page_id, width: final_w, height: final_h, file_path };
-        if let Some(pos) = sess.pages.iter().position(|p| p.page_index == page_index) {
-            sess.pages[pos] = entry;
+        if let Some(pos) = g.pages.iter().position(|p| p.page_index == page_index) {
+            g.pages[pos] = entry_page;
         } else {
-            sess.pages.push(entry);
+            g.pages.push(entry_page);
         }
         Ok(())
     }
 
     pub fn finalize_session(&self, db: &DbManager, session_id: &str) -> AppResult<ExportResult> {
-        let mut sess = self
+        let entry = self
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id)
             .ok_or_else(|| AppError::NotFound("导出会话不存在或已结束".to_string()))?;
-        sess.pages.sort_by_key(|p| p.page_index);
-        finalize_inner(db, &sess)
+
+        let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.cancelled {
+            return Err(AppError::NotFound("导出会话已取消".to_string()));
+        }
+        g.finalizing = true;
+        g = entry
+            .1
+            .wait_while(g, |s| s.in_flight_appends > 0 && !s.cancelled)
+            .unwrap_or_else(|e| e.into_inner());
+        if g.cancelled {
+            return Err(AppError::NotFound("导出会话已取消".to_string()));
+        }
+        validate_export_output_path(db, &g.output_path)?;
+        g.pages.sort_by_key(|p| p.page_index);
+        finalize_inner(db, &g)
     }
 
     pub fn cancel_session(&self, session_id: &str) {
-        drop(self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id));
-    }
-}
-
-fn encode_image_bytes(buf: &ImageBuffer, fmt: &str) -> AppResult<Vec<u8>> {
-    let rgb = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
-        .ok_or_else(|| AppError::Validation("构造超分输出 RGB 缓冲失败".to_string()))?;
-    let mut out = Vec::new();
-    match fmt {
-        "jpeg" => rgb
-            .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 92))
-            .map_err(|e| AppError::Validation(format!("编码超分 JPEG 失败: {e}")))?,
-        "webp" => rgb
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)
-            .map_err(|e| AppError::Validation(format!("编码超分 WebP 失败: {e}")))?,
-        _ => rgb
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
-            .map_err(|e| AppError::Validation(format!("编码超分 PNG 失败: {e}")))?,
-    }
-    Ok(out)
-}
-
-fn finalize_inner(db: &DbManager, sess: &ExportSession) -> AppResult<ExportResult> {
-    if sess.pages.is_empty() {
-        return Err(AppError::Validation("导出会话内没有任何页面".to_string()));
-    }
-    if sess.export_format == "pdf" {
-        let mut pdf_pages = Vec::with_capacity(sess.pages.len());
-        for p in &sess.pages {
-            pdf_pages.push(PdfPageSource {
-                page_id: p.page_id.clone(),
-                width: p.width,
-                height: p.height,
-                image_bytes: fs::read(&p.file_path)?,
-            });
+        if let Some(entry) = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id) {
+            let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.cancelled = true;
+            g.pages.clear();
+            g.pending_text.clear();
+            entry.1.notify_all();
         }
-        build_searchable_pdf(db, &pdf_pages, &sess.output_path)?;
-    } else {
-        let tmp_zip = sess.output_path.with_extension(format!("zip.tmp.{}", Uuid::new_v4()));
-        let write_res = (|| -> AppResult<()> {
-            let file = File::create(&tmp_zip)?;
-            let mut zip = ZipWriter::new(file);
-            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-            for (idx, p) in sess.pages.iter().enumerate() {
-                let ext = p.file_path.extension().and_then(|s| s.to_str()).unwrap_or("png");
-                zip.start_file(format!("{:04}.{ext}", idx + 1), opts)?;
-                zip.write_all(&fs::read(&p.file_path)?)?;
-            }
-            zip.finish()?;
-            Ok(())
-        })();
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_zip);
-            return Err(err);
-        }
-        safe_replace_file(&tmp_zip, &sess.output_path)?;
     }
-    let meta = fs::metadata(&sess.output_path)?;
-    Ok(ExportResult {
-        output_path: sess.output_path.to_string_lossy().to_string(),
-        page_count: sess.pages.len(),
-        total_bytes: meta.len(),
-    })
 }

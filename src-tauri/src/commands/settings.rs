@@ -27,7 +27,7 @@ struct StoredProvider {
 }
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 7] = [
+    const ALLOWED: [&str; 8] = [
         "inpaint.strategy",
         "default.sfx_policy",
         "translation.active_provider_id",
@@ -35,6 +35,7 @@ pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
         "model.active.detector",
         "model.active.ocr",
         "model.active.inpaint",
+        "model.active.upscale",
     ];
     if !ALLOWED.contains(&key) {
         return Err(AppError::Validation(format!("不允许写入的设置键: {key}")));

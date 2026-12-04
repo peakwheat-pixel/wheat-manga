@@ -26,6 +26,7 @@ export function useReaderState(
   const [showTranslated, setShowTranslated] = useState(true);
   const [immersive, setImmersive] = useState(false);
   const [coverSingle, setCoverSingle] = useState(true);
+  const [jumpTarget, setJumpTarget] = useState<{ pageIndex: number; seq: number } | null>(null);
   const [pinMode, setPinMode] = useState(false);
   const [pendingPin, setPendingPin] = useState<{ pageId: string; pageIndex: number; posX: number; posY: number } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
@@ -132,7 +133,7 @@ export function useReaderState(
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
       const el = ev.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
       if (ev.key === 'Escape') {
@@ -189,10 +190,16 @@ export function useReaderState(
     }
   };
 
+  const jumpToPage = useCallback((idx: number) => {
+    const target = clampPageIndex(idx, pages.length);
+    setJumpTarget({ pageIndex: target, seq: Date.now() });
+    void saveState({ current_page_index: target, scroll_offset_y: 0 });
+  }, [pages.length, saveState]);
+
   return {
     pages, state, fonts, issues, regionsMap, pageIdx, bookmarks,
-    showTranslated, immersive, coverSingle, pinMode, pendingPin, exportOpen,
+    showTranslated, immersive, coverSingle, jumpTarget, pinMode, pendingPin, exportOpen,
     setShowTranslated, setImmersive, setCoverSingle, setPinMode, setPendingPin, setExportOpen,
-    saveState, ensurePageRegions, toggleBookmark, stepPage, submitPinIssue,
+    saveState, ensurePageRegions, toggleBookmark, stepPage, jumpToPage, submitPinIssue,
   };
 }

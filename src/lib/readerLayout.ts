@@ -60,5 +60,10 @@ export function canStepSpread(
   coverSingle = true,
 ): boolean {
   if (totalPages <= 0) return false;
-  return stepSpreadIndex(pageIdx, delta, totalPages, layoutMode, coverSingle) !== clampPageIndex(pageIdx, totalPages);
+  const cur = clampPageIndex(pageIdx, totalPages);
+  const next = stepSpreadIndex(cur, delta, totalPages, layoutMode, coverSingle);
+  if (layoutMode !== 'double') return next !== cur;
+  const curStart = getDoubleSpreadIndices(cur, totalPages, coverSingle)[0] ?? cur;
+  const nextStart = getDoubleSpreadIndices(next, totalPages, coverSingle)[0] ?? next;
+  return nextStart !== curStart;
 }

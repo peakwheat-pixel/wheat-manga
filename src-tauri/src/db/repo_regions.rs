@@ -181,8 +181,13 @@ pub fn update_region_ocr_color(
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE regions
-             SET source_text = ?1, text_color = ?2, stroke_color = ?3, bg_color = ?4,
-                 font_size = ?5, writing_mode = ?6, updated_at = ?7
+             SET source_text = ?1,
+                 text_color = CASE WHEN manual_edited = 1 THEN text_color ELSE ?2 END,
+                 stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE ?3 END,
+                 bg_color = CASE WHEN manual_edited = 1 THEN bg_color ELSE ?4 END,
+                 font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE ?5 END,
+                 writing_mode = CASE WHEN manual_edited = 1 THEN writing_mode ELSE ?6 END,
+                 updated_at = ?7
              WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')",
             params![
                 source_text,
@@ -213,8 +218,14 @@ pub fn batch_update_region_ocr_color(
         {
             let mut stmt = tx.prepare(
                 "UPDATE regions
-                 SET source_text = ?1, text_color = ?2, stroke_color = ?3, bg_color = ?4,
-                     font_size = ?5, writing_mode = ?6, updated_at = ?7
+                 SET source_text = ?1,
+                     text_color = CASE WHEN manual_edited = 1 THEN text_color ELSE ?2 END,
+                     stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE ?3 END,
+                     bg_color = CASE WHEN manual_edited = 1 THEN bg_color ELSE ?4 END,
+                     font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE ?5 END,
+                     writing_mode = CASE WHEN manual_edited = 1 THEN writing_mode ELSE ?6 END,
+                     style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.ocr_failed'),
+                     updated_at = ?7
                  WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')",
             )?;
             for (rid, src, tc, sc, bg, fs, wm) in items {

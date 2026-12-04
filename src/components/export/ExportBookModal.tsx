@@ -71,19 +71,26 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         image_format: imageFormat,
         output_path: picked,
         upscale_enabled: upscaleActive,
+        include_text: includeText,
       });
 
       const rasterFormat: ExportImageFormat = upscaleActive ? 'png' : imageFormat;
+      const whiteBg = exportFormat === 'pdf' || imageFormat === 'jpeg';
       for (let i = 0; i < pages.length; i += 1) {
         if (cancelFlagRef.current) throw new Error('导出已取消');
         const p = pages[i];
         setProgress(`正在光栅化并打包第 ${i + 1} / ${pages.length} 页...`);
         const regions = await api.listPageRegions(p.id);
-        const { bytes, width, height } = await rasterizePageToBytes(
-          p, regions, fonts as FontItem[], rasterFormat, includeText,
+        const { bytes, width, height, textRuns } = await rasterizePageToBytes(
+          p, regions, fonts as FontItem[], rasterFormat, includeText, whiteBg,
         );
+        if (cancelFlagRef.current) throw new Error('导出已取消');
+        if (exportFormat === 'pdf' && includeText) {
+          await api.setExportPageText(sessionId, i, p.id, textRuns);
+        }
         await api.appendExportPage(sessionId, i, p.id, width, height, bytes);
       }
+      if (cancelFlagRef.current) throw new Error('导出已取消');
 
       setProgress(exportFormat === 'pdf' ? '正在生成双层可检索 PDF...' : '正在封装 ZIP...');
       const res = await api.finalizeExportSession(sessionId);

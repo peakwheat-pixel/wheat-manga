@@ -8,7 +8,9 @@ use reqwest::Client;
 use crate::ai::registry::ModelPluginInfo;
 use crate::ai::traits::{ImageBuffer, InpaintEngine, MaskBuffer, UpscaleEngine};
 use crate::error::{AppError, AppResult};
-use crate::security::credentials;
+use crate::security::credentials::{
+    get_secret, http_plugin_account_scoped, safe_http_error_summary, sanitize_remote_error,
+};
 
 pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HTTP_ERROR_BYTES: usize = 8 * 1024;
@@ -100,8 +102,7 @@ impl HttpPluginEndpoint {
     }
 
     fn post_binary(&self, body: Vec<u8>, extra_headers: &[(&str, &str)]) -> AppResult<Vec<u8>> {
-        let token = credentials::get_secret(&credentials::http_plugin_account_scoped(&self.task, &self.id))
-            .or_else(|| credentials::get_secret(&credentials::http_plugin_account(&self.id)));
+        let token = get_secret(&http_plugin_account_scoped(&self.task, &self.id));
         let client = self.client.clone();
         let url = self.endpoint.clone();
         let headers: Vec<(String, String)> = extra_headers
@@ -111,11 +112,12 @@ impl HttpPluginEndpoint {
         let secs = self.timeout_secs;
 
         let exec = async move {
+            let secrets: Vec<&str> = token.as_deref().into_iter().collect();
             let mut req = client
                 .post(&url)
                 .timeout(Duration::from_secs(secs))
                 .header("Content-Type", "application/octet-stream");
-            if let Some(tok) = token {
+            if let Some(ref tok) = token {
                 if !tok.trim().is_empty() {
                     req = req.bearer_auth(tok.trim());
                 }
@@ -123,18 +125,21 @@ impl HttpPluginEndpoint {
             for (k, v) in headers {
                 req = req.header(&k, &v);
             }
-            let resp = req
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| AppError::Validation(format!("请求 HTTP 模型插件失败: {e}")))?;
+            let resp = req.body(body).send().await.map_err(|e| {
+                AppError::Validation(format!(
+                    "请求 HTTP 模型插件失败: {}",
+                    sanitize_remote_error(&e.without_url().to_string(), &secrets)
+                ))
+            })?;
             if !resp.status().is_success() {
                 let code = resp.status();
                 let raw_err = read_bounded_bytes(resp, MAX_HTTP_ERROR_BYTES).await.unwrap_or_default();
                 let txt = String::from_utf8_lossy(&raw_err);
-                return Err(AppError::Validation(format!(
-                    "HTTP 模型插件返回错误 ({code}): {}",
-                    txt.chars().take(180).collect::<String>()
+                return Err(AppError::Validation(safe_http_error_summary(
+                    "HTTP 模型插件返回错误",
+                    code,
+                    &txt,
+                    &secrets,
                 )));
             }
             read_bounded_bytes(resp, MAX_HTTP_RESPONSE_BYTES).await
@@ -142,7 +147,11 @@ impl HttpPluginEndpoint {
 
         let rt = shared_http_runtime()?;
         if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(|| rt.block_on(exec))
+            std::thread::scope(|s| {
+                s.spawn(|| rt.block_on(exec))
+                    .join()
+                    .map_err(|_| AppError::Channel("HTTP 插件请求线程异常退出".to_string()))?
+            })
         } else {
             rt.block_on(exec)
         }
@@ -227,6 +236,9 @@ impl HttpUpscalePlugin {
 
 impl UpscaleEngine for HttpUpscalePlugin {
     fn upscale(&self, rgb: &ImageBuffer, scale: u8) -> AppResult<ImageBuffer> {
+        if rgb.width == 0 || rgb.height == 0 {
+            return Err(AppError::Validation("超分输入图像尺寸无效".to_string()));
+        }
         let img_png = encode_rgb_png(rgb)?;
         let eff_scale = if scale >= 2 { scale } else { self.0.default_scale };
         let scale_str = eff_scale.to_string();
@@ -234,6 +246,18 @@ impl UpscaleEngine for HttpUpscalePlugin {
             img_png,
             &[("X-NM-Task", "upscale"), ("X-NM-Scale", &scale_str)],
         )?;
-        decode_response_rgb(&resp_bytes, None)
+        let out = decode_response_rgb(&resp_bytes, None)?;
+        if out.width == 0 || out.height == 0 {
+            return Err(AppError::Validation("HTTP 超分插件返回空尺寸图像".to_string()));
+        }
+        let sx = out.width as f32 / rgb.width as f32;
+        let sy = out.height as f32 / rgb.height as f32;
+        let req = eff_scale as f32;
+        if (sx - req).abs() / req > 0.05 || (sy - req).abs() / req > 0.05 {
+            return Err(AppError::Validation(format!(
+                "HTTP 超分插件返回倍率 ({sx:.2}x, {sy:.2}x) 与请求倍率 ({eff_scale}x) 不符"
+            )));
+        }
+        Ok(out)
     }
 }

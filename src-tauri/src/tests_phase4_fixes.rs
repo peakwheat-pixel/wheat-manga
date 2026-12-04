@@ -114,7 +114,7 @@ fn test_export_dedup_drop_cleanup_path_guard_and_alpha_pdf() {
     // Drop 自动清理临时目录 + 保护 cache/clean 子路径
     assert!(mgr.begin_session(&db, BeginExportInput {
         book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: paths.clean_cache_dir.join("evil.zip").to_string_lossy().to_string(), upscale_enabled: false,
+        output_path: paths.clean_cache_dir.join("evil.zip").to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).is_err());
 
     let drop_sid;
@@ -122,7 +122,7 @@ fn test_export_dedup_drop_cleanup_path_guard_and_alpha_pdf() {
         let temp_mgr = ExportManager::new();
         drop_sid = temp_mgr.begin_session(&db, BeginExportInput {
             book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
-            output_path: root.join("drop.zip").to_string_lossy().to_string(), upscale_enabled: false,
+            output_path: root.join("drop.zip").to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
         }).unwrap();
         assert!(std::env::temp_dir().join(format!("nmv2-export-{drop_sid}")).is_dir());
     }
@@ -132,7 +132,7 @@ fn test_export_dedup_drop_cleanup_path_guard_and_alpha_pdf() {
     let zip_path = root.join("dedup.zip");
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: zip_path.to_string_lossy().to_string(), upscale_enabled: false,
+        output_path: zip_path.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap();
     let wrong_page_err = mgr.append_page(&db, &sid, 0, pages2[0].id.clone(), 10, 10, vec![1, 2, 3], None).unwrap_err();
     assert!(wrong_page_err.to_string().contains("不属于当前导出书籍"));
@@ -150,7 +150,7 @@ fn test_export_dedup_drop_cleanup_path_guard_and_alpha_pdf() {
     let pdf_path = root.join("alpha.pdf");
     let psid = mgr.begin_session(&db, BeginExportInput {
         book_id, export_format: "pdf".into(), image_format: "png".into(),
-        output_path: pdf_path.to_string_lossy().to_string(), upscale_enabled: false,
+        output_path: pdf_path.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap();
     mgr.append_page(&db, &psid, 0, pages[0].id.clone(), 16, 16, png_alpha, None).unwrap();
     mgr.finalize_session(&db, &psid).unwrap();

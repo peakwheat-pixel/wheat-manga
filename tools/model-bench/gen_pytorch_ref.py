@@ -232,18 +232,22 @@ def main() -> None:
     p.add_argument("--rust-dir", default="tools/model-bench/rust_out")
     p.add_argument("--out-dir", default="tools/model-bench/golden")
     p.add_argument("--detector", choices=("rfdetr-seg-2xl", "rtdetr-v2"), default="rfdetr-seg-2xl")
+    p.add_argument("--rfdetr-pt-loader", help="可选 module:fn，返回独立 PyTorch RF-DETR 检测函数 (img)->dets")
     p.add_argument("--detect-only", action="store_true")
     args = p.parse_args()
-
     in_dir, rust_dir, out_dir = pathlib.Path(args.in_dir), pathlib.Path(args.rust_dir), pathlib.Path(args.out_dir)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if args.detector == "rtdetr-v2":
         rt_m = AutoModelForObjectDetection.from_pretrained(RTDETR_REPO).eval().to(dev)
         rt_proc = AutoImageProcessor.from_pretrained(RTDETR_REPO)
-        detect_fn = lambda im: _tiled_detect(im, 640, lambda tile: _rtdetr_tile_pt(rt_m, rt_proc, dev, tile))
+        det_backend, detect_fn = "pytorch", (lambda im: _tiled_detect(im, 640, lambda tile: _rtdetr_tile_pt(rt_m, rt_proc, dev, tile)))
+    elif args.rfdetr_pt_loader:
+        import importlib
+        mod_name, fn_name = args.rfdetr_pt_loader.split(":", 1)
+        det_backend, detect_fn = "pytorch", getattr(importlib.import_module(mod_name), fn_name)(dev)
     else:
         det_sess = ort.InferenceSession(str(DEFAULT_MODELS / "detector/rfdetr-seg-2xl/rfdetr-seg-2xlarge.onnx"), providers=["CPUExecutionProvider"])
-        detect_fn = lambda im: _tiled_detect(im, 1152, lambda tile: _rfdetr_tile(det_sess, tile))
+        det_backend, detect_fn = "onnx_cpu_cross_check", (lambda im: _tiled_detect(im, 1152, lambda tile: _rfdetr_tile(det_sess, tile)))
 
     if not args.detect_only:
         ocr_model = AutoModel.from_pretrained(HAYAI_REPO, trust_remote_code=True).eval().float().to(dev)
@@ -281,7 +285,7 @@ def main() -> None:
             t2 = time.perf_counter()
             lama.inpaint(img, Image.open(rust_dir / stem / "mask.png")).save(case_out / "ref_clean.png")
             lama_ms = int((time.perf_counter() - t2) * 1000)
-        (case_out / "timing.json").write_text(json.dumps({"det_ms": det_ms, "ocr_ms": ocr_ms, "lama_ms": lama_ms, "total_ms": det_ms + ocr_ms + lama_ms}, indent=2), encoding="utf-8")
+        (case_out / "timing.json").write_text(json.dumps({"detector_reference_backend": det_backend, "det_ms": det_ms, "ocr_ms": ocr_ms, "lama_ms": lama_ms, "total_ms": det_ms + ocr_ms + lama_ms}, indent=2), encoding="utf-8")
         print(f"[ref:{stem}] boxes={len(ref_rows)} det={det_ms}ms ocr={ocr_ms}ms lama={lama_ms}ms")
 
 

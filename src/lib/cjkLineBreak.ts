@@ -1,12 +1,12 @@
 import type { RegionItem } from './types';
 
 /** 避头标点（不得落于行首/列首） */
-const LINE_START_FORBIDDEN = new Set(
+export const LINE_START_FORBIDDEN = new Set(
   '，。、．？！：；…—～·）〕】》」』”’〉!?,.;:)]}'.split(''),
 );
 
 /** 避尾标点（不得落于行尾/列尾） */
-const LINE_END_FORBIDDEN = new Set('（〔【《「『“‘〈([{<'.split(''));
+export const LINE_END_FORBIDDEN = new Set('（〔【《「『“‘〈([{<'.split(''));
 
 function tokenizeLine(line: string): string[] {
   const chars = Array.from(line);
@@ -67,11 +67,13 @@ function wrapSingleLine(rawLine: string, limit: number): string[] {
         }
         continue;
       }
-      const tail = curLine[curLine.length - 1];
-      if (tail && LINE_END_FORBIDDEN.has(tail[0])) {
-        curLine.pop();
-        lines.push([tail, tok]);
-        curWidth = tokenWidth(tail) + w;
+      const pulled: string[] = [];
+      while (curLine.length > 0 && LINE_END_FORBIDDEN.has(curLine[curLine.length - 1][0])) {
+        pulled.unshift(curLine.pop()!);
+      }
+      if (pulled.length > 0) {
+        lines.push([...pulled, tok]);
+        curWidth = pulled.reduce((acc, t) => acc + tokenWidth(t), 0) + w;
         continue;
       }
       lines.push([tok]);

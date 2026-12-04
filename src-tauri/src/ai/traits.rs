@@ -41,6 +41,11 @@ pub trait DetectorEngine: Send + Sync {
 
 pub trait OcrEngine: Send + Sync {
     fn recognize_batch(&self, crops: &[ImageBuffer], lang: &str) -> AppResult<Vec<String>>;
+
+    /// 逐框返回识别结果，允许上层区分“真为空白”与“单框识别异常”（默认适配 recognize_batch）
+    fn recognize_batch_checked(&self, crops: &[ImageBuffer], lang: &str) -> AppResult<Vec<Result<String, String>>> {
+        Ok(self.recognize_batch(crops, lang)?.into_iter().map(Ok).collect())
+    }
 }
 
 pub trait InpaintEngine: Send + Sync {

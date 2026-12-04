@@ -1,5 +1,6 @@
 import { ensureCustomFontLoaded, findMatchingCustomFont, resolveRegionFontFamily } from './fontLoader';
-import type { FontItem, RegionItem } from './types';
+import { wrapHorizontalParagraphs, wrapVerticalColumns } from './textWrap';
+import type { FontItem, PdfTextRun, RegionItem } from './types';
 
 /** 竖排需顺时针旋转 90° 的字符（含长音号 ー、破折号、省略号、括号与 ASCII 字母数字） */
 const VERTICAL_ROTATE_CHARS = new Set(
@@ -12,7 +13,7 @@ function shouldRotateInVertical(ch: string): boolean {
   return code >= 0x21 && code <= 0x7e;
 }
 
-/** 预加载页面气泡依赖的自定义外置字体；strict=true 时加载失败直接抛错，避免导出静默回退 */
+/** 预加载页面气泡依赖的自定义外置字体；strict=true 时缺失外置字体或加载失败直接抛错 */
 export async function preloadRegionFonts(
   regions: RegionItem[],
   fonts: FontItem[],
@@ -20,8 +21,14 @@ export async function preloadRegionFonts(
 ): Promise<void> {
   const targets = new Map<string, FontItem>();
   for (const r of regions) {
-    const custom = findMatchingCustomFont(r.font_family, fonts);
-    if (custom) targets.set(custom.filename, custom);
+    const raw = r.font_family?.trim();
+    if (!raw) continue;
+    const custom = findMatchingCustomFont(raw, fonts);
+    if (custom) {
+      targets.set(custom.filename, custom);
+    } else if (strict && raw.startsWith('nm-custom-')) {
+      throw new Error(`找不到引用的外置字体 "${raw}"，请检查 fonts/ 目录后再导出`);
+    }
   }
   await Promise.all(
     Array.from(targets.values()).map(async (f) => {
@@ -37,59 +44,6 @@ export async function preloadRegionFonts(
   if (typeof document !== 'undefined' && document.fonts) {
     await document.fonts.ready;
   }
-}
-
-function wrapHorizontalParagraphs(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-  letterPx: number,
-): { text: string; width: number }[] {
-  const rawParagraphs = text.replace(/\r\n?/g, '\n').split('\n');
-  const out: { text: string; width: number }[] = [];
-  const limit = Math.max(12, maxWidth);
-
-  for (const para of rawParagraphs) {
-    const chars = Array.from(para);
-    if (chars.length === 0) {
-      out.push({ text: '', width: 0 });
-      continue;
-    }
-    let curChars: string[] = [];
-    let curW = 0;
-    for (const ch of chars) {
-      const chW = ctx.measureText(ch).width + (curChars.length > 0 ? letterPx : 0);
-      if (curChars.length > 0 && curW + chW > limit) {
-        out.push({ text: curChars.join(''), width: curW });
-        curChars = [ch];
-        curW = ctx.measureText(ch).width;
-      } else {
-        curChars.push(ch);
-        curW += chW;
-      }
-    }
-    if (curChars.length > 0) {
-      out.push({ text: curChars.join(''), width: curW });
-    }
-  }
-  return out;
-}
-
-function wrapVerticalColumns(text: string, maxHeight: number, stepY: number): string[][] {
-  const rawCols = text.replace(/\r\n?/g, '\n').split('\n');
-  const maxChars = Math.max(1, Math.floor(maxHeight / Math.max(6, stepY)));
-  const cols: string[][] = [];
-  for (const raw of rawCols) {
-    const chars = Array.from(raw);
-    if (chars.length === 0) {
-      cols.push([]);
-      continue;
-    }
-    for (let i = 0; i < chars.length; i += maxChars) {
-      cols.push(chars.slice(i, i + maxChars));
-    }
-  }
-  return cols;
 }
 
 function drawGlyph(
@@ -114,13 +68,31 @@ function drawGlyph(
   ctx.restore();
 }
 
-/** 唯一排版真源：在 2D Canvas 上按工作台精确布局参数绘制单个气泡译文 */
+function toNormalizedPagePt(
+  cx: number,
+  cy: number,
+  lx: number,
+  ly: number,
+  rotDeg: number,
+  pageW: number,
+  pageH: number,
+): { x: number; y: number } {
+  const rad = (rotDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const px = cx + lx * cos - ly * sin;
+  const py = cy + lx * sin + ly * cos;
+  return { x: px / Math.max(1, pageW), y: py / Math.max(1, pageH) };
+}
+
+/** 唯一排版真源：在 2D Canvas 上绘制译文并可选同步产出同源 PDF 文本布局快照 */
 export function drawRegionTextOnCanvas(
   ctx: CanvasRenderingContext2D,
   r: RegionItem,
   pageW: number,
   pageH: number,
   fonts: FontItem[],
+  outRuns?: PdfTextRun[],
 ) {
   const txt = r.translated_text.trim();
   if (!txt) return;
@@ -137,10 +109,15 @@ export function drawRegionTextOnCanvas(
   const letterPx = fs * (r.letter_spacing || 0);
   const strokeCol = r.stroke_color && r.stroke_width > 0 ? r.stroke_color : null;
   const strokeW = r.stroke_width > 0 ? r.stroke_width : 0;
+  const clipPad = strokeW + 2;
 
   ctx.save();
   ctx.translate(cx, cy);
   if (r.rotation) ctx.rotate((r.rotation * Math.PI) / 180);
+  ctx.beginPath();
+  ctx.rect(-bw / 2 - clipPad, -bh / 2 - clipPad, bw + clipPad * 2, bh + clipPad * 2);
+  ctx.clip();
+
   ctx.font = `${fs}px ${fam}`;
   ctx.fillStyle = r.text_color || '#000000';
   ctx.textBaseline = 'middle';
@@ -156,6 +133,18 @@ export function drawRegionTextOnCanvas(
       let startY = -colH / 2 + stepY / 2;
       if (r.text_align === 'start') startY = -bh / 2 + stepY / 2;
       else if (r.text_align === 'end') startY = bh / 2 - colH + stepY / 2;
+      if (outRuns && chars.length > 0) {
+        const pt = toNormalizedPagePt(cx, cy, colX, startY + fs * 0.35, r.rotation, pageW, pageH);
+        outRuns.push({
+          text: chars.join(''),
+          x: pt.x,
+          y: pt.y,
+          font_size: fs,
+          rotation: r.rotation,
+          vertical: true,
+          step_y: stepY,
+        });
+      }
       chars.forEach((ch, ci) => {
         drawGlyph(ctx, ch, colX, startY + ci * stepY, strokeCol, strokeW, shouldRotateInVertical(ch));
       });
@@ -170,6 +159,18 @@ export function drawRegionTextOnCanvas(
       let x = -lineObj.width / 2;
       if (r.text_align === 'start') x = -bw / 2;
       else if (r.text_align === 'end') x = bw / 2 - lineObj.width;
+      if (outRuns && lineObj.text.trim().length > 0) {
+        const pt = toNormalizedPagePt(cx, cy, x, y + fs * 0.35, r.rotation, pageW, pageH);
+        outRuns.push({
+          text: lineObj.text,
+          x: pt.x,
+          y: pt.y,
+          font_size: fs,
+          rotation: r.rotation,
+          vertical: false,
+          step_y: lineStep,
+        });
+      }
       const chars = Array.from(lineObj.text);
       for (let i = 0; i < chars.length; i += 1) {
         const ch = chars[i];
@@ -188,8 +189,9 @@ export function drawPageRegionsOnCanvas(
   pageW: number,
   pageH: number,
   fonts: FontItem[],
+  outRuns?: PdfTextRun[],
 ) {
   for (const r of regions) {
-    drawRegionTextOnCanvas(ctx, r, pageW, pageH, fonts);
+    drawRegionTextOnCanvas(ctx, r, pageW, pageH, fonts, outRuns);
   }
 }

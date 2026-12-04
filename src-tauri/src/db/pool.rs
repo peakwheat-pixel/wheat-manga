@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{mpsc, RwLock};
+use std::sync::{mpsc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 
 use r2d2::{CustomizeConnection, Pool};
@@ -45,6 +45,8 @@ struct DbInner {
 pub struct DbManager {
     paths: AppPaths,
     inner: RwLock<Option<DbInner>>,
+    /// 串行化书籍导入落库与导出提交，遵循 lock_source_commit -> DbManager::inner 锁序
+    source_commit_lock: Mutex<()>,
 }
 
 impl DbManager {
@@ -53,7 +55,13 @@ impl DbManager {
         Ok(Self {
             paths,
             inner: RwLock::new(Some(inner)),
+            source_commit_lock: Mutex::new(()),
         })
+    }
+
+    /// 串行保护书架原件导入与导出目标覆盖校验-替换边界
+    pub fn lock_source_commit(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.source_commit_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn start_inner(db_file: &Path) -> AppResult<DbInner> {
@@ -154,6 +162,35 @@ impl DbManager {
         res_rx
             .recv()
             .map_err(|e| AppError::Channel(format!("接收写回执失败: {e}")))?
+    }
+
+    /// 异步写入（基于 tokio::sync::oneshot，不在异步任务内阻塞工作线程）
+    pub async fn write_async<F, T>(&self, f: F) -> AppResult<T>
+    where
+        F: FnOnce(&mut Connection) -> AppResult<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (res_tx, res_rx) = tokio::sync::oneshot::channel::<AppResult<T>>();
+        {
+            let guard = self
+                .inner
+                .read()
+                .map_err(|_| AppError::Channel("数据库状态锁异常".to_string()))?;
+            let inner = guard
+                .as_ref()
+                .ok_or_else(|| AppError::Validation("数据库正在恢复中，请稍后重试".to_string()))?;
+            let job: WriteTask = Box::new(move |conn| {
+                let _ = res_tx.send(f(conn));
+            });
+            inner
+                .writer
+                .tx
+                .send(job)
+                .map_err(|e| AppError::Channel(format!("投递异步写任务失败: {e}")))?;
+        }
+        res_rx
+            .await
+            .map_err(|e| AppError::Channel(format!("接收异步写回执失败: {e}")))?
     }
 
     /// 整库恢复专用：获取排他写锁，等待所有活跃读连接与写任务结束后再原子替换数据库

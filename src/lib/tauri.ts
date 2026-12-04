@@ -14,6 +14,7 @@ import type {
   MergeRegionsInput,
   ModelPluginInfo,
   PageItem,
+  PdfTextRun,
   PipelineRunSummary,
   PromptTemplateItem,
   ProviderConfig,
@@ -142,7 +143,8 @@ export const api = {
       providerId: providerId ?? null,
     }),
   cancelPipeline: () => invoke<void>('cancel_pipeline'),
-  reInpaintRegion: (regionId: string) => invoke<void>('re_inpaint_region', { regionId }),
+  reInpaintRegion: (regionId: string, engine?: 'lama' | 'http_plugin') =>
+    invoke<void>('re_inpaint_region', { regionId, engine: engine ?? null }),
   retranslateRegion: (regionId: string, templateId?: string, providerId?: string) =>
     invoke<string>('retranslate_region', {
       regionId,
@@ -197,6 +199,12 @@ export const api = {
 
   beginExportSession: (input: BeginExportInput) =>
     invoke<string>('begin_export_session', { input }),
+  setExportPageText: (
+    sessionId: string,
+    pageIndex: number,
+    pageId: string,
+    runs: PdfTextRun[],
+  ) => invoke<void>('set_export_page_text', { sessionId, pageIndex, pageId, runs }),
   appendExportPage: (
     sessionId: string,
     pageIndex: number,

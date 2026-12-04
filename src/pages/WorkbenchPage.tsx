@@ -35,8 +35,15 @@ export function WorkbenchPage({
 }: WorkbenchPageProps) {
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [hasHttpInpaint, setHasHttpInpaint] = useState(false);
   const st = useWorkbenchState(selectedBookId, onNotify);
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
+
+  useEffect(() => {
+    void api.scanModels().then((list) => {
+      setHasHttpInpaint(list.some((m) => m.task === 'inpaint' && m.backend === 'http_plugin' && m.weights_ready));
+    }).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!targetPage || targetPage.bookId !== selectedBookId || st.pages.length === 0) return;
@@ -70,13 +77,13 @@ export function WorkbenchPage({
     }
   }
 
-  const handleReInpaintRegion = async (rid: string) => {
+  const handleReInpaintRegion = async (rid: string, engine: 'lama' | 'http_plugin' = 'lama') => {
     st.setBusyRegionId(rid);
     try {
-      await api.reInpaintRegion(rid);
+      await api.reInpaintRegion(rid, engine);
       if (st.activePage) st.clearPageHistory(st.activePage.id);
       await st.loadBookPages(activeBook.id);
-      onNotify('info', '已完成单框强制 LaMa 重擦');
+      onNotify('info', engine === 'http_plugin' ? '已完成单框 AI 重绘' : '已完成单框强制 LaMa 重擦');
     } catch (err) { onNotify('error', String(err)); } finally { st.setBusyRegionId(null); }
   };
 
@@ -229,8 +236,9 @@ export function WorkbenchPage({
               onUpdateRegion={(next) => void st.handleUpdateRegion(next)}
               onSmartBreak={(rid) => void st.handleSmartBreak(rid, false)}
               onStripBreaks={(rid) => void st.handleSmartBreak(rid, true)}
-              onReInpaint={(rid) => void handleReInpaintRegion(rid)}
+              onReInpaint={(rid, engine) => void handleReInpaintRegion(rid, engine)}
               onRetranslate={(rid) => void handleRetranslateRegion(rid)}
+              hasHttpInpaint={hasHttpInpaint}
               onMergeSelected={() => void st.handleMergeSelected()}
               onDeleteSelected={() => void st.handleDeleteRegions(st.selectedRegionIds)}
             />

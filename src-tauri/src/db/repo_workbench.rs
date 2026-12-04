@@ -103,10 +103,11 @@ pub fn update_region(db: &DbManager, input: UpdateRegionInput) -> AppResult<Regi
             (None, None) => true,
             _ => false,
         };
-        let content_or_style_changed = !f64_eq(cur.bbox_x, bx)
+        let bbox_changed = !f64_eq(cur.bbox_x, bx)
             || !f64_eq(cur.bbox_y, by)
             || !f64_eq(cur.bbox_w, bw)
-            || !f64_eq(cur.bbox_h, bh)
+            || !f64_eq(cur.bbox_h, bh);
+        let content_or_style_changed = bbox_changed
             || cur.in_bubble != input.in_bubble
             || cur.is_sfx != input.is_sfx
             || cur.source_text != input.source_text
@@ -124,15 +125,16 @@ pub fn update_region(db: &DbManager, input: UpdateRegionInput) -> AppResult<Regi
             || cur.text_align != input.text_align
             || cur.inpaint_mode != input.inpaint_mode;
         let effective_manual = cur.manual_edited || input.manual_edited || content_or_style_changed;
+        let next_polygon = if bbox_changed { None } else { cur.polygon_json };
         conn.execute(
-            "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, in_bubble=?5, is_sfx=?6,
-                source_text=?7, translated_text=?8, font_family=?9, font_size=?10, writing_mode=?11,
-                text_color=?12, stroke_color=?13, bg_color=?14, stroke_width=?15, rotation=?16,
-                line_height=?17, letter_spacing=?18, text_align=?19, inpaint_mode=?20,
-                translation_locked=?21, inpaint_locked=?22, region_locked=?23, manual_edited=?24, updated_at=?25
-             WHERE id=?26",
+            "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, polygon_json=?5, in_bubble=?6, is_sfx=?7,
+                source_text=?8, translated_text=?9, font_family=?10, font_size=?11, writing_mode=?12,
+                text_color=?13, stroke_color=?14, bg_color=?15, stroke_width=?16, rotation=?17,
+                line_height=?18, letter_spacing=?19, text_align=?20, inpaint_mode=?21,
+                translation_locked=?22, inpaint_locked=?23, region_locked=?24, manual_edited=?25, updated_at=?26
+             WHERE id=?27",
             params![
-                bx, by, bw, bh, i64::from(input.in_bubble), i64::from(input.is_sfx),
+                bx, by, bw, bh, next_polygon, i64::from(input.in_bubble), i64::from(input.is_sfx),
                 input.source_text, input.translated_text, font_fam, fs, input.writing_mode,
                 tc, sc, bg, sw, rot, lh, ls, input.text_align, input.inpaint_mode,
                 i64::from(input.translation_locked), i64::from(input.inpaint_locked),

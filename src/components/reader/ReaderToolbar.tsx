@@ -26,6 +26,7 @@ interface ReaderToolbarProps {
   immersive: boolean;
   openIssueCount: number;
   onSaveState: (patch: Partial<ReadingStateItem>) => void;
+  onJumpToPage: (idx: number) => void;
   onStepPage: (delta: number) => void;
   onToggleBookmark: () => void;
   onToggleTranslated: () => void;
@@ -39,7 +40,7 @@ interface ReaderToolbarProps {
 export function ReaderToolbar(props: ReaderToolbarProps) {
   const {
     title, pageCount, pageIdx, state, bookmarks, showTranslated, coverSingle, pinMode,
-    immersive, openIssueCount, onSaveState, onStepPage, onToggleBookmark,
+    immersive, openIssueCount, onSaveState, onJumpToPage, onStepPage, onToggleBookmark,
     onToggleTranslated, onToggleCoverSingle, onTogglePinMode, onToggleImmersive, onOpenWorkbenchPage, onOpenExport,
   } = props;
   const isBookmarked = bookmarks.includes(pageIdx);
@@ -111,7 +112,7 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
         </Button>
 
         {bookmarks.length > 0 && (
-          <Select className="h-8 text-xs" value="" onChange={(e) => e.target.value && onSaveState({ current_page_index: Number(e.target.value), scroll_offset_y: 0 })}>
+          <Select className="h-8 text-xs" value="" onChange={(e) => e.target.value && onJumpToPage(Number(e.target.value))}>
             <option value="">跳转书签 ({bookmarks.length})</option>
             {bookmarks.map((bIdx) => (
               <option key={bIdx} value={String(bIdx)}>第 {bIdx + 1} 页</option>

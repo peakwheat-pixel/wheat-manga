@@ -1,120 +1,14 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { ReaderPageSurface } from '@/components/reader/ReaderPageSurface';
 import { getDoubleSpreadIndices } from '@/lib/readerLayout';
-import { nmPageCleanUrl, nmPageRawUrl } from '@/lib/tauri';
 import type { FontItem, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
-
-interface ReaderPageSurfaceProps {
-  page: PageItem;
-  regions: RegionItem[];
-  issues: IssueMarkerItem[];
-  fonts: FontItem[];
-  showTranslated: boolean;
-  pinMode: boolean;
-  lazyRegions?: boolean;
-  className?: string;
-  onVisible?: (pageId: string) => void;
-  onPinAt: (pageId: string, pageIndex: number, nx: number, ny: number) => void;
-}
-
-const ReaderPageSurface = memo(function ReaderPageSurface({
-  page, regions, issues, fonts, showTranslated, pinMode, lazyRegions = false, className, onVisible, onPinAt,
-}: ReaderPageSurfaceProps) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const [nat, setNat] = useState({ w: page.width || 800, h: page.height || 1200 });
-  const [dispW, setDispW] = useState(0);
-
-  useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const updateW = () => setDispW(el.clientWidth);
-    updateW();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateW) : null;
-    ro?.observe(el);
-    return () => ro?.disconnect();
-  }, [page.id]);
-
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el || !onVisible) return;
-    if (!lazyRegions || typeof IntersectionObserver === 'undefined') {
-      onVisible(page.id);
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          onVisible(page.id);
-          io.disconnect();
-        }
-      },
-      { rootMargin: '400px 0px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [page.id, lazyRegions, onVisible]);
-
-  const natW = nat.w || page.width || 800;
-  const natH = nat.h || page.height || 1200;
-  const scale = dispW > 0 ? dispW / natW : 0;
-  const src = showTranslated ? nmPageCleanUrl(page.id, page.updated_at) : nmPageRawUrl(page.id);
-
-  return (
-    <div
-      ref={wrapRef}
-      data-page-idx={page.page_index}
-      style={{ aspectRatio: `${natW} / ${natH}` }}
-      onClick={(ev) => {
-        if (!pinMode) return;
-        const rect = ev.currentTarget.getBoundingClientRect();
-        const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
-        const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
-        onPinAt(page.id, page.page_index, nx, ny);
-      }}
-      className={`relative overflow-hidden bg-slate-900/40 shadow-xl ${pinMode ? 'cursor-crosshair ring-2 ring-rose-500/70' : ''} ${className ?? ''}`}
-    >
-      <img
-        src={src}
-        alt={`第 ${page.page_index + 1} 页`}
-        width={natW}
-        height={natH}
-        loading="lazy"
-        decoding="async"
-        onLoad={(e) => {
-          const img = e.currentTarget;
-          if (img.naturalWidth > 0 && img.naturalHeight > 0 && (img.naturalWidth !== natW || img.naturalHeight !== natH)) {
-            setNat({ w: img.naturalWidth, h: img.naturalHeight });
-          }
-        }}
-        className="block h-auto w-full select-none pointer-events-none"
-      />
-      {showTranslated && scale > 0 && regions.length > 0 && (
-        <div
-          style={{ width: natW, height: natH, transform: `scale(${scale})`, transformOrigin: '0 0' }}
-          className="pointer-events-none absolute top-0 left-0"
-        >
-          <PageTextCanvasLayer regions={regions} pageW={natW} pageH={natH} fonts={fonts} visible />
-        </div>
-      )}
-      {issues.filter((m) => m.state === 'open' && m.pos_x !== null && m.pos_y !== null).map((m, idx) => (
-        <span
-          key={m.id}
-          title={m.note}
-          style={{ left: `${(m.pos_x ?? 0) * 100}%`, top: `${(m.pos_y ?? 0) * 100}%` }}
-          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-rose-600/90 text-[10px] font-bold text-white shadow"
-        >
-          {idx + 1}
-        </span>
-      ))}
-    </div>
-  );
-});
 
 interface ReaderPageViewProps {
   pages: PageItem[];
   pageIdx: number;
   state: ReadingStateItem;
   coverSingle: boolean;
+  jumpTarget: { pageIndex: number; seq: number } | null;
   regionsMap: Record<string, RegionItem[]>;
   issues: IssueMarkerItem[];
   fonts: FontItem[];
@@ -127,16 +21,21 @@ interface ReaderPageViewProps {
 
 const EMPTY_REGIONS: RegionItem[] = [];
 const EMPTY_ISSUES: IssueMarkerItem[] = [];
+type StripAnchor = { kind: 'saved' } | { kind: 'jump'; pageIndex: number };
 
 export function ReaderPageView(props: ReaderPageViewProps) {
   const {
-    pages, pageIdx, state, coverSingle, regionsMap, issues, fonts, showTranslated,
+    pages, pageIdx, state, coverSingle, jumpTarget, regionsMap, issues, fonts, showTranslated,
     pinMode, onEnsureRegions, onPinAt, onScrollMemory,
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoredForBookRef = useRef<string | null>(null);
+  const targetAnchorRef = useRef<StripAnchor | null>(null);
   const restoringUntilRef = useRef(0);
+  const userScrolledRef = useRef(false);
+  const lastJumpSeqRef = useRef<number | null>(null);
   const debounceRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef<{ y: number; idx: number } | null>(null);
 
   const issuesByPage = useMemo(() => {
     const map = new Map<string, IssueMarkerItem[]>();
@@ -148,14 +47,47 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     return map;
   }, [issues]);
 
+  const cancelPendingScrollSave = useCallback(() => {
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    pendingScrollRef.current = null;
+  }, []);
+
   useEffect(() => {
     return () => {
       if (debounceRef.current) {
         window.clearTimeout(debounceRef.current);
         debounceRef.current = null;
+        if (pendingScrollRef.current) {
+          onScrollMemory(pendingScrollRef.current.y, pendingScrollRef.current.idx);
+          pendingScrollRef.current = null;
+        }
       }
     };
-  }, [state.book_id, state.layout_mode]);
+  }, [state.book_id, state.layout_mode, onScrollMemory]);
+
+  const applyAnchorPosition = useCallback((anchor: StripAnchor) => {
+    const box = scrollRef.current;
+    if (!box) return;
+    restoringUntilRef.current = Date.now() + 250;
+    if (anchor.kind === 'jump') {
+      const target = box.querySelector<HTMLElement>(`[data-page-idx="${anchor.pageIndex}"]`);
+      if (target) box.scrollTop = target.offsetTop;
+      return;
+    }
+    if (state.scroll_offset_y > 0) {
+      box.scrollTop = state.scroll_offset_y;
+      if (Math.abs(box.scrollTop - state.scroll_offset_y) > 40 && state.current_page_index > 0) {
+        const target = box.querySelector<HTMLElement>(`[data-page-idx="${state.current_page_index}"]`);
+        if (target) box.scrollTop = target.offsetTop;
+      }
+    } else if (state.current_page_index > 0) {
+      const target = box.querySelector<HTMLElement>(`[data-page-idx="${state.current_page_index}"]`);
+      if (target) box.scrollTop = target.offsetTop;
+    }
+  }, [state.scroll_offset_y, state.current_page_index]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -166,45 +98,59 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     const key = `${state.book_id}:strip`;
     if (restoredForBookRef.current === key) return;
     restoredForBookRef.current = key;
-    restoringUntilRef.current = Date.now() + 350;
-    const applyRestore = () => {
-      const box = scrollRef.current;
-      if (!box) return;
-      if (state.scroll_offset_y > 0) {
-        box.scrollTop = state.scroll_offset_y;
-        if (Math.abs(box.scrollTop - state.scroll_offset_y) > 40 && state.current_page_index > 0) {
-          const target = box.querySelector<HTMLElement>(`[data-page-idx="${state.current_page_index}"]`);
-          if (target) box.scrollTop = target.offsetTop;
-        }
-      } else if (state.current_page_index > 0) {
-        const target = box.querySelector<HTMLElement>(`[data-page-idx="${state.current_page_index}"]`);
-        if (target) box.scrollTop = target.offsetTop;
-      }
-    };
+    userScrolledRef.current = false;
+    targetAnchorRef.current = { kind: 'saved' };
     const raf1 = requestAnimationFrame(() => {
-      applyRestore();
-      requestAnimationFrame(applyRestore);
+      applyAnchorPosition({ kind: 'saved' });
+      requestAnimationFrame(() => applyAnchorPosition({ kind: 'saved' }));
     });
     return () => cancelAnimationFrame(raf1);
-  }, [state.book_id, state.layout_mode, pages.length, state.scroll_offset_y, state.current_page_index]);
+  }, [state.book_id, state.layout_mode, pages.length, applyAnchorPosition]);
+
+  useEffect(() => {
+    if (!jumpTarget || jumpTarget.seq === lastJumpSeqRef.current || state.layout_mode !== 'strip') return;
+    lastJumpSeqRef.current = jumpTarget.seq;
+    cancelPendingScrollSave();
+    userScrolledRef.current = false;
+    const anchor: StripAnchor = { kind: 'jump', pageIndex: jumpTarget.pageIndex };
+    targetAnchorRef.current = anchor;
+    applyAnchorPosition(anchor);
+  }, [jumpTarget, state.layout_mode, cancelPendingScrollSave, applyAnchorPosition]);
+
+  const handleImageLayout = useCallback(() => {
+    const anchor = targetAnchorRef.current;
+    if (!userScrolledRef.current && anchor) {
+      applyAnchorPosition(anchor);
+      if (anchor.kind === 'jump') {
+        const box = scrollRef.current;
+        const target = box?.querySelector<HTMLElement>(`[data-page-idx="${anchor.pageIndex}"]`);
+        if (target) onScrollMemory(target.offsetTop, anchor.pageIndex);
+      }
+    }
+  }, [applyAnchorPosition, onScrollMemory]);
 
   const handleStripScroll = () => {
     const el = scrollRef.current;
-    if (!el || state.layout_mode !== 'strip' || Date.now() < restoringUntilRef.current) return;
+    if (!el || state.layout_mode !== 'strip') return;
+    if (Date.now() < restoringUntilRef.current) return;
+    userScrolledRef.current = true;
+    targetAnchorRef.current = null;
+    const y = el.scrollTop;
+    let visIdx = pageIdx;
+    const children = el.querySelectorAll<HTMLElement>('[data-page-idx]');
+    for (const child of children) {
+      if (child.offsetTop + child.offsetHeight * 0.4 >= y) {
+        visIdx = Number(child.dataset.pageIdx ?? pageIdx);
+        break;
+      }
+    }
+    pendingScrollRef.current = { y, idx: visIdx };
     if (debounceRef.current) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
-      const box = scrollRef.current;
-      if (!box) return;
-      const y = box.scrollTop;
-      let visIdx = pageIdx;
-      const children = box.querySelectorAll<HTMLElement>('[data-page-idx]');
-      for (const child of children) {
-        if (child.offsetTop + child.offsetHeight * 0.4 >= y) {
-          visIdx = Number(child.dataset.pageIdx ?? pageIdx);
-          break;
-        }
-      }
-      onScrollMemory(y, visIdx);
+      debounceRef.current = null;
+      const cur = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+      if (cur) onScrollMemory(cur.y, cur.idx);
     }, 300);
   };
 
@@ -232,6 +178,7 @@ export function ReaderPageView(props: ReaderPageViewProps) {
               lazyRegions
               className="w-full"
               onVisible={onEnsureRegions}
+              onImageLayout={handleImageLayout}
               onPinAt={onPinAt}
             />
           ))}

@@ -10,7 +10,9 @@ interface PageTextCanvasLayerProps {
   visible: boolean;
 }
 
-/** 统一 Canvas 译文排版叠加层（与导出光栅化共用唯一排版真源，保证所见即所得） */
+const MAX_CANVAS_PIXELS = 16_000_000;
+
+/** 统一 Canvas 译文排版叠加层（支持高分屏 DPR 锐利渲染，与导出共享唯一排版真源） */
 export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
   regions,
   pageW,
@@ -20,6 +22,12 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
 }: PageTextCanvasLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [fontVer, setFontVer] = useState(0);
+
+  const safeW = Math.max(1, pageW);
+  const safeH = Math.max(1, pageH);
+  const rawDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  const maxScale = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, safeW * safeH));
+  const renderScale = Math.max(1, Math.min(rawDpr, maxScale));
 
   useEffect(() => {
     if (!visible || regions.length === 0) return;
@@ -37,10 +45,11 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, pageW, pageH);
+    ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+    ctx.clearRect(0, 0, safeW, safeH);
     if (!visible || regions.length === 0) return;
-    drawPageRegionsOnCanvas(ctx, regions, pageW, pageH, fonts);
-  }, [regions, pageW, pageH, fonts, visible, fontVer]);
+    drawPageRegionsOnCanvas(ctx, regions, safeW, safeH, fonts);
+  }, [regions, safeW, safeH, renderScale, fonts, visible, fontVer]);
 
   if (!visible || regions.length === 0) {
     return null;
@@ -49,9 +58,9 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
   return (
     <canvas
       ref={canvasRef}
-      width={Math.max(1, Math.round(pageW))}
-      height={Math.max(1, Math.round(pageH))}
-      style={{ width: pageW, height: pageH }}
+      width={Math.max(1, Math.round(safeW * renderScale))}
+      height={Math.max(1, Math.round(safeH * renderScale))}
+      style={{ width: safeW, height: safeH }}
       className="pointer-events-none absolute top-0 left-0 select-none"
     />
   );

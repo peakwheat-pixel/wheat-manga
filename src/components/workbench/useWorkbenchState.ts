@@ -32,8 +32,11 @@ export function useWorkbenchState(
 
   const lastReloadAtRef = useRef(0);
   const historyBusyRef = useRef(false);
+  const activePageIdRef = useRef<string | null>(null);
+  const regionsReqSeqRef = useRef(0);
   const history = usePageHistory();
   const activePage = pages[activePageIdx] ?? null;
+  activePageIdRef.current = activePage?.id ?? null;
 
   const issueCtrl = useWorkbenchIssues(
     selectedBookId, activePage, pages, setActivePageIdx, setSelectedRegionIds, setToolMode, onNotify,
@@ -44,7 +47,15 @@ export function useWorkbenchState(
   }, [onNotify]);
 
   const loadRegions = useCallback(async (pid: string) => {
-    try { setRegions(await api.listPageRegions(pid)); } catch (err) { onNotify('error', String(err)); }
+    const seq = ++regionsReqSeqRef.current;
+    try {
+      const list = await api.listPageRegions(pid);
+      if (activePageIdRef.current === pid && regionsReqSeqRef.current === seq) {
+        setRegions(list);
+      }
+    } catch (err) {
+      if (activePageIdRef.current === pid) onNotify('error', String(err));
+    }
   }, [onNotify]);
 
   useEffect(() => {

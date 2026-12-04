@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { BookOpen, MapPin, Minimize2 } from 'lucide-react';
 import { ExportBookModal } from '@/components/export/ExportBookModal';
 import { ReaderPageView } from '@/components/reader/ReaderPageView';
@@ -28,6 +28,14 @@ export function ReaderPage({
   const [pinKind, setPinKind] = useState<IssueKind>('typeset');
   const [pinNote, setPinNote] = useState('');
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
+
+  const handlePinAt = useCallback((pageId: string, pageIndex: number, posX: number, posY: number) => {
+    st.setPendingPin({ pageId, pageIndex, posX, posY });
+  }, [st.setPendingPin]);
+
+  const handleScrollMemory = useCallback((scroll_offset_y: number, current_page_index: number) => {
+    void st.saveState({ scroll_offset_y, current_page_index });
+  }, [st.saveState]);
 
   if (!activeBook || !st.state) {
     return (
@@ -61,6 +69,7 @@ export function ReaderPage({
           immersive={st.immersive}
           openIssueCount={st.issues.filter((i) => i.state === 'open').length}
           onSaveState={(patch) => void st.saveState(patch)}
+          onJumpToPage={st.jumpToPage}
           onStepPage={st.stepPage}
           onToggleBookmark={() => st.toggleBookmark(st.pageIdx)}
           onToggleTranslated={() => st.setShowTranslated((v) => !v)}
@@ -119,16 +128,15 @@ export function ReaderPage({
         pageIdx={st.pageIdx}
         state={st.state}
         coverSingle={st.coverSingle}
+        jumpTarget={st.jumpTarget}
         regionsMap={st.regionsMap}
         issues={st.issues}
         fonts={st.fonts}
         showTranslated={st.showTranslated}
         pinMode={st.pinMode}
         onEnsureRegions={st.ensurePageRegions}
-        onPinAt={(pageId, pageIndex, posX, posY) => st.setPendingPin({ pageId, pageIndex, posX, posY })}
-        onScrollMemory={(scroll_offset_y, current_page_index) => {
-          void st.saveState({ scroll_offset_y, current_page_index });
-        }}
+        onPinAt={handlePinAt}
+        onScrollMemory={handleScrollMemory}
       />
 
       <ExportBookModal

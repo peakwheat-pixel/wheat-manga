@@ -8,8 +8,9 @@ use crate::db::pool::DbManager;
 use crate::db::repo_books::{insert_imported_book, NewBookInput, NewPageInput};
 use crate::error::{AppError, AppResult};
 use crate::media::importer::{normalize_path_str, webtoon_flag};
+use crate::media::pdf_raster::extract_pdf_page_raster;
 
-/// 只读导入 PDF 文档（记录页索引与 MediaBox 尺寸，零复制）
+/// 只读导入 PDF 文档（逐页校验可完整提取整页位图，拒绝纯矢量或多图合成 PDF）
 pub fn import_pdf(
     db: &DbManager,
     pdf_path: &Path,
@@ -30,7 +31,8 @@ pub fn import_pdf(
 
     let mut pages = Vec::with_capacity(keys.len());
     for (idx, page_num) in keys.iter().enumerate() {
-        let (w, h) = pdf_page_dimensions(&doc, page_map[page_num]).unwrap_or((0, 0));
+        let (_bytes, _mime, rw, rh) = extract_pdf_page_raster(&doc, page_map[page_num], *page_num)?;
+        let (w, h) = (rw as i64, rh as i64);
         pages.push(NewPageInput {
             id: Uuid::new_v4().to_string(),
             page_index: idx as i64,
@@ -60,6 +62,7 @@ pub fn import_pdf(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn pdf_page_dimensions(doc: &Document, page_id: lopdf::ObjectId) -> Option<(i64, i64)> {
     let mut cur_id = Some(page_id);
     let mut media_box = None;

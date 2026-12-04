@@ -10,6 +10,7 @@ use zip::ZipArchive;
 
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
+use crate::media::pdf_raster::{extract_pdf_page_raster, mime_from_magic};
 
 const MAX_PAGE_BYTES: u64 = 128 * 1024 * 1024;
 static PDF_CACHE: Mutex<Option<(String, u64, Arc<Document>)>> = Mutex::new(None);
@@ -171,13 +172,8 @@ fn read_pdf_page_image(pdf_path: &str, rel_path: &str) -> AppResult<MediaPayload
 
     if let Some(doc) = load_cached_pdf(pdf_path) {
         if let Some(&obj_id) = doc.get_pages().get(&page_num) {
-            if let Ok(images) = doc.get_page_images(obj_id) {
-                for img in images {
-                    let bytes = img.content.to_vec();
-                    if let Some(mime) = mime_from_magic(&bytes) {
-                        return Ok(MediaPayload { bytes, mime });
-                    }
-                }
+            if let Ok((bytes, mime, _, _)) = extract_pdf_page_raster(&doc, obj_id, page_num) {
+                return Ok(MediaPayload { bytes, mime });
             }
         }
     }
@@ -218,19 +214,5 @@ fn mime_from_path(path: &Path, bytes: &[u8]) -> &'static str {
         Some("avif") => "image/avif",
         Some("svg") => "image/svg+xml",
         _ => "application/octet-stream",
-    }
-}
-
-fn mime_from_magic(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else if bytes.starts_with(b"BM") {
-        Some("image/bmp")
-    } else {
-        None
     }
 }

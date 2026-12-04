@@ -5,7 +5,7 @@ use crate::ai::traits::{ImageBuffer, MaskBuffer};
 use crate::db::models_pipeline::RegionItem;
 use crate::error::{AppError, AppResult};
 
-pub use crate::pipeline::inpaint_crop::{run_page_inpaint, PageInpaintJob};
+pub use crate::pipeline::inpaint_crop::{run_page_inpaint, run_page_inpaint_filtered, PageInpaintJob};
 
 pub fn decode_rgb_image(bytes: &[u8]) -> AppResult<ImageBuffer> {
     let head = std::str::from_utf8(&bytes[..bytes.len().min(64)]).unwrap_or("");

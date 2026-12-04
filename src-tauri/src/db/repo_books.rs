@@ -43,8 +43,9 @@ pub struct NewBookInput {
     pub pages: Vec<NewPageInput>,
 }
 
-/// 写入新导入书籍及其页面索引（仅写引用，绝不复制原文件）
+/// 写入新导入书籍及其页面索引（仅写引用，绝不复制原文件；持来源提交锁防导出替换竞态）
 pub fn insert_imported_book(db: &DbManager, input: NewBookInput) -> AppResult<BookSummary> {
+    let _source_guard = db.lock_source_commit();
     let book_id = input.id.clone();
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();

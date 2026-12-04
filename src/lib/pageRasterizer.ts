@@ -1,15 +1,16 @@
 import { nmPageCleanUrl } from './tauri';
 import { drawPageRegionsOnCanvas, preloadRegionFonts } from './textTypesetter';
-import type { ExportImageFormat, FontItem, PageItem, RegionItem } from './types';
+import type { ExportImageFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
 
-/** 复用工作台唯一 Canvas 排版引擎将单页光栅化为目标格式二进制流，保证导出 100% 所见即所得 */
+/** 复用工作台唯一 Canvas 排版引擎将单页光栅化并同步捕获精确文本布局快照 */
 export async function rasterizePageToBytes(
   page: PageItem,
   regions: RegionItem[],
   fonts: FontItem[],
   imageFormat: ExportImageFormat,
   includeText: boolean,
-): Promise<{ bytes: Uint8Array; width: number; height: number }> {
+  opaqueWhiteBg = false,
+): Promise<{ bytes: Uint8Array; width: number; height: number; textRuns: PdfTextRun[] }> {
   const url = nmPageCleanUrl(page.id, page.updated_at);
   const resp = await fetch(url);
   if (!resp.ok) {
@@ -28,10 +29,15 @@ export async function rasterizePageToBytes(
     canvas.height = bitmap.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('浏览器 2D Canvas 上下文初始化失败');
+    if (opaqueWhiteBg) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     ctx.drawImage(bitmap, 0, 0);
 
+    const textRuns: PdfTextRun[] = [];
     if (includeText) {
-      drawPageRegionsOnCanvas(ctx, regions, bitmap.width, bitmap.height, fonts);
+      drawPageRegionsOnCanvas(ctx, regions, bitmap.width, bitmap.height, fonts, textRuns);
     }
 
     const mime =
@@ -50,7 +56,7 @@ export async function rasterizePageToBytes(
       );
     });
     const bytes = new Uint8Array(await outBlob.arrayBuffer());
-    return { bytes, width: bitmap.width, height: bitmap.height };
+    return { bytes, width: bitmap.width, height: bitmap.height, textRuns };
   } finally {
     bitmap.close();
   }

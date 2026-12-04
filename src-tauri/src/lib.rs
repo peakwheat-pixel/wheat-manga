@@ -24,6 +24,14 @@ mod tests_phase3_audit;
 #[cfg(test)]
 mod tests_phase3_workbench;
 #[cfg(test)]
+mod tests_final_audit;
+#[cfg(test)]
+mod tests_final_audit_extra;
+#[cfg(test)]
+mod tests_final_audit_r5;
+#[cfg(test)]
+mod tests_final_audit_r5_pipe;
+#[cfg(test)]
 mod tests_phase4_export;
 #[cfg(test)]
 mod tests_phase4_fixes;
@@ -171,6 +179,7 @@ pub fn run() {
             commands::workbench::update_issue_marker,
             commands::workbench::delete_issue_marker,
             commands::export::begin_export_session,
+            commands::export::set_export_page_text,
             commands::export::append_export_page,
             commands::export::finalize_export_session,
             commands::export::cancel_export_session,

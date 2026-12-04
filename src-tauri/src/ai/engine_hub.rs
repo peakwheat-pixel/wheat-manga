@@ -34,21 +34,24 @@ impl Default for EngineHub {
     }
 }
 
-/// 按可选激活 ID 优先选择插件；显式指定但未就绪时直接报错，不静默替换模型
-pub(crate) fn select_ready_plugin<'a>(
+fn select_ready_plugin_filtered<'a>(
     registry: &'a [ModelPluginInfo],
     task: &str,
     preferred_id: Option<&str>,
     hint: &str,
+    allow_pref: impl Fn(&ModelPluginInfo) -> bool,
     rank_fn: impl Fn(&ModelPluginInfo) -> Option<u8>,
 ) -> AppResult<&'a ModelPluginInfo> {
     if let Some(pid) = preferred_id.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(found) = registry.iter().find(|m| m.task == task && m.weights_ready && m.id == pid) {
-            return Ok(found);
+            if allow_pref(found) {
+                return Ok(found);
+            }
+        } else {
+            return Err(AppError::NotFound(format!(
+                "指定的{hint}模型 `{pid}` 未找到或权重未就绪（请检查 models/{task}/ 或设置页）"
+            )));
         }
-        return Err(AppError::NotFound(format!(
-            "指定的{hint}模型 `{pid}` 未找到或权重未就绪（请检查 models/{task}/ 或设置页）"
-        )));
     }
     let mut ready: Vec<(u8, &ModelPluginInfo)> = registry
         .iter()
@@ -56,11 +59,18 @@ pub(crate) fn select_ready_plugin<'a>(
         .filter_map(|m| rank_fn(m).map(|rk| (rk, m)))
         .collect();
     ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.id.cmp(&a.1.id)));
-    ready
-        .into_iter()
-        .next()
-        .map(|(_, m)| m)
+    ready.into_iter().next().map(|(_, m)| m)
         .ok_or_else(|| AppError::NotFound(format!("未找到默认就绪的{hint}模型插件（models/{task}/）")))
+}
+
+pub(crate) fn select_ready_plugin<'a>(
+    registry: &'a [ModelPluginInfo],
+    task: &str,
+    preferred_id: Option<&str>,
+    hint: &str,
+    rank_fn: impl Fn(&ModelPluginInfo) -> Option<u8>,
+) -> AppResult<&'a ModelPluginInfo> {
+    select_ready_plugin_filtered(registry, task, preferred_id, hint, |_| true, rank_fn)
 }
 
 fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -122,27 +132,17 @@ impl EngineHub {
         self.get_detector_with_pref(registry, None)
     }
 
-    pub fn get_detector_with_pref(
-        &self,
-        registry: &[ModelPluginInfo],
-        preferred_id: Option<&str>,
-    ) -> AppResult<Arc<dyn DetectorEngine>> {
-        // 检测器、OCR 与 LaMa 严格分时互斥独占显存，防止多引擎叠加突破 16GB 共存预算
+    pub fn get_detector_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn DetectorEngine>> {
         clear_slot(&self.ocr);
         clear_slot(&self.inpainter);
         clear_slot(&self.upscaler);
         self.touch_activity();
         // 默认自动路由仅启用已全项对拍达标的 rfdetr_seg；rtdetr_v2 仅在显式指定 preferred_id 时加载
-        let info = select_ready_plugin(registry, "detector", preferred_id, "检测", |m| match m.arch.as_str() {
-            "rfdetr_seg" => Some(0),
-            _ => None,
-        })?;
+        let info = select_ready_plugin(registry, "detector", preferred_id, "检测", |m| (m.arch == "rfdetr_seg").then_some(0))?;
         get_or_load_by_id(&self.detector, &info.id, "检测缓存锁异常", || match info.arch.as_str() {
             "rfdetr_seg" => Ok(Arc::new(RfDetrDetector::load_from_plugin(info)?)),
             "rtdetr_v2" => Ok(Arc::new(RtDetrDetector::load_from_plugin(info)?)),
-            other => Err(AppError::Validation(format!(
-                "暂不支持检测架构 `{other}`（当前内置支持 rfdetr_seg / rtdetr_v2）"
-            ))),
+            other => Err(AppError::Validation(format!("暂不支持检测架构 `{other}`（当前内置支持 rfdetr_seg / rtdetr_v2）"))),
         })
     }
 
@@ -150,11 +150,7 @@ impl EngineHub {
         self.get_ocr_with_pref(registry, None)
     }
 
-    pub fn get_ocr_with_pref(
-        &self,
-        registry: &[ModelPluginInfo],
-        preferred_id: Option<&str>,
-    ) -> AppResult<Arc<dyn OcrEngine>> {
+    pub fn get_ocr_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn OcrEngine>> {
         clear_slot(&self.detector);
         clear_slot(&self.inpainter);
         clear_slot(&self.upscaler);
@@ -180,13 +176,37 @@ impl EngineHub {
         registry: &[ModelPluginInfo],
         preferred_id: Option<&str>,
     ) -> AppResult<Arc<dyn InpaintEngine>> {
+        let info = select_ready_plugin(registry, "inpaint", preferred_id, "擦除", |m| {
+            (m.backend == "candle" && m.arch.contains("lama")).then_some(0)
+        })?;
+        self.load_inpainter_plugin(info)
+    }
+
+    /// 显式选择本地 Candle LaMa（忽略非 Candle 偏好，保证“强制 LaMa”永不误调远端插件）
+    pub fn get_local_lama_inpainter(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn InpaintEngine>> {
+        let info = select_ready_plugin_filtered(
+            registry, "inpaint", preferred_id, "本地 LaMa 擦除",
+            |m| m.backend == "candle" && m.arch.contains("lama"),
+            |m| (m.backend == "candle" && m.arch.contains("lama")).then_some(0),
+        )?;
+        self.load_inpainter_plugin(info)
+    }
+
+    /// 显式选择远端 HTTP 生成式重绘插件
+    pub fn get_http_inpainter(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn InpaintEngine>> {
+        let info = select_ready_plugin_filtered(
+            registry, "inpaint", preferred_id, "HTTP 重绘",
+            |m| m.backend == "http_plugin",
+            |m| (m.backend == "http_plugin").then_some(0),
+        )?;
+        self.load_inpainter_plugin(info)
+    }
+
+    fn load_inpainter_plugin(&self, info: &ModelPluginInfo) -> AppResult<Arc<dyn InpaintEngine>> {
         clear_slot(&self.detector);
         clear_slot(&self.ocr);
         clear_slot(&self.upscaler);
         self.touch_activity();
-        let info = select_ready_plugin(registry, "inpaint", preferred_id, "擦除", |m| {
-            (m.backend == "candle" && m.arch.contains("lama")).then_some(0)
-        })?;
         get_or_load_by_id(&self.inpainter, &info.id, "LaMa 缓存锁异常", || {
             match (info.backend.as_str(), info.arch.as_str()) {
                 ("candle", a) if a.contains("lama") => Ok(Arc::new(CandleLamaInpainter::load_from_plugin(info)?)),
@@ -258,28 +278,12 @@ impl EngineHub {
 
     #[cfg(test)]
     pub fn seed_mock_engines(
-        &self,
-        det_id: Option<&str>,
-        det: Option<Arc<dyn DetectorEngine>>,
-        ocr_id: Option<&str>,
-        ocr: Option<Arc<dyn OcrEngine>>,
-        inp_id: Option<&str>,
-        inp: Option<Arc<dyn InpaintEngine>>,
+        &self, det_id: Option<&str>, det: Option<Arc<dyn DetectorEngine>>,
+        ocr_id: Option<&str>, ocr: Option<Arc<dyn OcrEngine>>,
+        inp_id: Option<&str>, inp: Option<Arc<dyn InpaintEngine>>,
     ) {
-        *lock_unpoison(&self.detector) = det.map(|engine| CachedSlot {
-            plugin_id: det_id.unwrap_or("mock-det").to_string(),
-            engine,
-            keep_on_switch: true,
-        });
-        *lock_unpoison(&self.ocr) = ocr.map(|engine| CachedSlot {
-            plugin_id: ocr_id.unwrap_or("mock-ocr").to_string(),
-            engine,
-            keep_on_switch: true,
-        });
-        *lock_unpoison(&self.inpainter) = inp.map(|engine| CachedSlot {
-            plugin_id: inp_id.unwrap_or("mock-inp").to_string(),
-            engine,
-            keep_on_switch: true,
-        });
+        *lock_unpoison(&self.detector) = det.map(|engine| CachedSlot { plugin_id: det_id.unwrap_or("mock-det").into(), engine, keep_on_switch: true });
+        *lock_unpoison(&self.ocr) = ocr.map(|engine| CachedSlot { plugin_id: ocr_id.unwrap_or("mock-ocr").into(), engine, keep_on_switch: true });
+        *lock_unpoison(&self.inpainter) = inp.map(|engine| CachedSlot { plugin_id: inp_id.unwrap_or("mock-inp").into(), engine, keep_on_switch: true });
     }
 }

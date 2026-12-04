@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -23,10 +23,19 @@ pub struct PageInpaintJob<'a> {
     pub strategy: InpaintStrategy,
 }
 
-/// 按策略执行擦除：全跳/全纯色快填时惰性不加载 LaMa；已有底图时走局部 crop+context pad
-pub fn run_page_inpaint<F>(
+pub fn run_page_inpaint<F>(db: &DbManager, job: &PageInpaintJob<'_>, get_inpainter: F) -> AppResult<String>
+where
+    F: FnOnce() -> AppResult<Arc<dyn InpaintEngine>>,
+{
+    run_page_inpaint_filtered(db, job, None, None, get_inpainter)
+}
+
+/// 按策略与目标过滤执行擦除：锁定框使用 5px 完整膨胀掩膜防边缘被邻框覆盖；支持单框/局部失败跳过
+pub fn run_page_inpaint_filtered<F>(
     db: &DbManager,
     job: &PageInpaintJob<'_>,
+    only_region_id: Option<&str>,
+    skip_region_ids: Option<&HashSet<String>>,
     get_inpainter: F,
 ) -> AppResult<String>
 where
@@ -35,11 +44,21 @@ where
     let targets: Vec<&RegionItem> = job
         .regions
         .iter()
-        .filter(|r| !r.inpaint_locked && !(job.sfx_skip && r.is_sfx))
+        .filter(|r| {
+            !r.inpaint_locked
+                && !(job.sfx_skip && r.is_sfx)
+                && only_region_id.is_none_or(|id| r.id == id)
+                && skip_region_ids.is_none_or(|s| !s.contains(&r.id))
+        })
         .collect();
     let locked_refs: Vec<&RegionItem> = job.regions.iter().filter(|r| r.inpaint_locked).collect();
-    let locked_mask = (!locked_refs.is_empty()).then(|| {
-        build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &locked_refs, job.rle_map, 2)
+    let protected_refs: Vec<&RegionItem> = job
+        .regions
+        .iter()
+        .filter(|r| r.inpaint_locked || skip_region_ids.is_some_and(|s| s.contains(&r.id)))
+        .collect();
+    let locked_mask = (!protected_refs.is_empty()).then(|| {
+        build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &protected_refs, job.rle_map, 5)
     });
 
     let clean_rel = format!("cache/clean/{}/{}.png", job.book_id, job.page_id);
@@ -195,8 +214,9 @@ fn inpaint_local_crop(
     for dy in 0..ch {
         for dx in 0..cw {
             let local_idx = (dy * cw + dx) as usize;
-            if crop_mask[local_idx] > 127 {
-                let page_idx = ((min_y + dy) * w + (min_x + dx)) as usize;
+            let page_idx = ((min_y + dy) * w + (min_x + dx)) as usize;
+            let is_locked = locked_mask.is_some_and(|lm| lm.data[page_idx] > 127);
+            if !is_locked && crop_mask[local_idx] > 127 {
                 base_rgb.rgb[page_idx * 3..page_idx * 3 + 3].copy_from_slice(&repaired.rgb[local_idx * 3..local_idx * 3 + 3]);
             }
         }

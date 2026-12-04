@@ -225,18 +225,26 @@ fn argmax_1d(slice: &[f32]) -> usize {
 }
 
 impl OcrEngine for HayaiOcr {
-    fn recognize_batch(&self, crops: &[ImageBuffer], _lang: &str) -> AppResult<Vec<String>> {
+    fn recognize_batch(&self, crops: &[ImageBuffer], lang: &str) -> AppResult<Vec<String>> {
+        Ok(self
+            .recognize_batch_checked(crops, lang)?
+            .into_iter()
+            .map(|r| r.unwrap_or_default())
+            .collect())
+    }
+
+    fn recognize_batch_checked(&self, crops: &[ImageBuffer], _lang: &str) -> AppResult<Vec<Result<String, String>>> {
         let mut results = Vec::with_capacity(crops.len());
         for (i, crop) in crops.iter().enumerate() {
             if crop.width == 0 || crop.height == 0 || crop.rgb.is_empty() {
-                results.push(String::new());
+                results.push(Err("空白裁剪区域".to_string()));
                 continue;
             }
             match self.recognize_one(crop) {
-                Ok(txt) => results.push(txt),
+                Ok(txt) => results.push(Ok(txt)),
                 Err(e) => {
-                    eprintln!("[ocr] Hayai v2.5 第 {i} 框识别失败，保留空串: {e}");
-                    results.push(String::new());
+                    eprintln!("[ocr] Hayai v2.5 第 {i} 框识别失败: {e}");
+                    results.push(Err(e.to_string()));
                 }
             }
         }

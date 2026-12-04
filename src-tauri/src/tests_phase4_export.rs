@@ -54,13 +54,13 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
     // 禁止覆盖数据目录或数据库/缓存子路径
     let err_db = mgr.begin_session(&db, BeginExportInput {
         book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: db.paths().db_file.to_string_lossy().to_string(), upscale_enabled: false,
+        output_path: db.paths().db_file.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap_err();
     assert!(err_db.to_string().contains("应用数据目录"));
 
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: zip_path.to_string_lossy().to_string(), upscale_enabled: false,
+        output_path: zip_path.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap();
     let b1 = sample_png_bytes(60, 80, [10, 20, 30]);
     let b2 = sample_png_bytes(60, 80, [40, 50, 60]);
@@ -81,7 +81,7 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
 
     let sid_cancel = mgr.begin_session(&db, BeginExportInput {
         book_id, export_format: "zip".into(), image_format: "png".into(),
-        output_path: root.join("cancel.zip").to_string_lossy().to_string(), upscale_enabled: false,
+        output_path: root.join("cancel.zip").to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap();
     let cancel_tmp = std::env::temp_dir().join(format!("nmv2-export-{sid_cancel}"));
     assert!(cancel_tmp.is_dir());
@@ -104,7 +104,7 @@ fn test_phase4_searchable_pdf_with_cjk_tounicode() {
     let pdf_path = root.join("book.pdf");
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id, export_format: "pdf".into(), image_format: "png".into(),
-        output_path: pdf_path.to_string_lossy().to_string(), upscale_enabled: false,
+        output_path: pdf_path.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap();
     mgr.append_page(&db, &sid, 0, pages[0].id.clone(), 100, 140, sample_png_bytes(100, 140, [200, 210, 220]), None).unwrap();
     mgr.append_page(&db, &sid, 1, pages[1].id.clone(), 100, 140, sample_png_bytes(100, 140, [180, 190, 200]), None).unwrap();

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { clampNum } from '@/components/workbench/canvasGeometry';
 
-/** 画布视口缩放、平移、自适应居中与问题坐标聚焦 Hook */
+/** 画布视口缩放、平移、自适应居中与问题坐标聚焦 Hook（尺寸严格绑定 pageId 防跨页聚焦错位） */
 export function useCanvasViewport(
   viewportRef: React.RefObject<HTMLDivElement | null>,
   pageId: string,
@@ -10,15 +10,22 @@ export function useCanvasViewport(
   focusPoint: { pageId: string; x: number; y: number; seq: number } | null,
   onZoomChange?: (zoom: number, actions: { setZoom: (z: number) => void; fit: () => void }) => void,
 ) {
-  const [natSize, setNatSize] = useState({ w: pageWidth || 800, h: pageHeight || 1200 });
+  const [natState, setNatState] = useState({ pageId, w: pageWidth || 800, h: pageHeight || 1200 });
   const [vp, setVp] = useState({ zoom: 0.6, tx: 24, ty: 16 });
   const [spaceDown, setSpaceDown] = useState(false);
   const vpRef = useRef(vp);
   const lastFocusedSeqRef = useRef<number | null>(null);
   vpRef.current = vp;
 
-  const natW = natSize.w || pageWidth || 800;
-  const natH = natSize.h || pageHeight || 1200;
+  const natW = natState.pageId === pageId ? (natState.w || pageWidth || 800) : (pageWidth || 800);
+  const natH = natState.pageId === pageId ? (natState.h || pageHeight || 1200) : (pageHeight || 1200);
+
+  const setNatSize = useCallback(
+    (size: { w: number; h: number }) => {
+      setNatState({ pageId, w: size.w, h: size.h });
+    },
+    [pageId],
+  );
 
   const fitToView = useCallback((w = natW, h = natH) => {
     const el = viewportRef.current;
@@ -57,7 +64,7 @@ export function useCanvasViewport(
   }, [vp.zoom, setZoom, fitToView, onZoomChange]);
 
   useEffect(() => {
-    setNatSize({ w: pageWidth || 800, h: pageHeight || 1200 });
+    setNatState({ pageId, w: pageWidth || 800, h: pageHeight || 1200 });
     fitToView(pageWidth || 800, pageHeight || 1200);
   }, [pageId, pageWidth, pageHeight]);
 
