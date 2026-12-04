@@ -169,4 +169,5 @@ CREATE TABLE IF NOT EXISTS app_settings (
   - 原图：`nm://localhost/page/{page_id}/raw`
   - 擦除底图：`nm://localhost/page/{page_id}/clean?v={updated_at}`（利用 `?v=` 版本戳刷新单框重擦后的 WebView2 图像缓存）
   - 书籍封面：`nm://localhost/book/{book_id}/cover`
+  - 外置字体：`nm://localhost/font/{filename}`（受控读取 `fonts/` 下的 `.ttf/.otf` 自定义字体，严防路径穿越，工作台实时排版预览专用）
 - **断链优雅自愈**：恢复轻量备份或本地缓存被清理后，若 `clean_image_path` 对应文件缺失，`nm://localhost/page/{page_id}/clean` 自动回退返回原图（绝不返回 404 白屏），并在进入工作台时提示可一键补跑擦除。

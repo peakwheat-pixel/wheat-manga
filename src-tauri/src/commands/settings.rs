@@ -83,7 +83,7 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
         cuda_enabled: gpu.compiled,
         cuda_runtime_ready: gpu.ort_ready && gpu.candle_ready,
         cuda_status_message: gpu.message,
-        vram_budget_note: "EngineHub 分时互斥零常驻（实测 2.66MP LaMa cuDNN 稳态增量 ~3.5GB / 脉冲 ~4.1GB；RF-DETR 2XL 瞬态峰值上限 7.2GB BFCArena，检测后即释放）".to_string(),
+        vram_budget_note: "EngineHub 分时互斥零常驻（16GB 显卡参考：2.66MP LaMa cuDNN 增量约 3.5GB / 峰值约 4.1GB；RF-DETR 2XL 检测瞬态上限 7.2GB，用完即释放）".to_string(),
     })
 }
 

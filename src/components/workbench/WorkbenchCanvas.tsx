@@ -21,6 +21,7 @@ interface WorkbenchCanvasProps {
   toolMode: WorkbenchToolMode;
   selectedRegionIds: string[];
   focusedIssueId: string | null;
+  focusPoint: { x: number; y: number; seq: number } | null;
   running: boolean;
   onViewModeChange: (mode: 'raw' | 'clean') => void;
   onSelectRegions: (ids: string[]) => void;
@@ -41,7 +42,7 @@ interface WorkbenchCanvasProps {
 export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   const {
     activePage, regions, pageIssues, fonts, viewMode, toolMode, selectedRegionIds,
-    focusedIssueId, running, onViewModeChange, onSelectRegions, onCommitRegionBox,
+    focusedIssueId, focusPoint, running, onViewModeChange, onSelectRegions, onCommitRegionBox,
     onCreateRegionBox, onPinIssueAt, onFocusIssue, onRevealSource, onReInpaintMissingPage,
     onMergeSelected, onReInpaintRegion, onRetranslateRegion, onSmartBreakRegion,
     onToggleRegionLock, onDeleteRegions,
@@ -141,7 +142,9 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             toolMode={toolMode}
             selectedRegionIds={selectedRegionIds}
             focusedIssueId={focusedIssueId}
+            focusPoint={focusPoint}
             pageLocked={activePage.page_locked}
+            running={running}
             showText={showText}
             showBoxes={showBoxes}
             showIssues={showIssues}
@@ -162,7 +165,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             ref={menuRef}
             payload={menuPayload}
             selectedCount={selectedRegionIds.length}
-            pageLocked={activePage.page_locked}
+            pageLocked={activePage.page_locked || running}
             onClose={() => setMenuPayload(null)}
             onRevealSource={() => onRevealSource(activePage.id)}
             onPinIssueHere={(nx, ny, rid) => onPinIssueAt(nx, ny, rid)}

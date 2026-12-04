@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import {
   clampNum,
@@ -8,6 +8,7 @@ import {
   type HandleDir,
 } from '@/components/workbench/canvasGeometry';
 import { RegionTextOverlay } from '@/components/workbench/RegionTextOverlay';
+import { useCanvasViewport } from '@/components/workbench/useCanvasViewport';
 import type { FontItem, IssueMarkerItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -22,7 +23,9 @@ interface WorkbenchCanvasStageProps {
   toolMode: WorkbenchToolMode;
   selectedRegionIds: string[];
   focusedIssueId: string | null;
+  focusPoint: { x: number; y: number; seq: number } | null;
   pageLocked: boolean;
+  running: boolean;
   showText: boolean;
   showBoxes: boolean;
   showIssues: boolean;
@@ -38,89 +41,20 @@ interface WorkbenchCanvasStageProps {
 export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
   const {
     pageId, imageSrc, pageWidth, pageHeight, regions, issues, fonts, toolMode,
-    selectedRegionIds, focusedIssueId, pageLocked, showText, showBoxes, showIssues,
-    onSelectRegions, onCommitRegionBox, onCreateRegionBox, onPinIssueAt,
-    onFocusIssue, onContextMenuAt, onZoomChange,
+    selectedRegionIds, focusedIssueId, focusPoint, pageLocked, running, showText,
+    showBoxes, showIssues, onSelectRegions, onCommitRegionBox, onCreateRegionBox,
+    onPinIssueAt, onFocusIssue, onContextMenuAt, onZoomChange,
   } = props;
 
   const viewportRef = useRef<HTMLDivElement>(null);
-  const [natSize, setNatSize] = useState({ w: pageWidth || 800, h: pageHeight || 1200 });
-  const [vp, setVp] = useState({ zoom: 0.6, tx: 24, ty: 16 });
-  const [spaceDown, setSpaceDown] = useState(false);
+  const dragRef = useRef<DragSession | null>(null);
   const [draftBox, setDraftBox] = useState<{ id: string; box: [number, number, number, number] } | null>(null);
   const [drawBox, setDrawBox] = useState<[number, number, number, number] | null>(null);
-  const dragRef = useRef<DragSession | null>(null);
-  const vpRef = useRef(vp);
-  vpRef.current = vp;
+  const editDisabled = pageLocked || running;
 
-  const natW = natSize.w || pageWidth || 800;
-  const natH = natSize.h || pageHeight || 1200;
-
-  const fitToView = useCallback((w = natW, h = natH) => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const z = clampNum(Math.min((rect.width - 32) / w, (rect.height - 32) / h), 0.1, 3.0);
-    setVp({ zoom: z, tx: Math.max(12, (rect.width - w * z) / 2), ty: Math.max(12, (rect.height - h * z) / 2) });
-  }, [natW, natH]);
-
-  const setZoom = useCallback((nextZoom: number) => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    const z = clampNum(nextZoom, 0.1, 5.0);
-    const cur = vpRef.current;
-    const ratio = z / cur.zoom;
-    setVp({ zoom: z, tx: cx - (cx - cur.tx) * ratio, ty: cy - (cy - cur.ty) * ratio });
-  }, []);
-
-  useEffect(() => {
-    onZoomChange?.(vp.zoom, { setZoom, fit: () => fitToView() });
-  }, [vp.zoom, setZoom, fitToView, onZoomChange]);
-
-  useEffect(() => {
-    setNatSize({ w: pageWidth || 800, h: pageHeight || 1200 });
-    setDraftBox(null);
-    setDrawBox(null);
-    fitToView(pageWidth || 800, pageHeight || 1200);
-  }, [pageId, pageWidth, pageHeight]);
-
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      const t = ev.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
-      if (ev.code === 'Space') setSpaceDown(ev.type === 'keydown');
-    };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('keyup', onKey);
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKey); };
-  }, []);
-
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const onWheel = (ev: WheelEvent) => {
-      ev.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const mx = ev.clientX - rect.left;
-      const my = ev.clientY - rect.top;
-      const cur = vpRef.current;
-      const z = clampNum(cur.zoom * (ev.deltaY < 0 ? 1.12 : 0.89), 0.1, 5.0);
-      const ratio = z / cur.zoom;
-      setVp({ zoom: z, tx: mx - (mx - cur.tx) * ratio, ty: my - (my - cur.ty) * ratio });
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, []);
-
-  const toNorm = useCallback((clientX: number, clientY: number): [number, number] => {
-    const rect = viewportRef.current!.getBoundingClientRect();
-    const x = (clientX - rect.left - vpRef.current.tx) / (natW * vpRef.current.zoom);
-    const y = (clientY - rect.top - vpRef.current.ty) / (natH * vpRef.current.zoom);
-    return [clampNum(x, 0, 1), clampNum(y, 0, 1)];
-  }, [natW, natH]);
+  const { natW, natH, setNatSize, vp, setVp, vpRef, spaceDown, toNorm } = useCanvasViewport(
+    viewportRef, pageId, pageWidth, pageHeight, focusPoint, onZoomChange,
+  );
 
   const onStagePointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button === 1 || (ev.button === 0 && spaceDown)) {
@@ -135,7 +69,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       onPinIssueAt(nx, ny);
       return;
     }
-    if (toolMode === 'draw' && !pageLocked) {
+    if (toolMode === 'draw' && !editDisabled) {
       ev.currentTarget.setPointerCapture(ev.pointerId);
       dragRef.current = { kind: 'draw', sx: nx, sy: ny, cx: nx, cy: ny };
       setDrawBox([nx, ny, 0, 0]);
@@ -199,7 +133,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       return;
     }
     if (!selectedRegionIds.includes(r.id)) onSelectRegions([r.id]);
-    if (pageLocked || r.region_locked) return;
+    if (editDisabled || r.region_locked) return;
     viewportRef.current?.setPointerCapture(ev.pointerId);
     const orig: [number, number, number, number] = [r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h];
     dragRef.current = dir
@@ -256,21 +190,16 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
               className={cn(
                 'absolute border-2 transition-colors',
                 sel ? 'border-amber-500 bg-amber-400/15 z-10' : 'border-blue-500/75 bg-blue-500/10 hover:border-blue-400',
-                !pageLocked && !r.region_locked && toolMode === 'select' ? 'cursor-move' : 'cursor-pointer',
+                !editDisabled && !r.region_locked && toolMode === 'select' ? 'cursor-move' : 'cursor-pointer',
               )}
             >
               <span className={cn('inline-flex items-center gap-0.5 px-1 text-[11px] font-bold text-white', sel ? 'bg-amber-500' : 'bg-blue-600')}>
                 #{idx + 1}
                 {(r.translation_locked || r.inpaint_locked || r.region_locked) && <Lock className="h-2.5 w-2.5" />}
               </span>
-              {sel && selectedRegionIds.length === 1 && !pageLocked && !r.region_locked && toolMode === 'select' &&
+              {sel && selectedRegionIds.length === 1 && !editDisabled && !r.region_locked && toolMode === 'select' &&
                 RESIZE_HANDLES.map((h) => (
-                  <span
-                    key={h.dir}
-                    onPointerDown={(e) => startRegionDrag(e, r, h.dir)}
-                    style={{ cursor: h.cursor }}
-                    className={cn('absolute h-2.5 w-2.5 rounded-xs border border-white bg-amber-500 shadow', h.cls)}
-                  />
+                  <span key={h.dir} onPointerDown={(e) => startRegionDrag(e, r, h.dir)} style={{ cursor: h.cursor }} className={cn('absolute h-2.5 w-2.5 rounded-xs border border-white bg-amber-500 shadow', h.cls)} />
                 ))}
             </div>
           );

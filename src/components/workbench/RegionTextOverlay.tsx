@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { resolveRegionFontFamily } from '@/lib/fontLoader';
+import { memo, useEffect, useMemo } from 'react';
+import { customFontCssFamily, ensureCustomFontLoaded, resolveRegionFontFamily } from '@/lib/fontLoader';
 import type { FontItem, RegionItem } from '@/lib/types';
 
 interface RegionTextOverlayProps {
@@ -10,14 +10,25 @@ interface RegionTextOverlayProps {
   visible: boolean;
 }
 
-/** 统一气泡译文排版层（供工作台精修预览与后续所见即所得光栅化导出复用） */
-export function RegionTextOverlay({
+/** 统一气泡译文排版层（memo 缓存重渲染，按需自动加载任意外置字体并支持对齐） */
+export const RegionTextOverlay = memo(function RegionTextOverlay({
   region,
   pageW,
   pageH,
   fonts,
   visible,
 }: RegionTextOverlayProps) {
+  useEffect(() => {
+    const target = region.font_family?.trim();
+    if (!target) return;
+    const custom = fonts.find(
+      (f) => f.source === 'custom' && (customFontCssFamily(f) === target || f.filename === target || f.name === target),
+    );
+    if (custom) {
+      void ensureCustomFontLoaded(custom).catch(() => undefined);
+    }
+  }, [region.font_family, fonts]);
+
   const fontFamily = useMemo(
     () => resolveRegionFontFamily(region.font_family, fonts),
     [region.font_family, fonts],
@@ -50,6 +61,8 @@ export function RegionTextOverlay({
     >
       <div
         style={{
+          width: isVertical ? undefined : '100%',
+          height: isVertical ? '100%' : undefined,
           fontFamily,
           fontSize: `${fontSizePx}px`,
           lineHeight: region.line_height,
@@ -63,12 +76,10 @@ export function RegionTextOverlay({
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
           userSelect: 'none',
-          maxWidth: '100%',
-          maxHeight: '100%',
         }}
       >
         {region.translated_text}
       </div>
     </div>
   );
-}
+});

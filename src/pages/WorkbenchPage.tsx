@@ -61,6 +61,7 @@ export function WorkbenchPage({
     st.setBusyRegionId(rid);
     try {
       await api.reInpaintRegion(rid);
+      if (st.activePage) st.clearPageHistory(st.activePage.id);
       await st.loadBookPages(activeBook.id);
       onNotify('info', '已完成单框强制 LaMa 重擦');
     } catch (err) { onNotify('error', String(err)); } finally { st.setBusyRegionId(null); }
@@ -70,7 +71,10 @@ export function WorkbenchPage({
     st.setBusyRegionId(rid);
     try {
       await api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined);
-      if (st.activePage) await st.loadRegions(st.activePage.id);
+      if (st.activePage) {
+        st.clearPageHistory(st.activePage.id);
+        await st.loadRegions(st.activePage.id);
+      }
       onNotify('info', '已完成单框重译');
     } catch (err) { onNotify('error', String(err)); } finally { st.setBusyRegionId(null); }
   };
@@ -152,6 +156,7 @@ export function WorkbenchPage({
           toolMode={st.toolMode}
           selectedRegionIds={st.selectedRegionIds}
           focusedIssueId={st.focusedIssueId}
+          focusPoint={st.focusPoint}
           running={st.running}
           onViewModeChange={st.setViewMode}
           onSelectRegions={(ids) => {
@@ -160,7 +165,7 @@ export function WorkbenchPage({
           }}
           onCommitRegionBox={(id, [x, y, w, h]) => {
             const r = st.regions.find((item) => item.id === id);
-            if (r) void st.handleUpdateRegion({ ...r, bbox_x: x, bbox_y: y, bbox_w: w, bbox_h: h, manual_edited: true });
+            if (r) void st.handleUpdateRegion({ ...r, bbox_x: x, bbox_y: y, bbox_w: w, bbox_h: h });
           }}
           onCreateRegionBox={(box) => void st.handleCreateRegionBox(box)}
           onPinIssueAt={(posX, posY, regionId) => {
@@ -205,6 +210,7 @@ export function WorkbenchPage({
               selectedIds={st.selectedRegionIds}
               fonts={st.fonts}
               pageLocked={st.activePage?.page_locked ?? false}
+              running={st.running}
               busyRegionId={st.busyRegionId}
               onUpdateRegion={(next) => void st.handleUpdateRegion(next)}
               onSmartBreak={(rid) => void st.handleSmartBreak(rid, false)}
@@ -220,7 +226,7 @@ export function WorkbenchPage({
             <RegionListPanel
               regions={st.regions}
               selectedIds={st.selectedRegionIds}
-              pageLocked={st.activePage?.page_locked ?? false}
+              pageLocked={(st.activePage?.page_locked ?? false) || st.running}
               busyRegionId={st.busyRegionId}
               onSelectRegions={st.setSelectedRegionIds}
               onMergeSelected={() => void st.handleMergeSelected()}

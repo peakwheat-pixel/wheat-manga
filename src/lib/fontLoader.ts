@@ -32,8 +32,9 @@ const WINDOWS_FONT_FILE_TO_FAMILY: Record<string, string> = {
 
 const loadedFonts = new Map<string, Promise<string>>();
 
-export function customFontCssFamily(font: Pick<FontItem, 'name'>): string {
-  return `nm-custom-${font.name}`;
+export function customFontCssFamily(font: Pick<FontItem, 'filename' | 'name'>): string {
+  const safe = (font.filename || font.name).replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `nm-custom-${safe}`;
 }
 
 export function systemFontCssFamily(font: Pick<FontItem, 'name'>): string {
@@ -73,7 +74,9 @@ export function resolveRegionFontFamily(fontFamily: string | null, fonts: FontIt
   const raw = fontFamily?.trim();
   if (!raw) return fallback;
   const matchedCustom = fonts.find(
-    (f) => f.source === 'custom' && (customFontCssFamily(f) === raw || f.name === raw || f.filename === raw),
+    (f) =>
+      f.source === 'custom' &&
+      (customFontCssFamily(f) === raw || f.filename === raw || f.name === raw),
   );
   if (matchedCustom) {
     return `"${customFontCssFamily(matchedCustom)}", ${fallback}`;

@@ -113,7 +113,12 @@ pub fn confirm_book_auto_glossary(db: &DbManager, book_id: String) -> AppResult<
         let now = Utc::now().to_rfc3339();
         let affected = conn.execute(
             "UPDATE glossary_terms
-             SET note = CASE WHEN note = 'auto' THEN NULL WHEN substr(note, 1, 6) = 'auto: ' THEN substr(note, 7) ELSE note END,
+             SET note = CASE
+                    WHEN note = 'auto' THEN NULL
+                    WHEN substr(note, 1, 6) = 'auto: ' THEN NULLIF(substr(note, 7), '')
+                    WHEN substr(note, 1, 5) = 'auto:' THEN NULLIF(ltrim(substr(note, 6)), '')
+                    ELSE note
+                 END,
                  updated_at = ?2
              WHERE book_id = ?1 AND (note = 'auto' OR substr(note, 1, 5) = 'auto:')",
             params![book_id, now],

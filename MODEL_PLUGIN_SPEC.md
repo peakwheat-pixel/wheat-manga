@@ -104,7 +104,7 @@ pub trait UpscaleEngine: Send + Sync {
 - 当页面已存在 `clean_image_path` 且触发「整页重擦」或工作台「单框强制重擦 / 生成式重绘」时：以现有 `clean_image_path` 为画布基底，**严格跳过所有 `inpaint_locked = 1` 的框**；对目标未锁定框先从原图恢复膨胀掩膜及周边上下文像素，执行局部裁剪（crop + context pad）动态 LaMa 推理后，仅将目标掩膜内像素贴回 `clean_image_path` 并更新 `pages.updated_at`。
 
 ## 4. 16GB 显存协同规则（RTX 5070 Ti）
-- 视觉推理通过 `EngineHub` 在检测、OCR、LaMa 三个阶段分时互斥加载、用完即释放零常驻：实测 2.66 MP 长条漫整图 cuDNN LaMa 阶段稳态增量约 **3.5 GB**（瞬时脉冲 ~4.1 GB），可与 Ollama（`Qwen3.5-9B`）平滑共存 16 GB 显存；主力 `RF-DETR-seg 2XL (FP32)` 仅在检测瞬态阶段按 `7.2 GB` BFCArena 上限防止内存碎片，检测结束立即卸载归还显存。
+- 视觉推理通过 `EngineHub` 在检测、OCR、LaMa 三个阶段分时互斥加载、用完即释放零常驻：依据开发机 16 GB 显卡观测参考，2.66 MP 长条漫整图 cuDNN LaMa 阶段稳态增量约 **3.5 GB**（瞬时脉冲 ~4.1 GB），可与 Ollama（`Qwen3.5-9B`）平滑共存 16 GB 显存；主力 `RF-DETR-seg 2XL (FP32)` 仅在检测瞬态阶段按 `7.2 GB` BFCArena 上限防止内存碎片，检测结束立即卸载归还显存（仓内未内置自动显存遥测脚本）。
 - 整卷批翻结束或进入纯精修空闲超过 60 秒后，主动释放 `ort` / `candle` 临时显存缓存。
 - 默认 `cargo check` 不启用 CUDA（纯 CPU 占位后端），开启 GPU 时统一使用 `cargo build --features cuda`（通过编译期 `cudnn` 守卫强制启用 `candle-core/cudnn`）。
 

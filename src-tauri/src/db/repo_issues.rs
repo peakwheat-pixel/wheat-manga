@@ -83,6 +83,16 @@ pub fn create_issue_marker(db: &DbManager, input: CreateIssueMarkerInput) -> App
         if belongs == 0 {
             return Err(AppError::NotFound("目标页面不属于当前书籍或不存在".to_string()));
         }
+        if let Some(ref rid) = region_id {
+            let reg_ok: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM regions WHERE id = ?1 AND page_id = ?2",
+                params![rid, input.page_id],
+                |r| r.get(0),
+            )?;
+            if reg_ok == 0 {
+                return Err(AppError::Validation("关联气泡不存在或不属于当前页面".to_string()));
+            }
+        }
         conn.execute(
             "INSERT INTO issue_markers (id, book_id, page_id, region_id, pos_x, pos_y, kind, note, state, created_at, resolved_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, NULL)",

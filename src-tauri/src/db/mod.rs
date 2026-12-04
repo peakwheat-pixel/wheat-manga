@@ -12,6 +12,7 @@ pub mod repo_reading;
 pub mod repo_regions;
 pub mod repo_settings;
 pub mod repo_workbench;
+pub mod repo_workbench_sync;
 pub mod schema;
 
 pub use pool::DbManager;

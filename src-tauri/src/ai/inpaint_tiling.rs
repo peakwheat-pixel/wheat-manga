@@ -3,6 +3,8 @@ use crate::error::AppResult;
 
 #[cfg(all(feature = "cuda", not(feature = "cudnn")))]
 compile_error!("启用 cuda 时必须同时启用 cudnn，避免 1536 分块走 im2col 导致巨额显存分配");
+#[cfg(all(feature = "cudnn", not(feature = "cuda")))]
+compile_error!("cudnn 特性不能脱离 cuda 单独启用");
 
 pub const IM2COL_FALLBACK_TILE: u32 = 384;
 

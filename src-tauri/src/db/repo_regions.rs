@@ -183,7 +183,7 @@ pub fn update_region_ocr_color(
             "UPDATE regions
              SET source_text = ?1, text_color = ?2, stroke_color = ?3, bg_color = ?4,
                  font_size = ?5, writing_mode = ?6, updated_at = ?7
-             WHERE id = ?8 AND region_locked = 0 AND manual_edited = 0 AND translation_locked = 0",
+             WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')",
             params![
                 source_text,
                 text_color,
@@ -215,7 +215,7 @@ pub fn batch_update_region_ocr_color(
                 "UPDATE regions
                  SET source_text = ?1, text_color = ?2, stroke_color = ?3, bg_color = ?4,
                      font_size = ?5, writing_mode = ?6, updated_at = ?7
-                 WHERE id = ?8 AND region_locked = 0 AND manual_edited = 0 AND translation_locked = 0",
+                 WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')",
             )?;
             for (rid, src, tc, sc, bg, fs, wm) in items {
                 stmt.execute(params![src, tc, sc, bg, fs, wm, now, rid])?;
@@ -238,7 +238,7 @@ pub fn update_region_translation(
         let sql = if force {
             "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
         } else {
-            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND manual_edited = 0"
+            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
         };
         conn.execute(sql, params![translated_text, now, region_id])?;
         Ok(())
@@ -259,7 +259,7 @@ pub fn batch_update_region_translations(
         let sql = if force {
             "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
         } else {
-            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND manual_edited = 0"
+            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
         };
         let tx = conn.transaction()?;
         {

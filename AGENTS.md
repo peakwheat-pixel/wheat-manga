@@ -10,7 +10,7 @@
 
 * SQLite 并发防互锁（吸取旧版 [connection.py](https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk) TASK-060 教训）：强制开启 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=15000`、`PRAGMA foreign_keys=ON`，并使用独立单写者通道或线程安全连接池（严禁 UI 线程与后台流水线共用裸连接），防止事务互锁导致页面卡死在 `running`。
 
-* 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。仅允许基于数据库主键的受控路由（`nm://localhost/page/{page_id}/raw`、`nm://localhost/page/{page_id}/clean?v={updated_at}`、`nm://localhost/book/{book_id}/cover`），禁止传递裸磁盘路径；`clean` 缓存缺失时自动回退返回原图。
+* 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。仅允许基于数据库主键的受控路由（`nm://localhost/page/{page_id}/raw`、`nm://localhost/page/{page_id}/clean?v={updated_at}`、`nm://localhost/book/{book_id}/cover`，以及阶段 3 精修工作台外置字体受控路由 `nm://localhost/font/{filename}`），禁止传递裸磁盘路径；`clean` 缓存缺失时自动回退返回原图。
 
 * 数据目录隔离与备份：新版默认数据根目录为 `%APPDATA%\NewMangaV2`（支持便携模式同级目录），内含 `library.sqlite`、`backups/`、`cache/clean/`、`models/`、`fonts/`，严禁读写旧版 `%APPDATA%\com.newmanga.desktop`；设置页提供轻量整库备份/恢复（SQLite Online Backup API 导出单文件 `.zip`，可选连同 `cache/clean/` 擦除底图缓存一起打包，恢复前自动备份当前库并跑 `PRAGMA integrity_check`）。
 

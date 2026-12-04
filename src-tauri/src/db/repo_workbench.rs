@@ -4,14 +4,13 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::db::models::PageItem;
 use crate::db::models_pipeline::RegionItem;
 use crate::db::models_workbench::{CreateRegionInput, MergeRegionsInput, UpdateRegionInput};
 use crate::db::pool::DbManager;
 use crate::db::repo_regions::{get_region, list_page_regions};
 use crate::error::{AppError, AppResult};
 
-fn ensure_page_unlocked(conn: &Connection, page_id: &str) -> AppResult<()> {
+pub(crate) fn ensure_page_unlocked(conn: &Connection, page_id: &str) -> AppResult<()> {
     let locked: Option<i64> = conn
         .query_row("SELECT page_locked FROM pages WHERE id = ?1", params![page_id], |r| r.get(0))
         .optional()?;
@@ -22,7 +21,7 @@ fn ensure_page_unlocked(conn: &Connection, page_id: &str) -> AppResult<()> {
     }
 }
 
-fn clamp_bbox(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+pub(crate) fn clamp_bbox(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
     let cx = if x.is_finite() { x.clamp(0.0, 0.995) } else { 0.0 };
     let cy = if y.is_finite() { y.clamp(0.0, 0.995) } else { 0.0 };
     let cw = if w.is_finite() { w.clamp(0.005, 1.0 - cx) } else { 0.05 };
@@ -30,7 +29,7 @@ fn clamp_bbox(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
     (cx, cy, cw, ch)
 }
 
-fn validate_region_enums(writing_mode: &str, text_align: &str, inpaint_mode: &str) -> AppResult<()> {
+pub(crate) fn validate_region_enums(writing_mode: &str, text_align: &str, inpaint_mode: &str) -> AppResult<()> {
     if !matches!(writing_mode, "vertical" | "horizontal") {
         return Err(AppError::Validation(format!("无效的排版方向: {writing_mode}")));
     }
@@ -43,7 +42,7 @@ fn validate_region_enums(writing_mode: &str, text_align: &str, inpaint_mode: &st
     Ok(())
 }
 
-fn sanitize_style_nums(lh: f64, ls: f64, sw: f64, rot: f64, fs: Option<f64>) -> (f64, f64, f64, f64, Option<f64>) {
+pub(crate) fn sanitize_style_nums(lh: f64, ls: f64, sw: f64, rot: f64, fs: Option<f64>) -> (f64, f64, f64, f64, Option<f64>) {
     (
         if lh.is_finite() { lh.clamp(0.8, 3.0) } else { 1.25 },
         if ls.is_finite() { ls.clamp(-0.2, 1.0) } else { 0.0 },
@@ -51,41 +50,6 @@ fn sanitize_style_nums(lh: f64, ls: f64, sw: f64, rot: f64, fs: Option<f64>) -> 
         if rot.is_finite() { rot.clamp(-180.0, 180.0) } else { 0.0 },
         fs.filter(|v| v.is_finite()).map(|v| v.clamp(6.0, 240.0)),
     )
-}
-
-pub fn set_page_locked(db: &DbManager, page_id: String, locked: bool) -> AppResult<PageItem> {
-    let pid = page_id.clone();
-    let paths = db.paths().clone();
-    db.write(move |conn| {
-        let now = Utc::now().to_rfc3339();
-        let affected = conn.execute(
-            "UPDATE pages SET page_locked = ?1, updated_at = ?2 WHERE id = ?3",
-            params![if locked { 1 } else { 0 }, now, page_id],
-        )?;
-        if affected == 0 {
-            return Err(AppError::NotFound("目标页面不存在".to_string()));
-        }
-        conn.query_row(
-            "SELECT id, book_id, page_index, rel_path, width, height, is_webtoon_strip,
-                    status, translate_status, inpaint_status, error_stage, error_message,
-                    page_locked, is_trashed, clean_image_path, updated_at
-             FROM pages WHERE id = ?1",
-            params![pid],
-            |row| {
-                let clean: Option<String> = row.get(14)?;
-                let missing = clean.as_deref().is_some_and(|r| !paths.resolve_clean_image(r).is_some_and(|a| a.is_file()));
-                Ok(PageItem {
-                    id: row.get(0)?, book_id: row.get(1)?, page_index: row.get(2)?, rel_path: row.get(3)?,
-                    width: row.get(4)?, height: row.get(5)?, is_webtoon_strip: row.get::<_, i64>(6)? != 0,
-                    status: row.get(7)?, translate_status: row.get(8)?, inpaint_status: row.get(9)?,
-                    error_stage: row.get(10)?, error_message: row.get(11)?, page_locked: row.get::<_, i64>(12)? != 0,
-                    is_trashed: row.get::<_, i64>(13)? != 0, clean_image_path: clean, clean_file_missing: missing,
-                    updated_at: row.get(15)?,
-                })
-            },
-        )
-        .map_err(AppError::from)
-    })
 }
 
 pub fn create_region(db: &DbManager, input: CreateRegionInput) -> AppResult<RegionItem> {
@@ -233,62 +197,4 @@ pub fn merge_regions(db: &DbManager, input: MergeRegionsInput) -> AppResult<Vec<
     list_page_regions(db, &pid)
 }
 
-/// 页面级撤销/重做整页气泡快照持久化：先 UPSERT 保留 ID 再删多余项，绝不触发 issue_markers 外键置空
-pub fn sync_page_regions_snapshot(db: &DbManager, page_id: String, regions: Vec<RegionItem>) -> AppResult<Vec<RegionItem>> {
-    for r in &regions {
-        if r.page_id != page_id {
-            return Err(AppError::Validation("快照内包含非当前页面的气泡".to_string()));
-        }
-        validate_region_enums(&r.writing_mode, &r.text_align, &r.inpaint_mode)?;
-    }
-    let pid = page_id.clone();
-    db.write(move |conn| {
-        ensure_page_unlocked(conn, &page_id)?;
-        let tx = conn.transaction()?;
-        let now = Utc::now().to_rfc3339();
-        for (idx, r) in regions.iter().enumerate() {
-            let (bx, by, bw, bh) = clamp_bbox(r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h);
-            let (lh, ls, sw, rot, fs) = sanitize_style_nums(r.line_height, r.letter_spacing, r.stroke_width, r.rotation, r.font_size);
-            tx.execute(
-                "INSERT INTO regions (id, page_id, sort_order, panel_index, bbox_x, bbox_y, bbox_w, bbox_h,
-                    polygon_json, in_bubble, is_sfx, source_text, translated_text, font_family, font_size,
-                    writing_mode, text_color, stroke_color, bg_color, stroke_width, rotation, line_height,
-                    letter_spacing, text_align, style_json, inpaint_mode, translation_locked, inpaint_locked,
-                    region_locked, manual_edited, updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)
-                 ON CONFLICT(id) DO UPDATE SET
-                    sort_order=excluded.sort_order, panel_index=excluded.panel_index, bbox_x=excluded.bbox_x, bbox_y=excluded.bbox_y,
-                    bbox_w=excluded.bbox_w, bbox_h=excluded.bbox_h, polygon_json=excluded.polygon_json, in_bubble=excluded.in_bubble,
-                    is_sfx=excluded.is_sfx, source_text=excluded.source_text, translated_text=excluded.translated_text,
-                    font_family=excluded.font_family, font_size=excluded.font_size, writing_mode=excluded.writing_mode,
-                    text_color=excluded.text_color, stroke_color=excluded.stroke_color, bg_color=excluded.bg_color,
-                    stroke_width=excluded.stroke_width, rotation=excluded.rotation, line_height=excluded.line_height,
-                    letter_spacing=excluded.letter_spacing, text_align=excluded.text_align, style_json=excluded.style_json,
-                    inpaint_mode=excluded.inpaint_mode, translation_locked=excluded.translation_locked,
-                    inpaint_locked=excluded.inpaint_locked, region_locked=excluded.region_locked,
-                    manual_edited=excluded.manual_edited, updated_at=excluded.updated_at",
-                params![
-                    r.id, page_id, idx as i64, r.panel_index, bx, by, bw, bh, r.polygon_json,
-                    i64::from(r.in_bubble), i64::from(r.is_sfx), r.source_text, r.translated_text,
-                    r.font_family, fs, r.writing_mode, r.text_color, r.stroke_color, r.bg_color, sw, rot,
-                    lh, ls, r.text_align, r.style_json, r.inpaint_mode, i64::from(r.translation_locked),
-                    i64::from(r.inpaint_locked), i64::from(r.region_locked), i64::from(r.manual_edited), now
-                ],
-            )?;
-        }
-        let keep_set: HashSet<&str> = regions.iter().map(|r| r.id.as_str()).collect();
-        let existing_ids: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT id FROM regions WHERE page_id = ?1")?;
-            let rows = stmt.query_map(params![page_id], |r| r.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        for eid in existing_ids {
-            if !keep_set.contains(eid.as_str()) {
-                tx.execute("DELETE FROM regions WHERE id = ?1", params![eid])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    })?;
-    list_page_regions(db, &pid)
-}
+pub use crate::db::repo_workbench_sync::{set_page_locked, sync_page_regions_snapshot};

@@ -21,7 +21,7 @@ use crate::db::DbManager;
 use crate::error::AppResult;
 use crate::media::importer::import_folder;
 use crate::pipeline::orchestrator::select_target_pages;
-use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig};
+use crate::pipeline::page_runner::{run_single_page, PageRunConfig};
 
 fn tmp_r4(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("nmv2-r4-{name}-{}", Uuid::new_v4()));
@@ -194,6 +194,5 @@ fn test_r4_join_error_panic_e2e_and_partial_missing_translation() {
     assert_eq!(get_region(&db, &regs[1].id).unwrap().unwrap().translated_text, "B");
     let (retry_list, _) = select_target_pages(&[p_after], None, true);
     assert_eq!(retry_list.len(), 1);
-    let _ = OnlyBranch::Inpaint;
     let _ = fs::remove_dir_all(root);
 }

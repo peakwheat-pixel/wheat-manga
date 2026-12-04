@@ -169,8 +169,16 @@ export const api = {
   deleteRegions: (pageId: string, regionIds: string[]) =>
     invoke<RegionItem[]>('delete_regions', { pageId, regionIds }),
   mergeRegions: (input: MergeRegionsInput) => invoke<RegionItem[]>('merge_regions', { input }),
-  syncPageRegionsSnapshot: (pageId: string, regions: RegionItem[]) =>
-    invoke<RegionItem[]>('sync_page_regions_snapshot', { pageId, regions }),
+  syncPageRegionsSnapshot: (
+    pageId: string,
+    expectedPageUpdatedAt: string,
+    regions: RegionItem[],
+  ) =>
+    invoke<RegionItem[]>('sync_page_regions_snapshot', {
+      pageId,
+      expectedPageUpdatedAt,
+      regions,
+    }),
   setPageLocked: (pageId: string, locked: boolean) =>
     invoke<PageItem>('set_page_locked', { pageId, locked }),
   listIssueMarkers: (bookId: string, pageId?: string, stateFilter?: string) =>

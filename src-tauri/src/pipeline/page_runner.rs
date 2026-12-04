@@ -131,7 +131,12 @@ pub async fn run_single_page(
         })?;
         let ocr_targets: Vec<&RegionItem> = saved_regions
             .iter()
-            .filter(|r| !r.region_locked && !r.manual_edited && !r.translation_locked && !(sfx_skip && r.is_sfx))
+            .filter(|r| {
+                !r.region_locked
+                    && !r.translation_locked
+                    && !(sfx_skip && r.is_sfx)
+                    && (!r.manual_edited || r.source_text.trim().is_empty())
+            })
             .collect();
         if !ocr_targets.is_empty() {
             let crops: Vec<_> = ocr_targets
@@ -190,7 +195,12 @@ pub async fn run_single_page(
         }
         let target_regions: Vec<&RegionItem> = regions
             .iter()
-            .filter(|r| !r.translation_locked && !r.manual_edited && !(sfx_skip && r.is_sfx) && !r.source_text.trim().is_empty())
+            .filter(|r| {
+                !r.translation_locked
+                    && !(sfx_skip && r.is_sfx)
+                    && !r.source_text.trim().is_empty()
+                    && (!r.manual_edited || r.translated_text.trim().is_empty())
+            })
             .collect();
         let to_trans: Vec<TranslateBubbleInput> = target_regions
             .iter()

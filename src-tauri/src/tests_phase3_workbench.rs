@@ -85,15 +85,24 @@ fn test_phase3_region_crud_merge_and_lock_guards() {
     assert!(locked.translation_locked);
     assert!(delete_regions(&db, page_id.clone(), vec![m.id.clone()]).is_err());
 
-    // 整页锁定后禁止新增，解锁后恢复
+    // 整页锁定后禁止新增且不更新 updated_at，解锁后恢复
+    let page_before = list_pages(&db, &book_id).unwrap().pop().unwrap();
     let p_locked = set_page_locked(&db, page_id.clone(), true).unwrap();
     assert!(p_locked.page_locked);
+    assert_eq!(p_locked.updated_at, page_before.updated_at);
     assert!(create_region(&db, CreateRegionInput {
         page_id: page_id.clone(), bbox_x: 0.1, bbox_y: 0.1, bbox_w: 0.2, bbox_h: 0.2,
         in_bubble: true, is_sfx: false, writing_mode: "vertical".into(), source_text: None, translated_text: None,
     }).is_err());
-    let p_unlocked = set_page_locked(&db, page_id, false).unwrap();
+    let p_unlocked = set_page_locked(&db, page_id.clone(), false).unwrap();
     assert!(!p_unlocked.page_locked);
+    assert_eq!(p_unlocked.updated_at, page_before.updated_at);
+    // 已锁定气泡也禁止合并
+    let r_extra = create_region(&db, CreateRegionInput {
+        page_id: page_id.clone(), bbox_x: 0.7, bbox_y: 0.7, bbox_w: 0.2, bbox_h: 0.2,
+        in_bubble: true, is_sfx: false, writing_mode: "vertical".into(), source_text: None, translated_text: None,
+    }).unwrap();
+    assert!(merge_regions(&db, MergeRegionsInput { page_id: page_id.clone(), region_ids: vec![m.id.clone(), r_extra.id] }).is_err());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -119,12 +128,13 @@ fn test_phase3_snapshot_undo_preserves_issue_fk_and_issue_crud() {
     assert_eq!(m.note, "检查断行");
 
     // 通过快照回滚删掉 r2 并恢复 r1 的译文，验证关联 issue_markers.region_id 不被置空
+    assert_ne!(r2.id, r1.id);
+    let cur_page = list_pages(&db, &book_id).unwrap().pop().unwrap();
     let mut snap = vec![r1.clone()];
     snap[0].translated_text = "撤销后译文".into();
-    let after = sync_page_regions_snapshot(&db, page_id.clone(), snap).unwrap();
+    let after = sync_page_regions_snapshot(&db, page_id.clone(), cur_page.updated_at, snap).unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].translated_text, "撤销后译文");
-    let _ = r2;
     let listed = list_issue_markers(&db, &book_id, None, Some("open")).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].region_id.as_deref(), Some(r1.id.as_str()));

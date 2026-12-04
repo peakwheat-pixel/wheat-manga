@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { usePageHistory } from '@/components/workbench/usePageHistory';
+import { useWorkbenchIssues } from '@/components/workbench/useWorkbenchIssues';
 import { estimateMaxCharsPerLine, smartBreakCjkText, stripManualLineBreaks } from '@/lib/cjkLineBreak';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { api } from '@/lib/tauri';
 import type {
-  FontItem, IssueKind, IssueMarkerItem, PageItem, PipelineProgressEvent,
-  PromptTemplateItem, ProviderConfig, RegionItem, WorkbenchToolMode,
+  FontItem, PageItem, PipelineProgressEvent, PromptTemplateItem,
+  ProviderConfig, RegionItem, WorkbenchToolMode,
 } from '@/lib/types';
 
 export function useWorkbenchState(
@@ -15,7 +16,6 @@ export function useWorkbenchState(
 ) {
   const [pages, setPages] = useState<PageItem[]>([]);
   const [regions, setRegions] = useState<RegionItem[]>([]);
-  const [issues, setIssues] = useState<IssueMarkerItem[]>([]);
   const [fonts, setFonts] = useState<FontItem[]>([]);
   const [templates, setTemplates] = useState<PromptTemplateItem[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
@@ -26,35 +26,25 @@ export function useWorkbenchState(
   const [toolMode, setToolMode] = useState<WorkbenchToolMode>('select');
   const [rightTab, setRightTab] = useState<'inspector' | 'list' | 'issues'>('inspector');
   const [selectedRegionIds, setSelectedRegionIds] = useState<string[]>([]);
-  const [focusedIssueId, setFocusedIssueId] = useState<string | null>(null);
-  const [pendingIssuePin, setPendingIssuePin] = useState<{ posX: number; posY: number; regionId?: string } | null>(null);
   const [running, setRunning] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [busyRegionId, setBusyRegionId] = useState<string | null>(null);
 
   const lastReloadAtRef = useRef(0);
-  const pendingJumpPageIdRef = useRef<string | null>(null);
+  const historyBusyRef = useRef(false);
   const history = usePageHistory();
   const activePage = pages[activePageIdx] ?? null;
 
+  const issueCtrl = useWorkbenchIssues(
+    selectedBookId, activePage, pages, setActivePageIdx, setSelectedRegionIds, setToolMode, onNotify,
+  );
+
   const loadBookPages = useCallback(async (bid: string) => {
-    try {
-      const next = await api.listBookPages(bid);
-      setPages(next);
-      if (pendingJumpPageIdRef.current) {
-        const idx = next.findIndex((p) => p.id === pendingJumpPageIdRef.current);
-        if (idx >= 0) setActivePageIdx(idx);
-        pendingJumpPageIdRef.current = null;
-      }
-    } catch (err) { onNotify('error', String(err)); }
+    try { setPages(await api.listBookPages(bid)); } catch (err) { onNotify('error', String(err)); }
   }, [onNotify]);
 
   const loadRegions = useCallback(async (pid: string) => {
     try { setRegions(await api.listPageRegions(pid)); } catch (err) { onNotify('error', String(err)); }
-  }, [onNotify]);
-
-  const loadIssues = useCallback(async (bid: string) => {
-    try { setIssues(await api.listIssueMarkers(bid)); } catch (err) { onNotify('error', String(err)); }
   }, [onNotify]);
 
   useEffect(() => {
@@ -75,21 +65,22 @@ export function useWorkbenchState(
   }, [onNotify]);
 
   useEffect(() => {
+    history.clearAll();
     if (!selectedBookId) {
       setPages([]);
-      setIssues([]);
+      issueCtrl.resetIssuesState();
       return;
     }
     setActivePageIdx(0);
     setSelectedRegionIds([]);
-    setFocusedIssueId(null);
-    setPendingIssuePin(null);
+    issueCtrl.resetIssuesState();
     void loadBookPages(selectedBookId);
-    void loadIssues(selectedBookId);
-  }, [selectedBookId, loadBookPages, loadIssues]);
+    void issueCtrl.loadIssues(selectedBookId);
+  }, [selectedBookId, loadBookPages, issueCtrl.loadIssues]);
 
   useEffect(() => {
     setSelectedRegionIds([]);
+    issueCtrl.setPendingIssuePin(null);
     if (!activePage) {
       setRegions([]);
       return;
@@ -106,17 +97,19 @@ export function useWorkbenchState(
         if (isEnd || now - lastReloadAtRef.current >= 300) {
           lastReloadAtRef.current = now;
           void loadBookPages(selectedBookId);
-          if (isEnd && activePage) void loadRegions(activePage.id);
+          if (isEnd) {
+            history.clearAll();
+            if (activePage) void loadRegions(activePage.id);
+          }
         }
       }
     });
     return () => { void unlistenPromise.then((u) => u()); };
-  }, [selectedBookId, activePage?.id, loadBookPages, loadRegions]);
+  }, [selectedBookId, activePage?.id, loadBookPages, loadRegions, history.clearAll]);
 
   const handleUpdateRegion = useCallback(async (next: RegionItem) => {
-    if (!activePage) return;
+    if (!activePage || running) return;
     const prev = regions;
-    history.pushHistory(activePage.id, prev);
     setRegions((cur) => cur.map((r) => (r.id === next.id ? next : r)));
     try {
       const saved = await api.updateRegion({
@@ -131,51 +124,54 @@ export function useWorkbenchState(
         translation_locked: next.translation_locked, inpaint_locked: next.inpaint_locked,
         region_locked: next.region_locked, manual_edited: next.manual_edited,
       });
+      history.pushHistory(activePage.id, prev);
       setRegions((cur) => cur.map((r) => (r.id === saved.id ? saved : r)));
     } catch (err) {
       setRegions(prev);
       onNotify('error', String(err));
     }
-  }, [activePage, regions, history, onNotify]);
+  }, [activePage, running, regions, history, onNotify]);
 
   const handleCreateRegionBox = useCallback(async ([x, y, w, h]: [number, number, number, number]) => {
-    if (!activePage) return;
-    history.pushHistory(activePage.id, regions);
+    if (!activePage || running) return;
+    const prev = regions;
     try {
       const created = await api.createRegion({
         page_id: activePage.id, bbox_x: x, bbox_y: y, bbox_w: w, bbox_h: h,
         in_bubble: true, is_sfx: false, writing_mode: h >= w ? 'vertical' : 'horizontal',
         source_text: '', translated_text: '',
       });
+      history.pushHistory(activePage.id, prev);
       setRegions((cur) => [...cur, created]);
       setSelectedRegionIds([created.id]);
       setToolMode('select');
       setRightTab('inspector');
     } catch (err) { onNotify('error', String(err)); }
-  }, [activePage, regions, history, onNotify]);
+  }, [activePage, running, regions, history, onNotify]);
 
   const handleDeleteRegions = useCallback(async (ids: string[]) => {
-    if (!activePage || ids.length === 0) return;
+    if (!activePage || running || ids.length === 0) return;
     const prev = regions;
-    history.pushHistory(activePage.id, prev);
     try {
       const next = await api.deleteRegions(activePage.id, ids);
+      history.pushHistory(activePage.id, prev);
       setRegions(next);
       setSelectedRegionIds((cur) => cur.filter((id) => !ids.includes(id)));
     } catch (err) { onNotify('error', String(err)); }
-  }, [activePage, regions, history, onNotify]);
+  }, [activePage, running, regions, history, onNotify]);
 
   const handleMergeSelected = useCallback(async () => {
-    if (!activePage || selectedRegionIds.length < 2) return;
-    history.pushHistory(activePage.id, regions);
+    if (!activePage || running || selectedRegionIds.length < 2) return;
+    const prev = regions;
     try {
       const next = await api.mergeRegions({ page_id: activePage.id, region_ids: selectedRegionIds });
+      history.pushHistory(activePage.id, prev);
       setRegions(next);
-      const keep = selectedRegionIds[0];
-      setSelectedRegionIds(next.some((r) => r.id === keep) ? [keep] : next[0] ? [next[0].id] : []);
+      const retained = next.find((r) => selectedRegionIds.includes(r.id)) ?? next[0];
+      setSelectedRegionIds(retained ? [retained.id] : []);
       onNotify('info', '已合并所选气泡框');
     } catch (err) { onNotify('error', String(err)); }
-  }, [activePage, selectedRegionIds, regions, history, onNotify]);
+  }, [activePage, running, selectedRegionIds, regions, history, onNotify]);
 
   const handleSmartBreak = useCallback(async (regionId: string, stripOnly = false) => {
     const target = regions.find((r) => r.id === regionId);
@@ -190,18 +186,26 @@ export function useWorkbenchState(
   }, [regions, activePage, handleUpdateRegion]);
 
   const handleUndoRedo = useCallback(async (dir: 'undo' | 'redo') => {
-    if (!activePage || activePage.page_locked) return;
-    const snap = dir === 'undo'
-      ? history.popUndo(activePage.id, regions)
-      : history.popRedo(activePage.id, regions);
+    if (!activePage || activePage.page_locked || running || historyBusyRef.current) return;
+    const snap = dir === 'undo' ? history.peekUndo(activePage.id) : history.peekRedo(activePage.id);
     if (!snap) return;
+    historyBusyRef.current = true;
     try {
-      const synced = await api.syncPageRegionsSnapshot(activePage.id, snap);
+      const synced = await api.syncPageRegionsSnapshot(activePage.id, activePage.updated_at, snap);
+      if (dir === 'undo') history.commitUndo(activePage.id, regions);
+      else history.commitRedo(activePage.id, regions);
       setRegions(synced);
       setSelectedRegionIds((cur) => cur.filter((id) => synced.some((r) => r.id === id)));
       onNotify('info', dir === 'undo' ? '已撤销（Ctrl+Z）' : '已重做（Ctrl+Y）');
-    } catch (err) { onNotify('error', String(err)); }
-  }, [activePage, regions, history, onNotify]);
+    } catch (err) {
+      const msg = String(err);
+      if (msg.includes('历史已失效')) {
+        history.clearHistory(activePage.id);
+        void loadRegions(activePage.id);
+      }
+      onNotify('error', msg);
+    } finally { historyBusyRef.current = false; }
+  }, [activePage, running, regions, history, loadRegions, onNotify]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -209,30 +213,31 @@ export function useWorkbenchState(
       const editingText = Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable));
       if (ev.key === 'Escape') {
         setToolMode('select');
-        setPendingIssuePin(null);
+        issueCtrl.setPendingIssuePin(null);
         return;
       }
-      if (editingText) return;
+      if (editingText || running) return;
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
         ev.preventDefault();
         void handleUndoRedo(ev.shiftKey ? 'redo' : 'undo');
       } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
         ev.preventDefault();
         void handleUndoRedo('redo');
-      } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedRegionIds.length > 0 && !activePage?.page_locked) {
+      } else if (ev.key === 'Delete' && selectedRegionIds.length > 0 && !activePage?.page_locked) {
         ev.preventDefault();
         void handleDeleteRegions(selectedRegionIds);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndoRedo, handleDeleteRegions, selectedRegionIds, activePage?.page_locked]);
+  }, [handleUndoRedo, handleDeleteRegions, selectedRegionIds, activePage?.page_locked, running]);
 
   const runPipeline = async (fn: () => Promise<{ succeeded: number; failed: number; skipped: number }>) => {
     if (!selectedBookId) return;
     setRunning(true);
     try {
       const res = await fn();
+      history.clearAll();
       await loadBookPages(selectedBookId);
       if (activePage) await loadRegions(activePage.id);
       onNotify('info', `流水线结束：成功 ${res.succeeded} 页，失败 ${res.failed} 页，跳过 ${res.skipped} 页`);
@@ -240,7 +245,7 @@ export function useWorkbenchState(
   };
 
   const handleTogglePageLock = async () => {
-    if (!activePage) return;
+    if (!activePage || running) return;
     try {
       const updated = await api.setPageLocked(activePage.id, !activePage.page_locked);
       setPages((cur) => cur.map((p) => (p.id === updated.id ? updated : p)));
@@ -248,52 +253,17 @@ export function useWorkbenchState(
     } catch (err) { onNotify('error', String(err)); }
   };
 
-  const handleCreateIssue = async (input: { kind: IssueKind; note: string; posX: number | null; posY: number | null; regionId?: string | null }) => {
-    if (!selectedBookId || !activePage) return;
-    try {
-      const created = await api.createIssueMarker({
-        book_id: selectedBookId, page_id: activePage.id, region_id: input.regionId ?? null,
-        pos_x: input.posX, pos_y: input.posY, kind: input.kind, note: input.note,
-      });
-      setIssues((cur) => [created, ...cur]);
-      setPendingIssuePin(null);
-      setFocusedIssueId(created.id);
-      setToolMode('select');
-    } catch (err) { onNotify('error', String(err)); }
-  };
-
-  const handleUpdateIssue = async (id: string, kind: IssueKind, note: string, state: 'open' | 'resolved') => {
-    try {
-      const saved = await api.updateIssueMarker({ id, kind, note, state });
-      setIssues((cur) => cur.map((m) => (m.id === saved.id ? saved : m)));
-    } catch (err) { onNotify('error', String(err)); }
-  };
-
-  const handleDeleteIssue = async (id: string) => {
-    try {
-      await api.deleteIssueMarker(id);
-      setIssues((cur) => cur.filter((m) => m.id !== id));
-      if (focusedIssueId === id) setFocusedIssueId(null);
-    } catch (err) { onNotify('error', String(err)); }
-  };
-
-  const handleJumpToIssue = (issue: IssueMarkerItem) => {
-    const idx = pages.findIndex((p) => p.id === issue.page_id);
-    if (idx >= 0) setActivePageIdx(idx);
-    setFocusedIssueId(issue.id);
-    if (issue.region_id) setSelectedRegionIds([issue.region_id]);
-  };
-
   return {
-    pages, regions, issues, fonts, templates, providers, templateId, providerId,
+    pages, regions, fonts, templates, providers, templateId, providerId,
     activePageIdx, activePage, viewMode, toolMode, rightTab, selectedRegionIds,
-    focusedIssueId, pendingIssuePin, running, progressText, busyRegionId,
+    running, progressText, busyRegionId,
     canUndo: history.canUndo(activePage?.id ?? null),
     canRedo: history.canRedo(activePage?.id ?? null),
+    clearPageHistory: history.clearHistory,
     setTemplateId, setProviderId, setActivePageIdx, setViewMode, setToolMode,
-    setRightTab, setSelectedRegionIds, setPendingIssuePin, setBusyRegionId,
+    setRightTab, setSelectedRegionIds, setBusyRegionId,
     loadBookPages, loadRegions, runPipeline, handleUpdateRegion, handleCreateRegionBox,
     handleDeleteRegions, handleMergeSelected, handleSmartBreak, handleUndoRedo,
-    handleTogglePageLock, handleCreateIssue, handleUpdateIssue, handleDeleteIssue, handleJumpToIssue,
+    handleTogglePageLock, ...issueCtrl,
   };
 }

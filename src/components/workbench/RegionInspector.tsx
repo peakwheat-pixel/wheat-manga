@@ -11,6 +11,7 @@ interface RegionInspectorProps {
   selectedIds: string[];
   fonts: FontItem[];
   pageLocked: boolean;
+  running: boolean;
   busyRegionId: string | null;
   onUpdateRegion: (next: RegionItem) => void;
   onSmartBreak: (regionId: string) => void;
@@ -23,7 +24,7 @@ interface RegionInspectorProps {
 
 export function RegionInspector(props: RegionInspectorProps) {
   const {
-    regions, selectedIds, fonts, pageLocked, busyRegionId,
+    regions, selectedIds, fonts, pageLocked, running, busyRegionId,
     onUpdateRegion, onSmartBreak, onStripBreaks, onReInpaint, onRetranslate,
     onMergeSelected, onDeleteSelected,
   } = props;
@@ -32,11 +33,22 @@ export function RegionInspector(props: RegionInspectorProps) {
   const region = selectedIds.length === 1 && selectedIndex >= 0 ? regions[selectedIndex] : null;
   const [draftTr, setDraftTr] = useState('');
   const [draftSrc, setDraftSrc] = useState('');
+  const [draftStyle, setDraftStyle] = useState({ fs: '', lh: '1.25', rot: '0', tc: '#000000', sc: '#ffffff', sw: '0' });
 
   useEffect(() => {
     setDraftTr(region?.translated_text ?? '');
     setDraftSrc(region?.source_text ?? '');
-  }, [region?.id, region?.translated_text, region?.source_text]);
+    setDraftStyle({
+      fs: region?.font_size != null ? String(region.font_size) : '',
+      lh: String(region?.line_height ?? 1.25),
+      rot: String(region?.rotation ?? 0),
+      tc: region?.text_color || '#000000',
+      sc: region?.stroke_color || '#ffffff',
+      sw: String(region?.stroke_width ?? 0),
+    });
+  }, [region?.id, region?.updated_at]);
+
+  const disabled = pageLocked || running;
 
   if (selectedIds.length >= 2) {
     return (
@@ -45,11 +57,11 @@ export function RegionInspector(props: RegionInspectorProps) {
           已选中 <strong>{selectedIds.length}</strong> 个气泡框。可在画布右键或点击下方按钮合并为单个气泡（自动合并外接矩形并拼接文本）。
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="primary" disabled={pageLocked} onClick={onMergeSelected}>
+          <Button size="sm" variant="primary" disabled={disabled} onClick={onMergeSelected}>
             <Merge className="h-3.5 w-3.5" />
             合并所选气泡
           </Button>
-          <Button size="sm" variant="danger" disabled={pageLocked} onClick={onDeleteSelected}>
+          <Button size="sm" variant="danger" disabled={disabled} onClick={onDeleteSelected}>
             <Trash2 className="h-3.5 w-3.5" />
             删除所选
           </Button>
@@ -71,12 +83,26 @@ export function RegionInspector(props: RegionInspectorProps) {
   const patch = (fields: Partial<RegionItem>) => onUpdateRegion({ ...region, ...fields });
   const customFonts = fonts.filter((f) => f.source === 'custom');
   const systemFonts = fonts.filter((f) => f.source === 'system').slice(0, 60);
+  const commitStyle = () => {
+    const fs = draftStyle.fs.trim() ? Number(draftStyle.fs) : null;
+    const lh = Number(draftStyle.lh) || 1.25;
+    const rot = Number(draftStyle.rot) || 0;
+    const sw = Math.max(0, Number(draftStyle.sw) || 0);
+    const tc = draftStyle.tc || '#000000';
+    const sc = sw > 0 ? draftStyle.sc : region.stroke_color;
+    if (
+      fs !== region.font_size || lh !== region.line_height || rot !== region.rotation ||
+      sw !== region.stroke_width || tc !== region.text_color || sc !== region.stroke_color
+    ) {
+      patch({ font_size: fs, line_height: lh, rotation: rot, stroke_width: sw, text_color: tc, stroke_color: sc });
+    }
+  };
 
   return (
     <div className="space-y-3 overflow-y-auto p-3 text-xs">
-      {pageLocked && (
+      {(pageLocked || running) && (
         <div className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-amber-800">
-          当前页已开启整页锁定（page_locked），精修写入已禁用，请先在顶部工具栏解锁。
+          {running ? '流水线运行中，精修操作暂时禁用。' : '当前页已开启整页锁定（page_locked），精修写入已禁用，请先在顶部工具栏解锁。'}
         </div>
       )}
 
@@ -97,7 +123,7 @@ export function RegionInspector(props: RegionInspectorProps) {
                 key={key}
                 size="sm"
                 variant={locked ? 'primary' : 'outline'}
-                disabled={pageLocked}
+                disabled={disabled}
                 onClick={() => patch({ [key]: !locked })}
               >
                 {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
@@ -112,11 +138,11 @@ export function RegionInspector(props: RegionInspectorProps) {
         <div className="flex items-center justify-between">
           <span className="font-medium text-[var(--ink)]">译文编辑</span>
           <div className="flex gap-1">
-            <Button size="sm" variant="ghost" disabled={pageLocked} onClick={() => onSmartBreak(region.id)} title="中文避头尾标点智能断行">
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onSmartBreak(region.id)} title="中文避头尾标点智能断行">
               <WrapText className="h-3 w-3" />
               避头尾断行
             </Button>
-            <Button size="sm" variant="ghost" disabled={pageLocked} onClick={() => onStripBreaks(region.id)} title="清除手动换行">
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onStripBreaks(region.id)} title="清除手动换行">
               <RotateCcw className="h-3 w-3" />
               去换行
             </Button>
@@ -124,7 +150,7 @@ export function RegionInspector(props: RegionInspectorProps) {
         </div>
         <textarea
           rows={4}
-          disabled={pageLocked}
+          disabled={disabled}
           value={draftTr}
           onChange={(e) => setDraftTr(e.target.value)}
           onBlur={() => {
@@ -141,7 +167,7 @@ export function RegionInspector(props: RegionInspectorProps) {
         <summary className="cursor-pointer text-[var(--ink-muted)]">原文内容（点击编辑）</summary>
         <textarea
           rows={2}
-          disabled={pageLocked}
+          disabled={disabled}
           value={draftSrc}
           onChange={(e) => setDraftSrc(e.target.value)}
           onBlur={() => {
@@ -156,14 +182,14 @@ export function RegionInspector(props: RegionInspectorProps) {
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">排版方向</span>
-          <Select disabled={pageLocked} value={region.writing_mode} onChange={(e) => patch({ writing_mode: e.target.value as 'vertical' | 'horizontal' })}>
+          <Select disabled={disabled} value={region.writing_mode} onChange={(e) => patch({ writing_mode: e.target.value as 'vertical' | 'horizontal' })}>
             <option value="vertical">竖排 (vertical-rl)</option>
             <option value="horizontal">横排 (horizontal)</option>
           </Select>
         </label>
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">对齐方式</span>
-          <Select disabled={pageLocked} value={region.text_align} onChange={(e) => patch({ text_align: e.target.value })}>
+          <Select disabled={disabled} value={region.text_align} onChange={(e) => patch({ text_align: e.target.value })}>
             <option value="start">靠前对齐</option>
             <option value="center">居中对齐</option>
             <option value="end">靠后对齐</option>
@@ -174,7 +200,7 @@ export function RegionInspector(props: RegionInspectorProps) {
       <label className="block space-y-1">
         <span className="text-[var(--ink-muted)]">字体选择（支持 fonts/ 外置与系统字体）</span>
         <Select
-          disabled={pageLocked}
+          disabled={disabled}
           value={region.font_family ?? ''}
           onChange={async (e) => {
             const val = e.target.value;
@@ -215,54 +241,54 @@ export function RegionInspector(props: RegionInspectorProps) {
       <div className="grid grid-cols-3 gap-2">
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">字号(px)</span>
-          <Input type="number" min={8} max={180} disabled={pageLocked} value={region.font_size ?? ''} placeholder="自动" onChange={(e) => patch({ font_size: e.target.value ? Number(e.target.value) : null })} />
+          <Input type="number" min={8} max={180} disabled={disabled} value={draftStyle.fs} placeholder="自动" onChange={(e) => setDraftStyle((s) => ({ ...s, fs: e.target.value }))} onBlur={commitStyle} />
         </label>
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">行高</span>
-          <Input type="number" step={0.05} min={0.8} max={2.5} disabled={pageLocked} value={region.line_height} onChange={(e) => patch({ line_height: Number(e.target.value) || 1.25 })} />
+          <Input type="number" step={0.05} min={0.8} max={2.5} disabled={disabled} value={draftStyle.lh} onChange={(e) => setDraftStyle((s) => ({ ...s, lh: e.target.value }))} onBlur={commitStyle} />
         </label>
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">旋转(deg)</span>
-          <Input type="number" min={-180} max={180} disabled={pageLocked} value={region.rotation} onChange={(e) => patch({ rotation: Number(e.target.value) || 0 })} />
+          <Input type="number" min={-180} max={180} disabled={disabled} value={draftStyle.rot} onChange={(e) => setDraftStyle((s) => ({ ...s, rot: e.target.value }))} onBlur={commitStyle} />
         </label>
       </div>
 
       <div className="grid grid-cols-3 gap-2">
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">字色</span>
-          <input type="color" disabled={pageLocked} value={region.text_color || '#000000'} onChange={(e) => patch({ text_color: e.target.value })} className="h-8 w-full cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5" />
+          <input type="color" disabled={disabled} value={draftStyle.tc} onChange={(e) => setDraftStyle((s) => ({ ...s, tc: e.target.value }))} onBlur={commitStyle} className="h-8 w-full cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5" />
         </label>
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">描边色</span>
-          <input type="color" disabled={pageLocked} value={region.stroke_color || '#ffffff'} onChange={(e) => patch({ stroke_color: e.target.value, stroke_width: region.stroke_width || 1.5 })} className="h-8 w-full cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5" />
+          <input type="color" disabled={disabled} value={draftStyle.sc} onChange={(e) => setDraftStyle((s) => ({ ...s, sc: e.target.value, sw: Number(s.sw) > 0 ? s.sw : '1.5' }))} onBlur={commitStyle} className="h-8 w-full cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5" />
         </label>
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">描边宽</span>
-          <Input type="number" step={0.5} min={0} max={10} disabled={pageLocked} value={region.stroke_width} onChange={(e) => patch({ stroke_width: Math.max(0, Number(e.target.value) || 0) })} />
+          <Input type="number" step={0.5} min={0} max={10} disabled={disabled} value={draftStyle.sw} onChange={(e) => setDraftStyle((s) => ({ ...s, sw: e.target.value }))} onBlur={commitStyle} />
         </label>
       </div>
 
       <div className="flex flex-wrap items-center gap-3 text-[var(--ink-secondary)]">
         <label className="inline-flex items-center gap-1 cursor-pointer">
-          <input type="checkbox" disabled={pageLocked} checked={region.in_bubble} onChange={(e) => patch({ in_bubble: e.target.checked })} />
+          <input type="checkbox" disabled={disabled} checked={region.in_bubble} onChange={(e) => patch({ in_bubble: e.target.checked })} />
           气泡内
         </label>
         <label className="inline-flex items-center gap-1 cursor-pointer">
-          <input type="checkbox" disabled={pageLocked} checked={region.is_sfx} onChange={(e) => patch({ is_sfx: e.target.checked })} />
+          <input type="checkbox" disabled={disabled} checked={region.is_sfx} onChange={(e) => patch({ is_sfx: e.target.checked })} />
           拟声词
         </label>
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2">
-        <Button size="sm" variant="outline" disabled={pageLocked || busy || region.inpaint_locked} onClick={() => onReInpaint(region.id)}>
+        <Button size="sm" variant="outline" disabled={disabled || busy || region.inpaint_locked} onClick={() => onReInpaint(region.id)}>
           <Eraser className="h-3 w-3" />
           强制重擦
         </Button>
-        <Button size="sm" variant="outline" disabled={pageLocked || busy || region.translation_locked} onClick={() => onRetranslate(region.id)}>
+        <Button size="sm" variant="outline" disabled={disabled || busy || region.translation_locked} onClick={() => onRetranslate(region.id)}>
           <Languages className="h-3 w-3" />
           重译
         </Button>
-        <Button size="sm" variant="danger" disabled={pageLocked || anyLock} onClick={onDeleteSelected}>
+        <Button size="sm" variant="danger" disabled={disabled || anyLock} onClick={onDeleteSelected}>
           <Trash2 className="h-3 w-3" />
           删除
         </Button>

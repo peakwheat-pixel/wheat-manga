@@ -112,7 +112,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             <MousePointer2 className="h-3.5 w-3.5" />
             选择编辑
           </Button>
-          <Button size="sm" variant={toolMode === 'draw' ? 'primary' : 'ghost'} disabled={pageLocked} onClick={() => onToolModeChange('draw')}>
+          <Button size="sm" variant={toolMode === 'draw' ? 'primary' : 'ghost'} disabled={pageLocked || running} onClick={() => onToolModeChange('draw')}>
             <PlusSquare className="h-3.5 w-3.5" />
             划框新建
           </Button>
@@ -121,19 +121,19 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             钉选问题
           </Button>
           <div className="mx-1 h-4 w-px bg-[var(--border)]" />
-          <Button size="sm" variant="outline" disabled={pageLocked || !canUndo} onClick={onUndo} title="Ctrl+Z">
+          <Button size="sm" variant="outline" disabled={pageLocked || running || !canUndo} onClick={onUndo} title="Ctrl+Z">
             <Undo2 className="h-3.5 w-3.5" />
             撤销
           </Button>
-          <Button size="sm" variant="outline" disabled={pageLocked || !canRedo} onClick={onRedo} title="Ctrl+Y">
+          <Button size="sm" variant="outline" disabled={pageLocked || running || !canRedo} onClick={onRedo} title="Ctrl+Y">
             <Redo2 className="h-3.5 w-3.5" />
             重做
           </Button>
-          <Button size="sm" variant="outline" disabled={pageLocked || selectedCount < 2} onClick={onMergeSelected}>
+          <Button size="sm" variant="outline" disabled={pageLocked || running || selectedCount < 2} onClick={onMergeSelected}>
             <Merge className="h-3.5 w-3.5" />
             合并框 ({selectedCount})
           </Button>
-          <Button size="sm" variant={pageLocked ? 'danger' : 'outline'} onClick={onTogglePageLock}>
+          <Button size="sm" variant={pageLocked ? 'danger' : 'outline'} disabled={running} onClick={onTogglePageLock}>
             {pageLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
             {pageLocked ? '整页已锁（解锁）' : '整页锁定'}
           </Button>

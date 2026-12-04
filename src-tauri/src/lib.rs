@@ -19,6 +19,8 @@ mod tests_phase2;
 #[cfg(test)]
 mod tests_phase2_fixes;
 #[cfg(test)]
+mod tests_phase3_audit;
+#[cfg(test)]
 mod tests_phase3_workbench;
 
 use std::sync::atomic::AtomicBool;
