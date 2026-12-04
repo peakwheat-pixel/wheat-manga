@@ -202,3 +202,5 @@ export interface PipelineRunSummary {
   skipped: number;
   canceled: boolean;
 }
+
+export * from './types_workbench';

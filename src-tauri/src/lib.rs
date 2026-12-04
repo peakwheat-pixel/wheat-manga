@@ -18,6 +18,8 @@ mod tests_phase1_2_audit;
 mod tests_phase2;
 #[cfg(test)]
 mod tests_phase2_fixes;
+#[cfg(test)]
+mod tests_phase3_workbench;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -148,6 +150,16 @@ pub fn run() {
             commands::pipeline::discard_book_glossary,
             commands::pipeline::upsert_prompt_template,
             commands::pipeline::delete_prompt_template,
+            commands::workbench::create_region,
+            commands::workbench::update_region,
+            commands::workbench::delete_regions,
+            commands::workbench::merge_regions,
+            commands::workbench::sync_page_regions_snapshot,
+            commands::workbench::set_page_locked,
+            commands::workbench::list_issue_markers,
+            commands::workbench::create_issue_marker,
+            commands::workbench::update_issue_marker,
+            commands::workbench::delete_issue_marker,
         ])
         .run(tauri::generate_context!())
     {

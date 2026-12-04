@@ -3,9 +3,13 @@ import type {
   AppInfo,
   BackupEntry,
   BookSummary,
+  CreateIssueMarkerInput,
+  CreateRegionInput,
   FontItem,
   GlossaryTermItem,
+  IssueMarkerItem,
   LanguageHint,
+  MergeRegionsInput,
   ModelPluginInfo,
   PageItem,
   PipelineRunSummary,
@@ -18,6 +22,8 @@ import type {
   SavePromptTemplateInput,
   SaveProviderInput,
   SfxPolicy,
+  UpdateIssueMarkerInput,
+  UpdateRegionInput,
 } from './types';
 
 /** 构造受控 nm:// 二进制图片 URL（Windows WebView2 使用 http://nm.localhost） */
@@ -38,6 +44,10 @@ export function nmPageCleanUrl(pageId: string, updatedAt: string): string {
 
 export function nmBookCoverUrl(bookId: string): string {
   return nmUrl(`/book/${encodeURIComponent(bookId)}/cover`);
+}
+
+export function nmCustomFontUrl(filename: string): string {
+  return nmUrl(`/font/${encodeURIComponent(filename)}`);
 }
 
 export const api = {
@@ -153,4 +163,25 @@ export const api = {
   upsertPromptTemplate: (input: SavePromptTemplateInput) =>
     invoke<PromptTemplateItem>('upsert_prompt_template', { input }),
   deletePromptTemplate: (id: string) => invoke<void>('delete_prompt_template', { id }),
+
+  createRegion: (input: CreateRegionInput) => invoke<RegionItem>('create_region', { input }),
+  updateRegion: (input: UpdateRegionInput) => invoke<RegionItem>('update_region', { input }),
+  deleteRegions: (pageId: string, regionIds: string[]) =>
+    invoke<RegionItem[]>('delete_regions', { pageId, regionIds }),
+  mergeRegions: (input: MergeRegionsInput) => invoke<RegionItem[]>('merge_regions', { input }),
+  syncPageRegionsSnapshot: (pageId: string, regions: RegionItem[]) =>
+    invoke<RegionItem[]>('sync_page_regions_snapshot', { pageId, regions }),
+  setPageLocked: (pageId: string, locked: boolean) =>
+    invoke<PageItem>('set_page_locked', { pageId, locked }),
+  listIssueMarkers: (bookId: string, pageId?: string, stateFilter?: string) =>
+    invoke<IssueMarkerItem[]>('list_issue_markers', {
+      bookId,
+      pageId: pageId ?? null,
+      stateFilter: stateFilter ?? null,
+    }),
+  createIssueMarker: (input: CreateIssueMarkerInput) =>
+    invoke<IssueMarkerItem>('create_issue_marker', { input }),
+  updateIssueMarker: (input: UpdateIssueMarkerInput) =>
+    invoke<IssueMarkerItem>('update_issue_marker', { input }),
+  deleteIssueMarker: (id: string) => invoke<void>('delete_issue_marker', { id }),
 };

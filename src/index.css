@@ -38,3 +38,40 @@ dialog::backdrop {
   content-visibility: auto;
   contain-intrinsic-size: auto none auto 310px;
 }
+
+/* 原生 Popover 右键菜单（modern-web-guidance: context-menu） */
+.menu-anchor {
+  position: fixed;
+  inline-size: 0;
+  block-size: 0;
+  pointer-events: none;
+}
+
+[popover].nm-context-menu {
+  margin: 0;
+  inset: auto;
+  min-width: 196px;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 10px 25px -5px rgb(15 23 42 / 0.16);
+  padding: 0.25rem;
+}
+
+@supports (anchor-name: --a) {
+  [popover].nm-context-menu {
+    position-area: block-end span-inline-end;
+    position-try: flip-inline, flip-block, flip-start;
+  }
+}
+
+[popover].nm-context-menu:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+
+@supports not selector(:popover-open) {
+  [popover].nm-context-menu:not(.\:popover-open) {
+    display: none;
+  }
+}
