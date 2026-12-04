@@ -7,8 +7,8 @@ use ort::session::Session;
 use ort::value::TensorRef;
 
 use crate::ai::detector_post::{
-    mask_to_polygon, mask_to_rle, nms_candidates, overlap_ratio_in_bubble, sigmoid,
-    sort_regions_reading_order, RawCandidate,
+    compute_vertical_tiles, mask_to_polygon, mask_to_rle, nms_candidates,
+    overlap_ratio_in_bubble, sigmoid, sort_regions_reading_order, RawCandidate,
 };
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::{resolve_plugin_file, ModelPluginInfo};
@@ -31,11 +31,6 @@ pub struct RfDetrDetector {
 }
 
 impl RfDetrDetector {
-    pub fn load(model_dir: &Path) -> AppResult<Self> {
-        let onnx_path = model_dir.join("rfdetr-seg-2xlarge.onnx");
-        Self::load_with_cfg(&onnx_path, DEFAULT_INPUT_SIZE, 4.0, 128, DEFAULT_THRESHOLDS, 0.80)
-    }
-
     /// 按 model.json 动态加载检测模型及其输入/阈值参数
     pub fn load_from_plugin(info: &ModelPluginInfo) -> AppResult<Self> {
         let weights_path = resolve_plugin_file(info, "weights", ".onnx", "rfdetr-seg-2xlarge.onnx");
@@ -63,7 +58,7 @@ impl RfDetrDetector {
         if !onnx_path.is_file() {
             return Err(AppError::NotFound(format!("未找到检测模型权重: {}", onnx_path.display())));
         }
-        // 注：RF-DETR 2XL 单层 Softmax workspace 实测峰值约 2.04GB，配额设 6.2GB 以防 BFCArena OOM，并在 OCR 前释放
+        // 注：RF-DETR 2XL 单层 Softmax/Einsum 需 7.2GB BFCArena 防碎片上限，由 EngineHub 分时互斥释放不常驻
         let session = build_ort_session(onnx_path, 7_200_000_000)?;
         Ok(Self {
             session: Mutex::new(session),
@@ -160,20 +155,11 @@ impl DetectorEngine for RfDetrDetector {
 
         let raw_all = if (rgb.height as f32 / rgb.width.max(1) as f32) > self.tiling_ratio {
             let mut merged = Vec::new();
-            // 严格按 1152px 切片与 128px 重叠步长滑动，避免窄宽长图漏扫
-            let tile_h = self.input_size.min(rgb.height).max(256);
-            let step = tile_h.saturating_sub(self.tile_overlap).max(1);
-            let mut y = 0;
-            while y < rgb.height {
-                let h = tile_h.min(rgb.height - y);
+            for (y, h) in compute_vertical_tiles(rgb.height, self.input_size.max(256), self.tile_overlap) {
                 let crop = image::imageops::crop_imm(&full_img, 0, y, rgb.width, h).to_image();
                 let y_off = y as f32 / rgb.height.max(1) as f32;
                 let y_scale = h as f32 / rgb.height.max(1) as f32;
                 merged.extend(self.infer_tile(&crop, y_off, y_scale)?);
-                if y + h >= rgb.height {
-                    break;
-                }
-                y += step;
             }
             nms_candidates(merged, 0.45)
         } else {

@@ -130,11 +130,6 @@ impl CandleLamaInpainter {
         Self::load_weights(&weights)
     }
 
-    pub fn load(model_dir: &Path) -> AppResult<Self> {
-        let weights = model_dir.join("lama-manga.safetensors");
-        Self::load_weights(&weights)
-    }
-
     pub fn load_weights(weights: &Path) -> AppResult<Self> {
         if !weights.is_file() {
             return Err(AppError::NotFound(format!("未找到 LaMa 权重: {}", weights.display())));

@@ -32,8 +32,10 @@ npm-debug.log*
 tools/model-bench/output/
 tools/model-bench/golden/
 tools/model-bench/golden_raw/
+tools/model-bench/golden_rtdetr/
 tools/model-bench/rust_out/
-tools/model-bench/output/
+tools/model-bench/rust_out_rtdetr/
+tools/model-bench/output_rtdetr/
 tools/model-bench/.venv/
 tools/model-bench/__pycache__/
 

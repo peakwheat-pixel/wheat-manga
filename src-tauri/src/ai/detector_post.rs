@@ -229,3 +229,20 @@ pub fn sort_regions_reading_order(regions: &mut [DetectedRegion], rtl: bool) {
         })
     });
 }
+
+/// 生成长图垂直滑窗切片区间 `(y_start, height)`（与 128px 重叠 NMS 配套使用）
+pub fn compute_vertical_tiles(height: u32, tile_h: u32, overlap: u32) -> Vec<(u32, u32)> {
+    let th = tile_h.min(height).max(1);
+    let step = th.saturating_sub(overlap).max(1);
+    let mut out = Vec::new();
+    let mut y = 0_u32;
+    while y < height {
+        let h = th.min(height - y);
+        out.push((y, h));
+        if y + h >= height {
+            break;
+        }
+        y += step;
+    }
+    out
+}

@@ -1,12 +1,12 @@
 use std::sync::Mutex;
 
-use image::{imageops::FilterType, RgbImage};
+use image::RgbImage;
 use ndarray::{Array2, Array4};
 use ort::session::Session;
 use ort::value::TensorRef;
 
 use crate::ai::detector_post::{
-    nms_candidates, sort_regions_reading_order, RawCandidate,
+    compute_vertical_tiles, nms_candidates, sort_regions_reading_order, RawCandidate,
 };
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::resolve_plugin_file;
@@ -71,15 +71,15 @@ impl RtDetrDetector {
     ) -> AppResult<Vec<RawCandidate>> {
         let (tw, th) = tile_rgb.dimensions();
         let sz = self.input_size as usize;
-        let resized = image::imageops::resize(tile_rgb, self.input_size, self.input_size, FilterType::Triangle);
+        let resized_f32 = crate::ai::resize_util::resize_rgb_bilinear_aa_f32(tile_rgb, self.input_size, self.input_size);
 
-        // preprocessor_config.json 明确 do_normalize=false, rescale_factor=1/255
+        // preprocessor_config.json 明确 do_normalize=false, rescale_factor=1/255（与 resize_util 输出 [0,1] 一致）
         let mut tensor = Array4::<f32>::zeros((1, 3, sz, sz));
         for y in 0..sz {
             for x in 0..sz {
-                let p = resized.get_pixel(x as u32, y as u32).0;
+                let off = (y * sz + x) * 3;
                 for c in 0..3 {
-                    tensor[[0, c, y, x]] = p[c] as f32 / 255.0;
+                    tensor[[0, c, y, x]] = resized_f32[off + c];
                 }
             }
         }
@@ -158,19 +158,11 @@ impl DetectorEngine for RtDetrDetector {
 
         let raw_all = if (rgb.height as f32 / rgb.width.max(1) as f32) > self.tiling_ratio {
             let mut merged = Vec::new();
-            let tile_h = self.input_size.min(rgb.height).max(256);
-            let step = tile_h.saturating_sub(self.tile_overlap).max(1);
-            let mut y = 0;
-            while y < rgb.height {
-                let h = tile_h.min(rgb.height - y);
+            for (y, h) in compute_vertical_tiles(rgb.height, self.input_size.max(256), self.tile_overlap) {
                 let crop = image::imageops::crop_imm(&full_img, 0, y, rgb.width, h).to_image();
                 let y_off = y as f32 / rgb.height.max(1) as f32;
                 let y_scale = h as f32 / rgb.height.max(1) as f32;
                 merged.extend(self.infer_tile(&crop, y_off, y_scale)?);
-                if y + h >= rgb.height {
-                    break;
-                }
-                y += step;
             }
             nms_candidates(merged, 0.45)
         } else {

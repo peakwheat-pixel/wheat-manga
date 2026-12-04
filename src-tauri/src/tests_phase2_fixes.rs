@@ -242,3 +242,39 @@ fn test_rtdetr_plugin_manifest_mapping() {
         }
     }
 }
+
+#[test]
+fn test_audit_fixes_tiling_feather_and_detector_routing() {
+    use crate::ai::detector_post::compute_vertical_tiles;
+    use crate::ai::engine_hub::select_ready_plugin;
+    use crate::ai::inpaint_tiling::axis_feather_weight;
+    use crate::ai::registry::ModelPluginInfo;
+    use crate::ai::resize_util::resize_rgb_bilinear_aa_u8;
+    use image::RgbImage;
+
+    let v_tiles = compute_vertical_tiles(3321, 1152, 128);
+    assert!(v_tiles.len() >= 3 && v_tiles[0].0 == 0);
+    assert_eq!(v_tiles.last().map(|t| t.0 + t.1), Some(3321));
+
+    let img = RgbImage::from_raw(10, 10, vec![128_u8; 300]).unwrap();
+    let u8_out = resize_rgb_bilinear_aa_u8(&img, 6, 6);
+    assert_eq!(u8_out.get_pixel(3, 3).0, [128, 128, 128]);
+
+    assert!((axis_feather_weight(0, 0, 960, 1500) - 1.0).abs() < 1e-5);
+    assert!(axis_feather_weight(768, 768, 1500, 1500) < axis_feather_weight(864, 768, 1500, 1500));
+
+    let mk = |id: &str, arch: &str| ModelPluginInfo {
+        id: id.into(), name: id.into(), task: "detector".into(), backend: "ort".into(),
+        arch: arch.into(), languages: vec!["ja".into()], dir_path: "x".into(),
+        weights_ready: true, sha256_verified: None, total_bytes: 1, input: None, defaults: None, error: None,
+    };
+    let rank = |m: &ModelPluginInfo| match m.arch.as_str() {
+        "rfdetr_seg" => Some(0),
+        "rtdetr_v2" => Some(1),
+        _ => None,
+    };
+    let both = vec![mk("rtdetr-v2", "rtdetr_v2"), mk("rfdetr-seg-2xl", "rfdetr_seg")];
+    assert_eq!(select_ready_plugin(&both, "detector", None, "d", rank).unwrap().id, "rfdetr-seg-2xl");
+    assert_eq!(select_ready_plugin(&both, "detector", Some("rtdetr-v2"), "d", rank).unwrap().id, "rtdetr-v2");
+    assert_eq!(select_ready_plugin(&[both[0].clone()], "detector", None, "d", rank).unwrap().id, "rtdetr-v2");
+}

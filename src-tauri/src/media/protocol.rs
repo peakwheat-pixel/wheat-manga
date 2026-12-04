@@ -28,7 +28,7 @@ pub fn handle_nm_protocol(
                 .status(StatusCode::BAD_REQUEST)
                 .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
                 .body(b"Invalid nm:// route".to_vec())
-                .unwrap();
+                .unwrap_or_else(|_| Response::new(Vec::new()));
         }
     };
 
@@ -39,12 +39,12 @@ pub fn handle_nm_protocol(
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .header(header::CACHE_CONTROL, "no-cache")
             .body(payload.bytes)
-            .unwrap(),
+            .unwrap_or_else(|_| Response::new(Vec::new())),
         Err(err) => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(err.to_string().into_bytes())
-            .unwrap(),
+            .unwrap_or_else(|_| Response::new(Vec::new())),
     }
 }

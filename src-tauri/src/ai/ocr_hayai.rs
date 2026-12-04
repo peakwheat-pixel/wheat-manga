@@ -25,22 +25,11 @@ pub struct HayaiOcr {
     decoder: Mutex<Session>,
     tokenizer: Tokenizer,
     max_decode_steps: usize,
-    // 注：v2.5 README 明确文本位置 BOS=0, 解码步=1,2,...；v2.7 需偏移 64.0
     text_rope_offset: f32,
 }
 
 impl HayaiOcr {
-    pub fn load(model_dir: &Path) -> AppResult<Self> {
-        Self::load_files(
-            &model_dir.join("hayai-ocr-vision.onnx"),
-            &model_dir.join("hayai-ocr-decoder.onnx"),
-            &model_dir.join("hayai-ocr-tokenizer.json"),
-            DEFAULT_MAX_DECODE_STEPS,
-            0.0,
-        )
-    }
-
-    /// 按 model.json 动态加载 Hayai v2.5 / v2.7 ONNX 模型文件与参数
+    /// 按 model.json 动态加载 Hayai v2.5 ONNX 模型文件与参数
     pub fn load_from_plugin(info: &ModelPluginInfo) -> AppResult<Self> {
         let vis_path = resolve_plugin_file(info, "vision", "", "hayai-ocr-vision.onnx");
         let dec_path = resolve_plugin_file(info, "decoder", "", "hayai-ocr-decoder.onnx");
@@ -56,7 +45,7 @@ impl HayaiOcr {
             .as_ref()
             .and_then(|v| v.get("text_rope_offset"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(if info.arch.contains("2_7") || info.id.contains("2.7") { 64.0 } else { 0.0 }) as f32;
+            .unwrap_or(0.0) as f32;
         Self::load_files(&vis_path, &dec_path, &tok_path, max_steps.max(16), offset)
     }
 

@@ -128,7 +128,7 @@ pub async fn run_single_page(
         rle_map = match_rle_to_saved_regions(&detected, &saved_regions);
         update_page_mid_status(db, page.id.clone(), "detected".into())?;
 
-        // 加载 OCR 前先释放 6.2GB 检测 Session，防止与 OCR 叠加超越 3-4GB 显存预算
+        // 加载 OCR 前先释放 7.2GB 检测 Session，防止与 OCR 叠加超越 3-4GB 显存预算
         cfg.hub.release_detector();
 
         let ocr = cfg.hub.get_ocr_with_pref(cfg.registry, cfg.active_ocr).map_err(|e| {

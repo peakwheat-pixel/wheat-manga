@@ -35,11 +35,11 @@ def save_manga_pages(manifest: list) -> None:
         ("manga_bw_02", "bw_screentone", 22),
         ("manga_bw_03", "bw_screentone", 31),
         ("manga_bw_04", "bw_screentone", 44),
-        ("manga_bw_05", "bw_screentone", 58),
+        ("manga_bw_05", "bw_screentone", 55),
         ("manga_furigana_01", "vertical_furigana", 67),
         ("manga_furigana_02", "vertical_furigana", 79),
         ("manga_furigana_03", "vertical_furigana", 92),
-        ("manga_sfx_01", "cross_sfx", 108),
+        ("manga_sfx_01", "cross_sfx", 42),
         ("manga_sfx_02", "cross_sfx", 125),
     ]
     for case_id, category, page_idx in labels:
@@ -90,7 +90,7 @@ def save_webtoon_pages(manifest: list) -> None:
     # 将连续 3 页纵向拼接为 h/w > 4.2 的韩文彩字长条漫（真实触发长图动态切片）
     strip_specs = [
         ("kr_strip_01", "ep01_Potion-of-Flight", "E01", [1, 2, 3]),
-        ("kr_strip_02", "ep05_Special-holiday-episode", "E05", [1, 2, 3]),
+        ("kr_strip_02", "ep03_The-secret-ingredients", "E03", [1, 2, 3]),
         ("kr_strip_03", "ep06_The-Potion-Contest", "E06", [2, 3, 4]),
     ]
     for case_id, ep_dir, ep_tag, pages in strip_specs:

@@ -28,31 +28,43 @@ impl Default for EngineHub {
     }
 }
 
-/// 按可选激活 ID 优先选择插件；否则仅从受支持架构中按 ID 倒序选择最新版
-fn select_ready_plugin<'a>(
+/// 按可选激活 ID 优先选择插件；否则仅从受支持架构中按 (架构优先级, ID 倒序) 选择最优最新版
+pub(crate) fn select_ready_plugin<'a>(
     registry: &'a [ModelPluginInfo],
     task: &str,
     preferred_id: Option<&str>,
     hint: &str,
-    is_supported: impl Fn(&ModelPluginInfo) -> bool,
+    rank_fn: impl Fn(&ModelPluginInfo) -> Option<u8>,
 ) -> AppResult<&'a ModelPluginInfo> {
     if let Some(pid) = preferred_id {
         if let Some(found) = registry.iter().find(|m| m.task == task && m.weights_ready && m.id == pid) {
             return Ok(found);
         }
     }
-    let mut ready: Vec<&ModelPluginInfo> = registry
+    let mut ready: Vec<(u8, &ModelPluginInfo)> = registry
         .iter()
-        .filter(|m| m.task == task && m.weights_ready && is_supported(m))
+        .filter(|m| m.task == task && m.weights_ready)
+        .filter_map(|m| rank_fn(m).map(|rk| (rk, m)))
         .collect();
     if ready.is_empty() {
-        ready = registry.iter().filter(|m| m.task == task && m.weights_ready).collect();
+        ready = registry
+            .iter()
+            .filter(|m| m.task == task && m.weights_ready)
+            .map(|m| (u8::MAX, m))
+            .collect();
     }
-    ready.sort_by(|a, b| b.id.cmp(&a.id));
+    ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.id.cmp(&a.1.id)));
     ready
         .into_iter()
         .next()
+        .map(|(_, m)| m)
         .ok_or_else(|| AppError::NotFound(format!("未找到就绪的{hint}模型插件（models/{task}/）")))
+}
+
+fn clear_slot<T: ?Sized>(slot: &Mutex<Option<CachedSlot<T>>>) {
+    if let Ok(mut g) = slot.lock() {
+        *g = None;
+    }
 }
 
 fn get_or_load_by_id<T: ?Sized>(
@@ -101,16 +113,14 @@ impl EngineHub {
         registry: &[ModelPluginInfo],
         preferred_id: Option<&str>,
     ) -> AppResult<Arc<dyn DetectorEngine>> {
-        // 检测器显存占用最高，加载前释放 OCR 与 LaMa，防止跨页连续处理时叠加超限
-        if let Ok(mut g) = self.ocr.lock() {
-            *g = None;
-        }
-        if let Ok(mut g) = self.inpainter.lock() {
-            *g = None;
-        }
+        // 检测器、OCR 与 LaMa 严格分时互斥独占显存，防止多引擎叠加突破 16GB 共存预算
+        clear_slot(&self.ocr);
+        clear_slot(&self.inpainter);
         self.touch_activity();
-        let info = select_ready_plugin(registry, "detector", preferred_id, "检测", |m| {
-            m.arch == "rfdetr_seg"
+        let info = select_ready_plugin(registry, "detector", preferred_id, "检测", |m| match m.arch.as_str() {
+            "rfdetr_seg" => Some(0),
+            "rtdetr_v2" => Some(1),
+            _ => None,
         })?;
         get_or_load_by_id(&self.detector, &info.id, "检测缓存锁异常", || match info.arch.as_str() {
             "rfdetr_seg" => Ok(Arc::new(RfDetrDetector::load_from_plugin(info)?)),
@@ -130,9 +140,13 @@ impl EngineHub {
         registry: &[ModelPluginInfo],
         preferred_id: Option<&str>,
     ) -> AppResult<Arc<dyn OcrEngine>> {
+        clear_slot(&self.detector);
+        clear_slot(&self.inpainter);
         self.touch_activity();
-        let info = select_ready_plugin(registry, "ocr", preferred_id, " OCR ", |m| {
-            m.arch.starts_with("hayai")
+        let info = select_ready_plugin(registry, "ocr", preferred_id, " OCR ", |m| match m.arch.as_str() {
+            "hayai_v2_7" => Some(0),
+            a if a.starts_with("hayai") => Some(1),
+            _ => None,
         })?;
         get_or_load_by_id(&self.ocr, &info.id, "OCR 缓存锁异常", || match info.arch.as_str() {
             "hayai_v2_7" => Ok(Arc::new(crate::ai::ocr_hayai_v27::HayaiOcrV27::load_from_plugin(info)?)),
@@ -150,10 +164,11 @@ impl EngineHub {
         registry: &[ModelPluginInfo],
         preferred_id: Option<&str>,
     ) -> AppResult<Arc<dyn InpaintEngine>> {
-        self.release_detector();
+        clear_slot(&self.detector);
+        clear_slot(&self.ocr);
         self.touch_activity();
         let info = select_ready_plugin(registry, "inpaint", preferred_id, "擦除", |m| {
-            m.backend == "candle" && m.arch.contains("lama")
+            (m.backend == "candle" && m.arch.contains("lama")).then_some(0)
         })?;
         get_or_load_by_id(&self.inpainter, &info.id, "LaMa 缓存锁异常", || {
             match (info.backend.as_str(), info.arch.as_str()) {

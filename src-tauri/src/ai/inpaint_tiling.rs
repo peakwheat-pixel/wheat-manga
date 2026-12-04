@@ -28,7 +28,19 @@ pub(crate) fn axis_windows(total: u32) -> Vec<(u32, u32)> {
     wins
 }
 
-/// 对大图/长图执行 2D 重叠切片 LaMa 推理（跳过全零掩膜块），规避 CUDA im2col u32 溢出与长条漫 OOM
+/// 计算 1D 重叠区间线性羽化权重（贴近整图首尾端不衰减；内侧重叠带平滑 0->1 过渡）
+pub(crate) fn axis_feather_weight(pos: u32, start: u32, end: u32, total: u32) -> f32 {
+    let mut w = 1.0_f32;
+    if start > 0 {
+        w = w.min(((pos - start + 1) as f32 / OVERLAP as f32).clamp(0.0, 1.0));
+    }
+    if end < total {
+        w = w.min(((end - pos) as f32 / OVERLAP as f32).clamp(0.0, 1.0));
+    }
+    w.max(1e-4)
+}
+
+/// 对大图/长图执行 2D 重叠羽化切片 LaMa 推理（跳过空掩膜块），兼顾防 CUDA im2col 溢出与无缝过渡
 pub(crate) fn run_tiled_inpaint<F>(
     rgb: &ImageBuffer,
     mask: &MaskBuffer,
@@ -46,17 +58,13 @@ where
 
     let x_wins = axis_windows(w);
     let y_wins = axis_windows(h);
-    let mut final_rgb = rgb.rgb.clone();
     let wu = w as usize;
+    let total_px = wu * h as usize;
+    let mut rgb_acc = vec![0.0_f32; total_px * 3];
+    let mut weight_acc = vec![0.0_f32; total_px];
 
-    for (yi, &(y0, y1)) in y_wins.iter().enumerate() {
-        let wy0 = if yi == 0 { 0 } else { (y0 + y_wins[yi - 1].1) / 2 };
-        let wy1 = if yi + 1 == y_wins.len() { h } else { (y_wins[yi + 1].0 + y1) / 2 };
-
-        for (xi, &(x0, x1)) in x_wins.iter().enumerate() {
-            let wx0 = if xi == 0 { 0 } else { (x0 + x_wins[xi - 1].1) / 2 };
-            let wx1 = if xi + 1 == x_wins.len() { w } else { (x_wins[xi + 1].0 + x1) / 2 };
-
+    for &(y0, y1) in &y_wins {
+        for &(x0, x1) in &x_wins {
             let tw = (x1 - x0) as usize;
             let th = (y1 - y0) as usize;
             let mut tile_mask = Vec::with_capacity(tw * th);
@@ -83,19 +91,34 @@ where
                 &MaskBuffer { width: x1 - x0, height: y1 - y0, data: tile_mask },
             )?;
 
-            for py in wy0..wy1 {
+            for py in y0..y1 {
+                let wy = axis_feather_weight(py, y0, y1, h);
                 let ly = (py - y0) as usize;
-                for px in wx0..wx1 {
-                    if mask.data[py as usize * wu + px as usize] > 127 {
-                        let lx = (px - x0) as usize;
-                        let src = (ly * tw + lx) * 3;
-                        let dst = (py as usize * wu + px as usize) * 3;
-                        final_rgb[dst..dst + 3].copy_from_slice(&out.rgb[src..src + 3]);
+                for px in x0..x1 {
+                    let gi = py as usize * wu + px as usize;
+                    if mask.data[gi] <= 127 {
+                        continue;
                     }
+                    let wxy = wy * axis_feather_weight(px, x0, x1, w);
+                    let src = (ly * tw + (px - x0) as usize) * 3;
+                    let dst = gi * 3;
+                    rgb_acc[dst] += out.rgb[src] as f32 * wxy;
+                    rgb_acc[dst + 1] += out.rgb[src + 1] as f32 * wxy;
+                    rgb_acc[dst + 2] += out.rgb[src + 2] as f32 * wxy;
+                    weight_acc[gi] += wxy;
                 }
             }
         }
     }
 
+    let mut final_rgb = rgb.rgb.clone();
+    for (gi, &wsum) in weight_acc.iter().enumerate() {
+        if wsum > 0.0 && mask.data[gi] > 127 {
+            let p = gi * 3;
+            for c in 0..3 {
+                final_rgb[p + c] = (rgb_acc[p + c] / wsum).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
     Ok(ImageBuffer { width: w, height: h, rgb: final_rgb })
 }

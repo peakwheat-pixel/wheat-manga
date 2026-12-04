@@ -64,3 +64,13 @@ pub fn resize_rgb_bilinear_aa_f32(img: &RgbImage, out_w: u32, out_h: u32) -> Vec
     }
     out
 }
+
+/// 抗锯齿双线性 RGB 缩放并量化为 uint8 图像（对齐 PIL.Image.Resampling.BILINEAR）
+pub fn resize_rgb_bilinear_aa_u8(img: &RgbImage, out_w: u32, out_h: u32) -> RgbImage {
+    let f32_buf = resize_rgb_bilinear_aa_f32(img, out_w, out_h);
+    let raw: Vec<u8> = f32_buf
+        .into_iter()
+        .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+        .collect();
+    RgbImage::from_raw(out_w, out_h, raw).unwrap_or_else(|| RgbImage::new(out_w, out_h))
+}

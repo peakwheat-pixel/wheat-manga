@@ -20,7 +20,8 @@ from tokenizers import Tokenizer
 from transformers import AutoModel
 
 REPO_ID = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
-DEFAULT_OUT = pathlib.Path(r"C:\Users\49745\AppData\Roaming\NewMangaV2\models\ocr\hayai-v2.7-onnx")
+APPDATA_ROOT = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData/Roaming"))
+DEFAULT_OUT = pathlib.Path(os.environ.get("NEW_MANGA_MODELS_DIR") or (APPDATA_ROOT / "NewMangaV2/models")) / "ocr/hayai-v2.7-onnx"
 
 
 def _rms(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:

@@ -30,21 +30,22 @@ struct StagedPage {
     ocr_ms: u128,
 }
 
-/// 开发期模型对拍导出工具（绝不打入发行包）：三阶段显存隔离导出 regions.json、mask.png、clean.png 与 timing.json
+/// 开发期模型对拍导出工具（绝不打入发行包）：分阶段互斥导出 regions.json、mask.png、clean.png 与 timing.json
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     let mut pos = Vec::new();
-    let (mut det_pref, mut ocr_pref) = (None::<String>, None::<String>);
+    let (mut det_pref, mut ocr_pref, mut detect_only) = (None::<String>, None::<String>, false);
     let mut idx = 1;
     while idx < args.len() {
         match args[idx].as_str() {
             "--detector" if idx + 1 < args.len() => { det_pref = Some(args[idx + 1].clone()); idx += 2; }
             "--ocr" if idx + 1 < args.len() => { ocr_pref = Some(args[idx + 1].clone()); idx += 2; }
+            "--detect-only" => { detect_only = true; idx += 1; }
             val => { pos.push(val.to_string()); idx += 1; }
         }
     }
     if pos.len() < 2 {
-        eprintln!("用法: cargo run --release --manifest-path src-tauri/Cargo.toml --features cuda --example model_bench_export -- [--detector ID] [--ocr ID] <输入目录> <输出目录> [ja|ko|auto]");
+        eprintln!("用法: cargo run --release --manifest-path src-tauri/Cargo.toml --features cuda --example model_bench_export -- [--detector ID] [--ocr ID] [--detect-only] <输入目录> <输出目录> [ja|ko|auto]");
         std::process::exit(2);
     }
     let (in_dir, out_dir) = (PathBuf::from(&pos[0]), PathBuf::from(&pos[1]));
@@ -60,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     files.sort();
 
-    // 阶段 A：批量检测并立即释放 7.2GB 检测池
+    // 阶段 A：批量检测
     let mut pages = Vec::with_capacity(files.len());
     {
         let detector = hub.get_detector_with_pref(&registry, det_pref.as_deref())?;
@@ -77,7 +78,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     hub.release_detector();
 
-    // 阶段 B：批量 OCR 并落盘 regions.json 与 mask.png，完成后释放 3GB ORT OCR 池
+    if detect_only {
+        for page in pages {
+            let case_dir = out_dir.join(&page.stem);
+            fs::create_dir_all(&case_dir)?;
+            write_regions_json(&case_dir, &page.raw, &page.regions, &page.lang, &[])?;
+            fs::write(case_dir.join("timing.json"), serde_json::to_string_pretty(&json!({
+                "det_ms": page.det_ms, "total_ms": page.det_ms
+            }))?)?;
+            println!("[det-only:{}] regions={} det={}ms", page.stem, page.regions.len(), page.det_ms);
+        }
+        hub.release_vram();
+        return Ok(());
+    }
+
+    // 阶段 B：批量 OCR 并落盘 regions.json 与 mask.png（EngineHub 自动互斥释放前序池）
     {
         let ocr = hub.get_ocr_with_pref(&registry, ocr_pref.as_deref())?;
         for page in &mut pages {
@@ -87,17 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let crops: Vec<_> = page.regions.iter().map(|r| crop_region_rgb(&page.raw, r.bbox, 6)).collect();
             let texts = if crops.is_empty() { Vec::new() } else { ocr.recognize_batch(&crops, &page.lang)? };
             page.ocr_ms = t1.elapsed().as_millis();
-
-            let rows: Vec<_> = page.regions.iter().enumerate().map(|(i, r)| {
-                let style = analyze_region_style(&page.raw, r.bbox, &page.lang);
-                json!({
-                    "index": i, "bbox": r.bbox, "polygon": r.polygon,
-                    "in_bubble": r.in_bubble, "is_sfx": r.is_sfx, "confidence": r.confidence,
-                    "source_text": texts.get(i).cloned().unwrap_or_default(),
-                    "text_color": style.text_color, "bg_color": style.bg_color,
-                })
-            }).collect();
-            fs::write(case_dir.join("regions.json"), serde_json::to_string_pretty(&rows)?)?;
+            write_regions_json(&case_dir, &page.raw, &page.regions, &page.lang, &texts)?;
             if let Some(mimg) = GrayImage::from_raw(page.mask.width, page.mask.height, page.mask.data.clone()) {
                 mimg.save(case_dir.join("mask.png"))?;
             }
@@ -122,6 +127,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("[{}] regions={} det={}ms ocr={}ms lama={}ms", page.stem, page.regions.len(), page.det_ms, page.ocr_ms, lama_ms);
     }
     hub.release_vram();
+    Ok(())
+}
+
+fn write_regions_json(case_dir: &Path, raw: &ImageBuffer, regions: &[DetectedRegion], lang: &str, texts: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let rows: Vec<_> = regions.iter().enumerate().map(|(i, r)| {
+        let style = analyze_region_style(raw, r.bbox, lang);
+        json!({
+            "index": i, "bbox": r.bbox, "polygon": r.polygon,
+            "in_bubble": r.in_bubble, "is_sfx": r.is_sfx, "confidence": r.confidence,
+            "source_text": texts.get(i).cloned().unwrap_or_default(),
+            "text_color": style.text_color, "bg_color": style.bg_color,
+        })
+    }).collect();
+    fs::write(case_dir.join("regions.json"), serde_json::to_string_pretty(&rows)?)?;
     Ok(())
 }
 

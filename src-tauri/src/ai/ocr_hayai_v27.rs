@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use image::{imageops::FilterType, RgbImage};
+use image::RgbImage;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayD, IxDyn};
 use ort::session::Session;
 use ort::value::TensorRef;
@@ -81,7 +81,7 @@ fn patchify_crop(crop: &ImageBuffer, max_patches: u32, min_patches: u32) -> AppR
         .ok_or_else(|| AppError::Validation("OCR 裁剪图像缓冲区尺寸不匹配".to_string()))?;
     let (th, tw, nh, nw) = naflex_target_size(crop.height, crop.width, max_patches, PATCH_SIZE, min_patches, 4.0);
     let owned = if tw != crop.width || th != crop.height {
-        Some(image::imageops::resize(&raw, tw, th, FilterType::Triangle))
+        Some(crate::ai::resize_util::resize_rgb_bilinear_aa_u8(&raw, tw, th))
     } else {
         None
     };
