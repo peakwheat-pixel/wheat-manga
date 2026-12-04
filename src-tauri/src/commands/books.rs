@@ -29,48 +29,68 @@ pub fn list_books(state: State<'_, AppState>) -> AppResult<Vec<BookSummary>> {
 }
 
 #[tauri::command]
-pub fn import_book_folder(
+pub async fn import_book_folder(
     state: State<'_, AppState>,
     path: String,
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
-    importer::import_folder(&state.db, &PathBuf::from(path), lang, sfx)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (lang, sfx) = normalize_import_opts(&db, language_hint, sfx_policy);
+        importer::import_folder(&db, &PathBuf::from(path), lang, sfx)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn import_book_archive(
+pub async fn import_book_archive(
     state: State<'_, AppState>,
     path: String,
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
-    importer::import_archive(&state.db, &PathBuf::from(path), lang, sfx)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (lang, sfx) = normalize_import_opts(&db, language_hint, sfx_policy);
+        importer::import_archive(&db, &PathBuf::from(path), lang, sfx)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn import_book_pdf(
+pub async fn import_book_pdf(
     state: State<'_, AppState>,
     path: String,
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
-    importer::import_pdf(&state.db, &PathBuf::from(path), lang, sfx)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (lang, sfx) = normalize_import_opts(&db, language_hint, sfx_policy);
+        importer::import_pdf(&db, &PathBuf::from(path), lang, sfx)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn import_book_images(
+pub async fn import_book_images(
     state: State<'_, AppState>,
     paths: Vec<String>,
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
-    let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    importer::import_images(&state.db, &path_bufs, lang, sfx)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (lang, sfx) = normalize_import_opts(&db, language_hint, sfx_policy);
+        let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        importer::import_images(&db, &path_bufs, lang, sfx)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]

@@ -1,13 +1,10 @@
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use crate::error::{AppError, AppResult};
 
 fn to_display_path(target: &Path) -> String {
-    let resolved = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-    let s = resolved.to_string_lossy().to_string();
-    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    crate::media::importer::normalize_path_str(target)
 }
 
 /// 在系统文件管理器中定位原图/原文件或打开目录（仅只读展示）

@@ -6,7 +6,8 @@ import math
 import pathlib
 from typing import Any
 
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageFilter
 
 
 def box_iou(a: list[float], b: list[float]) -> float:
@@ -22,8 +23,7 @@ def box_iou(a: list[float], b: list[float]) -> float:
 def levenshtein(a: str, b: str) -> int:
     dp = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
-        prev = dp[0]
-        dp[0] = i
+        prev, dp[0] = dp[0], i
         for j, cb in enumerate(b, 1):
             cur = dp[j]
             dp[j] = prev if ca == cb else 1 + min(prev, dp[j], dp[j - 1])
@@ -31,48 +31,68 @@ def levenshtein(a: str, b: str) -> int:
     return dp[-1]
 
 
-def _luma_grid(img: Image.Image) -> tuple[int, int, list[float]]:
-    rgb = img.convert("RGB")
-    w, h = rgb.size
-    px = [0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] for p in rgb.getdata()]
-    return w, h, px
+def _luma(arr: np.ndarray) -> np.ndarray:
+    return 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
 
 
-def _window_ssim(la: list[float], lb: list[float], w: int, h: int, win: int = 11, stride: int = 4) -> float:
+def _ssim_region(la: np.ndarray, lb: np.ndarray, roi: np.ndarray | None = None, win: int = 11, stride: int = 4) -> float:
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    h, w = la.shape
     if w < win or h < win:
-        win = min(w, h)
-        stride = 1
-    if win <= 0:
-        return 1.0
+        win, stride = max(1, min(w, h)), 1
     scores = []
     for y0 in range(0, h - win + 1, stride):
         for x0 in range(0, w - win + 1, stride):
-            va_s, vb_s = [], []
-            for dy in range(win):
-                row = (y0 + dy) * w + x0
-                va_s.extend(la[row : row + win])
-                vb_s.extend(lb[row : row + win])
-            n = len(va_s)
-            ma, mb = sum(va_s) / n, sum(vb_s) / n
-            va = sum((x - ma) ** 2 for x in va_s) / n
-            vb = sum((y - mb) ** 2 for y in vb_s) / n
-            cov = sum((x - ma) * (y - mb) for x, y in zip(va_s, vb_s)) / n
+            if roi is not None and not np.any(roi[y0 : y0 + win, x0 : x0 + win]):
+                continue
+            pa = la[y0 : y0 + win, x0 : x0 + win]
+            pb = lb[y0 : y0 + win, x0 : x0 + win]
+            ma, mb = float(pa.mean()), float(pb.mean())
+            va, vb = float(np.var(pa)), float(np.var(pb))
+            cov = float(np.mean((pa - ma) * (pb - mb)))
             scores.append(((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma ** 2 + mb ** 2 + c1) * (va + vb + c2)))
-    return sum(scores) / max(len(scores), 1)
+    return float(sum(scores) / max(len(scores), 1)) if scores else 1.0
 
 
-def psnr_and_ssim(img_a: Image.Image, img_b: Image.Image) -> tuple[float, float]:
-    w, h, la = _luma_grid(img_a)
-    wb, hb, lb = _luma_grid(img_b)
-    if (w, h) != (wb, hb):
-        img_b = img_b.resize((w, h), Image.Resampling.BILINEAR)
-        _, _, lb = _luma_grid(img_b)
-    a = list(img_a.convert("RGB").getdata())
-    b = list(img_b.convert("RGB").getdata())
-    mse = sum((pa[c] - pb[c]) ** 2 for pa, pb in zip(a, b) for c in range(3)) / max(len(a) * 3, 1)
-    psnr = 99.0 if mse < 1e-9 else 10.0 * math.log10((255.0 ** 2) / mse)
-    return psnr, _window_ssim(la, lb, w, h)
+def compute_inpaint_metrics(
+    img_ref: Image.Image, img_rust: Image.Image, mask_img: Image.Image | None, dilate_px: int = 8
+) -> dict[str, Any]:
+    ref_rgb = img_ref.convert("RGB")
+    rust_rgb = img_rust.convert("RGB")
+    if ref_rgb.size != rust_rgb.size:
+        rust_rgb = rust_rgb.resize(ref_rgb.size, Image.Resampling.BILINEAR)
+    a = np.asarray(ref_rgb, dtype=np.float64)
+    b = np.asarray(rust_rgb, dtype=np.float64)
+    la, lb = _luma(a), _luma(b)
+
+    mse_full = float(np.mean((a - b) ** 2))
+    psnr_full = 99.0 if mse_full < 1e-9 else 10.0 * math.log10((255.0 ** 2) / mse_full)
+    ssim_full = _ssim_region(la, lb, None)
+
+    if mask_img is None:
+        return {"psnr": round(psnr_full, 2), "ssim": round(ssim_full, 4), "psnr_mask": round(psnr_full, 2), "ssim_mask": round(ssim_full, 4), "outside_changed_px": 0}
+
+    m_pil = mask_img.convert("L")
+    if m_pil.size != ref_rgb.size:
+        m_pil = m_pil.resize(ref_rgb.size, Image.Resampling.NEAREST)
+    m_raw = np.asarray(m_pil) > 127
+    ksize = dilate_px * 2 + 1
+    m_dil = np.asarray(m_pil.filter(ImageFilter.MaxFilter(ksize))) > 127
+
+    outside_changed = int(np.sum(np.any(np.abs(a[~m_raw] - b[~m_raw]) > 0.5, axis=1))) if np.any(~m_raw) else 0
+    if not np.any(m_dil):
+        return {"psnr": round(psnr_full, 2), "ssim": round(ssim_full, 4), "psnr_mask": 99.0, "ssim_mask": 1.0, "outside_changed_px": outside_changed}
+
+    mse_mask = float(np.mean((a[m_dil] - b[m_dil]) ** 2))
+    psnr_mask = 99.0 if mse_mask < 1e-9 else 10.0 * math.log10((255.0 ** 2) / mse_mask)
+    ssim_mask = _ssim_region(la, lb, m_dil)
+    return {
+        "psnr": round(psnr_full, 2),
+        "ssim": round(ssim_full, 4),
+        "psnr_mask": round(psnr_mask, 2),
+        "ssim_mask": round(ssim_mask, 4),
+        "outside_changed_px": outside_changed,
+    }
 
 
 def save_edge_compare(ref_img: Image.Image, rust_img: Image.Image, bbox: list[float], out_path: pathlib.Path) -> None:
@@ -95,7 +115,7 @@ def _load_timing(case_dir: pathlib.Path) -> dict[str, Any]:
 def evaluate_case(ref_case: pathlib.Path, rust_case: pathlib.Path, out_dir: pathlib.Path) -> dict[str, Any]:
     ref_reg = json.loads((ref_case / "ref_regions.json").read_text(encoding="utf-8"))
     rust_reg = json.loads((rust_case / "regions.json").read_text(encoding="utf-8"))
-    ious, cers = [], []
+    ious, box_cers, total_edits, total_chars = [], [], 0, 0
     for rr in ref_reg:
         best_iou, best_txt = 0.0, ""
         for ru in rust_reg:
@@ -105,36 +125,34 @@ def evaluate_case(ref_case: pathlib.Path, rust_case: pathlib.Path, out_dir: path
         ious.append(best_iou)
         gt = rr.get("source_text", "")
         if gt:
-            cers.append(levenshtein(gt, best_txt) / max(len(gt), 1))
+            edits = levenshtein(gt, best_txt)
+            total_edits += edits
+            total_chars += len(gt)
+            box_cers.append(edits / max(len(gt), 1))
 
     ref_n, rust_n = len(ref_reg), len(rust_reg)
     count_match_rate = 1.0 if (ref_n == 0 and rust_n == 0) else max(0.0, 1.0 - abs(ref_n - rust_n) / max(ref_n, rust_n, 1))
-    psnr, ssim = 0.0, 0.0
-    if (ref_case / "ref_clean.png").is_file() and (rust_case / "clean.png").is_file():
+    has_clean = (ref_case / "ref_clean.png").is_file() and (rust_case / "clean.png").is_file()
+    inp = {"psnr": 0.0, "ssim": 0.0, "psnr_mask": 0.0, "ssim_mask": 0.0, "outside_changed_px": 0}
+    if has_clean:
         img_ref, img_rust = Image.open(ref_case / "ref_clean.png"), Image.open(rust_case / "clean.png")
-        psnr, ssim = psnr_and_ssim(img_ref, img_rust)
+        msk = Image.open(rust_case / "mask.png") if (rust_case / "mask.png").is_file() else None
+        inp = compute_inpaint_metrics(img_ref, img_rust, msk, dilate_px=8)
         if ref_reg:
             save_edge_compare(img_ref, img_rust, ref_reg[0]["bbox"], out_dir / f"edge_compare_{ref_case.name}.png")
 
     mean_iou = sum(ious) / max(len(ious), 1) if ious else 1.0
-    mean_cer = sum(cers) / max(len(cers), 1) if cers else 0.0
-    t_rust = _load_timing(rust_case)
-    t_ref = _load_timing(ref_case)
-    passed = count_match_rate >= 0.98 and mean_iou >= 0.95 and mean_cer <= 0.005 and (
-        not (ref_case / "ref_clean.png").is_file() or (psnr >= 35.0 and ssim >= 0.97)
-    )
+    char_cer = (total_edits / total_chars) if total_chars > 0 else 0.0
+    box_cer_mean = sum(box_cers) / max(len(box_cers), 1) if box_cers else 0.0
+    t_rust, t_ref = _load_timing(rust_case), _load_timing(ref_case)
+    inpaint_ok = (not has_clean) or (inp["psnr_mask"] >= 35.0 and inp["ssim_mask"] >= 0.97 and inp["outside_changed_px"] == 0)
+    passed = count_match_rate >= 0.98 and mean_iou >= 0.95 and inpaint_ok
     return {
-        "case": ref_case.name,
-        "ref_count": ref_n,
-        "rust_count": rust_n,
-        "count_match_rate": round(count_match_rate, 4),
-        "mean_iou": round(mean_iou, 4),
-        "cer_diff": round(mean_cer, 4),
-        "psnr": round(psnr, 2),
-        "ssim": round(ssim, 4),
-        "rust_ms": t_rust.get("total_ms"),
-        "ref_ms": t_ref.get("total_ms"),
-        "passed": passed,
+        "case": ref_case.name, "ref_count": ref_n, "rust_count": rust_n,
+        "count_match_rate": round(count_match_rate, 4), "mean_iou": round(mean_iou, 4),
+        "cer_diff": round(char_cer, 4), "cer_box_mean": round(box_cer_mean, 4),
+        "ocr_edits": total_edits, "ocr_chars": total_chars,
+        **inp, "rust_ms": t_rust.get("total_ms"), "ref_ms": t_ref.get("total_ms"), "passed": passed,
     }
 
 
@@ -151,7 +169,22 @@ def main() -> None:
         for rc in sorted(pathlib.Path(args.ref_dir).iterdir())
         if rc.is_dir() and (pathlib.Path(args.rust_dir) / rc.name).is_dir()
     ]
-    payload = {"all_passed": bool(cases) and all(c["passed"] for c in cases), "case_count": len(cases), "cases": cases}
+    tot_edits = sum(c["ocr_edits"] for c in cases)
+    tot_chars = sum(c["ocr_chars"] for c in cases)
+    dataset_cer = round((tot_edits / tot_chars) if tot_chars > 0 else 0.0, 6)
+    min_psnr_m = min((c["psnr_mask"] for c in cases if c["psnr_mask"] > 0), default=0.0)
+    min_ssim_m = min((c["ssim_mask"] for c in cases if c["ssim_mask"] > 0), default=0.0)
+    all_ok = bool(cases) and all(c["passed"] for c in cases) and dataset_cer <= 0.005
+    payload = {
+        "all_passed": all_ok,
+        "case_count": len(cases),
+        "dataset_cer_diff": dataset_cer,
+        "total_ocr_edits": tot_edits,
+        "total_ref_chars": tot_chars,
+        "min_psnr_mask": min_psnr_m,
+        "min_ssim_mask": min_ssim_m,
+        "cases": cases,
+    }
     (out_dir / "bench_report.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 

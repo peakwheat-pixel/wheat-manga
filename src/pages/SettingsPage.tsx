@@ -54,11 +54,22 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
     void loadSettingsData();
   }, [loadSettingsData]);
 
-  const handleSaveProvider = async (input: SaveProviderInput) => {
+  const handleSaveProvider = async (input: SaveProviderInput): Promise<boolean> => {
     try {
       const next = await api.saveProvider(input);
       setProviders(next);
       onNotify('info', `已保存供应商「${input.name}」（API Key 已加密存入系统凭据库）`);
+      return true;
+    } catch (err) {
+      onNotify('error', String(err));
+      return false;
+    }
+  };
+
+  const handleDeleteProvider = async (providerId: string) => {
+    try {
+      setProviders(await api.deleteProvider(providerId));
+      onNotify('info', `已删除供应商 ${providerId}`);
     } catch (err) {
       onNotify('error', String(err));
     }
@@ -86,10 +97,24 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
 
   const handleRestoreBackup = async (filename: string) => {
     try {
-      await api.restoreBackup(filename);
+      const res = await api.restoreBackup(filename);
       await onRefreshAll();
       await loadSettingsData();
-      onNotify('info', `已从 ${filename} 恢复整库并通过完整性校验`);
+      if (res.warning) {
+        onNotify('error', res.warning);
+      } else {
+        onNotify('info', `已从 ${filename} 恢复整库并通过完整性校验`);
+      }
+    } catch (err) {
+      onNotify('error', String(err));
+    }
+  };
+
+  const handleDeleteBackup = async (filename: string) => {
+    try {
+      await api.deleteBackup(filename);
+      setBackups(await api.listBackups());
+      onNotify('info', `已删除备份 ${filename}`);
     } catch (err) {
       onNotify('error', String(err));
     }
@@ -116,6 +141,8 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
 
       <ModelsSection
         modelsDir={appInfo?.models_dir ?? ''}
+        vramBudgetNote={appInfo?.vram_budget_note}
+        cudaStatusMessage={appInfo?.cuda_status_message}
         models={models}
         activeModels={{
           detector: String(settingsMap['model.active.detector'] ?? ''),
@@ -145,6 +172,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         activeProviderId={String(settingsMap['translation.active_provider_id'] ?? 'ollama-local')}
         onSelectActiveProvider={(pid) => handleSetSetting('translation.active_provider_id', pid)}
         onSaveProvider={handleSaveProvider}
+        onDeleteProvider={handleDeleteProvider}
         onDeleteSecret={handleDeleteSecret}
       />
 
@@ -155,6 +183,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         backups={backups}
         onCreateBackup={handleCreateBackup}
         onRestoreBackup={handleRestoreBackup}
+        onDeleteBackup={handleDeleteBackup}
         onOpenBackupsDir={async () => {
           try {
             await api.openAppSubdir('backups');

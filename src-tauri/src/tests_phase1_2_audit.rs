@@ -116,15 +116,19 @@ fn test_phase2_narrow_pad_think_rle_color_and_lazy_lama() {
     let padded = reflection_pad2d(&narrow, 3).unwrap();
     assert_eq!(padded.dims4().unwrap(), (1, 1, 8, 7));
 
-    // 2. <think> 思考块剥离与漏翻气泡拦截
+    // 2. <think> 思考块剥离、部分漏翻回退原文、全无匹配报错
     let raw_llm = "<think>深度思考中...</think>\n```json\n{\"0\": \"你好\"}\n```";
     let bubbles = vec![TranslateBubbleInput { id: "a".into(), index: 0, source_text: "hello".into() }];
     assert_eq!(parse_translation_json(raw_llm, &bubbles).unwrap().get("a").unwrap(), "你好");
-    let miss_bubbles = vec![
+    let partial_bubbles = vec![
         TranslateBubbleInput { id: "a".into(), index: 0, source_text: "hello".into() },
         TranslateBubbleInput { id: "b".into(), index: 1, source_text: "world".into() },
     ];
-    assert!(parse_translation_json(raw_llm, &miss_bubbles).is_err());
+    let partial_res = parse_translation_json(raw_llm, &partial_bubbles).unwrap();
+    assert_eq!(partial_res.get("a").unwrap(), "你好");
+    assert_eq!(partial_res.get("b").unwrap(), "world");
+    let none_bubbles = vec![TranslateBubbleInput { id: "z".into(), index: 9, source_text: "none".into() }];
+    assert!(parse_translation_json(raw_llm, &none_bubbles).is_err());
 
     // 3. mask_rle 长图切片编码与还原解码（校验边缘仅外扩 1*dil，无双重膨胀）
     let mut m288 = vec![-1.0_f32; 288 * 288];

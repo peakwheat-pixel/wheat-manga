@@ -228,6 +228,9 @@ pub fn update_book_options(
 
 /// 仅删除书架索引与本应用擦除缓存，严禁删除用户磁盘原始文件
 pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
+    if book_id.is_empty() || !book_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(AppError::Validation("非法的书籍 ID 格式".to_string()));
+    }
     let cache_dir = db.paths().clean_cache_dir.join(&book_id);
     db.write(move |conn| {
         let affected = conn.execute("DELETE FROM books WHERE id = ?1", params![book_id])?;

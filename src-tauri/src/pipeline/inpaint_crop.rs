@@ -48,17 +48,42 @@ where
         fs::create_dir_all(parent)?;
     }
 
-    let existing_rgb = job
+    let has_existing_clean;
+    let mut base_rgb = if let Some(abs) = job
         .existing_clean_rel
         .and_then(|rel| db.paths().resolve_clean_image(rel))
-        .filter(|abs| abs.is_file())
-        .and_then(|abs| fs::read(&abs).ok())
-        .and_then(|bytes| decode_rgb_image(&bytes).ok())
-        .filter(|img| img.width == job.raw_rgb.width && img.height == job.raw_rgb.height);
-    let has_existing_clean = existing_rgb.is_some();
-    let mut base_rgb = existing_rgb.unwrap_or_else(|| job.raw_rgb.clone());
+        .filter(|p| p.is_file())
+    {
+        let decoded = fs::read(&abs)
+            .ok()
+            .and_then(|bytes| decode_rgb_image(&bytes).ok())
+            .filter(|img| img.width == job.raw_rgb.width && img.height == job.raw_rgb.height);
+        match decoded {
+            Some(img) => {
+                has_existing_clean = true;
+                img
+            }
+            None => {
+                if !locked_refs.is_empty() {
+                    return Err(AppError::Validation(
+                        "已有擦除底图已损坏，因包含擦除锁定框而拒绝回退原图覆盖，请先检查缓存或解锁后重试".to_string(),
+                    ));
+                }
+                has_existing_clean = false;
+                job.raw_rgb.clone()
+            }
+        }
+    } else {
+        has_existing_clean = false;
+        job.raw_rgb.clone()
+    };
 
     if targets.is_empty() {
+        if !locked_refs.is_empty() && !has_existing_clean {
+            return Err(AppError::Validation(
+                "擦除底图缺失且页内全为锁定框，拒绝将带文字原图直接保存为擦除底图".to_string(),
+            ));
+        }
         save_png_rgb(&base_rgb, &clean_abs)?;
         return Ok(clean_rel);
     }
@@ -165,6 +190,16 @@ fn inpaint_local_crop(
 fn save_png_rgb(buf: &ImageBuffer, dest: &Path) -> AppResult<()> {
     let img = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
         .ok_or_else(|| AppError::Validation("保存擦除图像缓冲区尺寸无效".to_string()))?;
-    img.save(dest)
-        .map_err(|e| AppError::Validation(format!("保存擦除底图失败: {e}")))
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("clean");
+    let tmp = parent.join(format!(".{stem}.{}.tmp.png", uuid::Uuid::new_v4()));
+    if let Err(e) = img.save(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::Validation(format!("保存擦除底图失败: {e}")));
+    }
+    if let Err(e) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::Validation(format!("原子替换擦除底图失败: {e}")));
+    }
+    Ok(())
 }

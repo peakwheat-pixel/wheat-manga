@@ -7,6 +7,8 @@ import { formatBytes } from '@/lib/utils';
 
 interface ModelsSectionProps {
   modelsDir: string;
+  vramBudgetNote?: string;
+  cudaStatusMessage?: string;
   models: ModelPluginInfo[];
   activeModels: Record<string, string>;
   onSelectActiveModel: (task: string, modelId: string) => void;
@@ -23,6 +25,8 @@ const TASK_LABELS: Record<string, string> = {
 
 export function ModelsSection({
   modelsDir,
+  vramBudgetNote,
+  cudaStatusMessage,
   models,
   activeModels,
   onSelectActiveModel,
@@ -35,6 +39,11 @@ export function ModelsSection({
         <div>
           <h2 className="text-base font-semibold text-[var(--ink)]">外置模型插件（models/）</h2>
           <p className="mt-1 text-xs text-[var(--ink-muted)] break-all">{modelsDir}</p>
+          {(cudaStatusMessage || vramBudgetNote) && (
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+              {[cudaStatusMessage, vramBudgetNote].filter(Boolean).join(' · ')}
+            </p>
+          )}
         </div>
         <div className="flex gap-2">
           <Button size="sm" variant="outline" onClick={onOpenDir}>

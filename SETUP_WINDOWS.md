@@ -23,8 +23,8 @@
 ## 2. 阶段 2 前置环境（开启 RTX 5070 Ti GPU 推理）
 进入阶段 2 再安装以下 4 项，随后使用 `cargo build --features cuda` 编译：
 1. **Visual Studio 2022 Build Tools**：勾选工作负荷「使用 C++ 的桌面开发」（提供 MSVC 链接器，供 `ort` 与 `candle` 编译）。
-2. **CUDA Toolkit 12.x**：从 NVIDIA 官网安装与显卡驱动匹配的 CUDA 12.x，确保 `nvcc --version` 可运行。
-3. **cuDNN 9.x（对应 CUDA 12）**：将 `bin` 目录加入系统 `PATH`，供 ONNX Runtime CUDA Provider 加载。
+2. **CUDA Toolkit 12.x / 13.x**：RTX 50 系（Blackwell）推荐安装与显卡驱动匹配的 CUDA 13.x（或 12.8+），确保 `nvcc --version` 可运行；若使用 CUDA 12.x，请按本机版本设置环境变量 `CUDARC_CUDA_VERSION=12080` 与 `ORT_CUDA_VERSION=12`（`.cargo/config.toml` 已设 `force = false` 不覆盖外部环境变量）。
+3. **cuDNN 9.x（对应 CUDA 版本）**：将 `bin`（或 `bin\x64`）与 `include` / `lib`（供 `candle-core/cudnn` 查找 `cudnn_version.h`）加入 `CUDNN_PATH` 与系统 `PATH`，供 ONNX Runtime CUDA Provider 与 Candle cuDNN 卷积加速加载。
 4. **本地翻译后端（二选一）**：
    - **推荐 Ollama**：安装后拉取 `Qwen 3.5-9B`（或 `Gemma 4 12B`），软件内填写 `http://127.0.0.1:11434/v1` 即可直连。
    - **或 `llama-server`**（`llama.cpp` 官方 OpenAI 兼容服务端）：适合精细控制显存上下文长度与并行槽位。

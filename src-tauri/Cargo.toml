@@ -43,4 +43,4 @@ base64 = "0.22"
 
 [features]
 default = []
-cuda = ["ort/cuda", "candle-core/cuda", "candle-nn/cuda"]
+cuda = ["ort/cuda", "candle-core/cuda", "candle-nn/cuda", "candle-core/cudnn"]

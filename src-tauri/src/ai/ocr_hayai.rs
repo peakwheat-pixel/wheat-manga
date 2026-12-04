@@ -227,8 +227,18 @@ fn argmax_1d(slice: &[f32]) -> usize {
 impl OcrEngine for HayaiOcr {
     fn recognize_batch(&self, crops: &[ImageBuffer], _lang: &str) -> AppResult<Vec<String>> {
         let mut results = Vec::with_capacity(crops.len());
-        for crop in crops {
-            results.push(self.recognize_one(crop)?);
+        for (i, crop) in crops.iter().enumerate() {
+            if crop.width == 0 || crop.height == 0 || crop.rgb.is_empty() {
+                results.push(String::new());
+                continue;
+            }
+            match self.recognize_one(crop) {
+                Ok(txt) => results.push(txt),
+                Err(e) => {
+                    eprintln!("[ocr] Hayai v2.5 第 {i} 框识别失败，保留空串: {e}");
+                    results.push(String::new());
+                }
+            }
         }
         Ok(results)
     }

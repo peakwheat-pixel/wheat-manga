@@ -7,7 +7,7 @@ use rusqlite::{backup::Backup, Connection};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::db::models::BackupEntry;
+use crate::db::models::{BackupEntry, RestoreBackupResult};
 use crate::db::paths::AppPaths;
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
@@ -95,11 +95,26 @@ pub fn list_backups(paths: &AppPaths) -> AppResult<Vec<BackupEntry>> {
     Ok(entries)
 }
 
-/// 恢复整库备份：先校验 integrity_check -> 自动留底当前库 -> 停池替换文件
-pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
-    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+fn validate_backup_filename(filename: &str) -> AppResult<()> {
+    if filename.trim().is_empty() || filename.contains("..") || filename.contains('/') || filename.contains('\\') {
         return Err(AppError::Validation("非法的备份文件名".to_string()));
     }
+    Ok(())
+}
+
+pub fn delete_backup(paths: &AppPaths, filename: &str) -> AppResult<()> {
+    validate_backup_filename(filename)?;
+    let zip_path = paths.backups_dir.join(filename);
+    if !zip_path.is_file() {
+        return Err(AppError::NotFound("未找到指定的备份文件".to_string()));
+    }
+    fs::remove_file(zip_path)?;
+    Ok(())
+}
+
+/// 恢复整库备份：先校验 integrity_check -> 自动留底当前库 -> 停池替换库文件 -> 独立还原缓存
+pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<RestoreBackupResult> {
+    validate_backup_filename(filename)?;
     let paths = db.paths().clone();
     let zip_path = paths.backups_dir.join(filename);
     if !zip_path.is_file() {
@@ -110,7 +125,7 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
     let stage_dir = paths.backups_dir.join(format!(".restore-stage-{stamp}"));
     fs::create_dir_all(&stage_dir)?;
 
-    let res = (|| -> AppResult<()> {
+    let res = (|| -> AppResult<RestoreBackupResult> {
         let mut archive = ZipArchive::new(File::open(&zip_path)?)?;
         let mut extracted_db = false;
         for i in 0..archive.len() {
@@ -152,7 +167,7 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
         // 恢复前自动备份当前库
         let _ = create_backup(db, false, "pre-restore")?;
 
-        // 暂停读写连接并带回滚保护的原子替换（先 rename 暂存旧库，失败自动恢复）
+        // 暂停读写连接并带回滚保护替换 SQLite 文件（保留 .rollback 至 start_inner 成功后由 pool 清理）
         db.replace_database(|p| {
             let mut renamed: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
             for suffix in ["", "-wal", "-shm"] {
@@ -176,20 +191,26 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
                 }
                 return Err(AppError::Io(copy_err));
             }
-            for (_, rb) in renamed {
-                let _ = fs::remove_file(rb);
-            }
-
-            let staged_cache = stage_dir.join("cache").join("clean");
-            if staged_cache.is_dir() {
-                if p.clean_cache_dir.exists() {
-                    fs::remove_dir_all(&p.clean_cache_dir)?;
-                }
-                copy_dir_recursive(&staged_cache, &p.clean_cache_dir)?;
-            }
             Ok(())
         })?;
-        Ok(())
+
+        // 数据库已切换成功；缓存复制若部分失败则报告告警而非返回 Err，避免前端保留旧书架视图
+        let mut cache_restored = true;
+        let mut warning = None;
+        let staged_cache = stage_dir.join("cache").join("clean");
+        if staged_cache.is_dir() {
+            let cache_res = (|| -> AppResult<()> {
+                if paths.clean_cache_dir.exists() {
+                    fs::remove_dir_all(&paths.clean_cache_dir)?;
+                }
+                copy_dir_recursive(&staged_cache, &paths.clean_cache_dir)
+            })();
+            if let Err(e) = cache_res {
+                cache_restored = false;
+                warning = Some(format!("数据库已恢复，但擦除底图缓存部分还原失败: {e}"));
+            }
+        }
+        Ok(RestoreBackupResult { db_restored: true, cache_restored, warning })
     })();
 
     let _ = fs::remove_dir_all(&stage_dir);

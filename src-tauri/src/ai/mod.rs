@@ -4,6 +4,7 @@ pub mod detector_rfdetr;
 pub mod detector_rtdetr;
 pub mod engine_hub;
 pub mod glossary;
+pub mod inpaint_fft;
 pub mod inpaint_lama;
 pub mod inpaint_lama_ffc;
 pub mod inpaint_tiling;

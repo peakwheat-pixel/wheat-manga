@@ -232,11 +232,17 @@ impl HayaiOcrV27 {
 impl OcrEngine for HayaiOcrV27 {
     fn recognize_batch(&self, crops: &[ImageBuffer], _lang: &str) -> AppResult<Vec<String>> {
         let mut results = Vec::with_capacity(crops.len());
-        for crop in crops {
+        for (i, crop) in crops.iter().enumerate() {
             if crop.width == 0 || crop.height == 0 || crop.rgb.is_empty() {
                 results.push(String::new());
             } else {
-                results.push(self.recognize_one(crop)?);
+                match self.recognize_one(crop) {
+                    Ok(txt) => results.push(txt),
+                    Err(e) => {
+                        eprintln!("[ocr] Hayai v2.7 第 {i} 框识别失败，保留空串: {e}");
+                        results.push(String::new());
+                    }
+                }
             }
         }
         Ok(results)

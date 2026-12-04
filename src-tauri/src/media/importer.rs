@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,10 +23,16 @@ pub fn is_supported_image(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+pub fn strip_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string()
+}
+
 pub(crate) fn normalize_path_str(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = resolved.to_string_lossy().to_string();
-    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    strip_verbatim_prefix(&resolved.to_string_lossy())
 }
 
 pub(crate) fn webtoon_flag(w: i64, h: i64) -> bool {
@@ -44,7 +51,11 @@ pub fn import_folder(
     }
     let norm_root = normalize_path_str(folder_path);
     let mut files = Vec::new();
-    collect_images_recursive(folder_path, &mut files)?;
+    let mut visited = HashSet::new();
+    if let Ok(canon) = fs::canonicalize(folder_path) {
+        visited.insert(canon);
+    }
+    collect_images_recursive(folder_path, 0, &mut visited, &mut files)?;
     if files.is_empty() {
         return Err(AppError::Validation("文件夹内未找到支持的图片文件".to_string()));
     }
@@ -237,12 +248,28 @@ pub fn import_images(
     )
 }
 
-fn collect_images_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> AppResult<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+const MAX_SCAN_DEPTH: usize = 32;
+
+fn collect_images_recursive(
+    dir: &Path,
+    depth: usize,
+    visited: &mut HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> AppResult<()> {
+    if depth > MAX_SCAN_DEPTH {
+        return Ok(());
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_images_recursive(&path, out)?;
+            if let Ok(canon) = fs::canonicalize(&path) {
+                if visited.insert(canon) {
+                    collect_images_recursive(&path, depth + 1, visited, out)?;
+                }
+            }
         } else if path.is_file() && is_supported_image(&path) {
             out.push(path);
         }

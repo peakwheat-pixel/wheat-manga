@@ -28,7 +28,7 @@ impl Default for EngineHub {
     }
 }
 
-/// 按可选激活 ID 优先选择插件；否则仅从受支持架构中按 (架构优先级, ID 倒序) 选择最优最新版
+/// 按可选激活 ID 优先选择插件；显式指定但未就绪时直接报错，不静默替换模型
 pub(crate) fn select_ready_plugin<'a>(
     registry: &'a [ModelPluginInfo],
     task: &str,
@@ -36,51 +36,53 @@ pub(crate) fn select_ready_plugin<'a>(
     hint: &str,
     rank_fn: impl Fn(&ModelPluginInfo) -> Option<u8>,
 ) -> AppResult<&'a ModelPluginInfo> {
-    if let Some(pid) = preferred_id {
+    if let Some(pid) = preferred_id.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(found) = registry.iter().find(|m| m.task == task && m.weights_ready && m.id == pid) {
             return Ok(found);
         }
+        return Err(AppError::NotFound(format!(
+            "指定的{hint}模型 `{pid}` 未找到或权重未就绪（请检查 models/{task}/ 或设置页）"
+        )));
     }
     let mut ready: Vec<(u8, &ModelPluginInfo)> = registry
         .iter()
         .filter(|m| m.task == task && m.weights_ready)
         .filter_map(|m| rank_fn(m).map(|rk| (rk, m)))
         .collect();
-    if ready.is_empty() {
-        ready = registry
-            .iter()
-            .filter(|m| m.task == task && m.weights_ready)
-            .map(|m| (u8::MAX, m))
-            .collect();
-    }
     ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.id.cmp(&a.1.id)));
     ready
         .into_iter()
         .next()
         .map(|(_, m)| m)
-        .ok_or_else(|| AppError::NotFound(format!("未找到就绪的{hint}模型插件（models/{task}/）")))
+        .ok_or_else(|| AppError::NotFound(format!("未找到默认就绪的{hint}模型插件（models/{task}/）")))
+}
+
+fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn clear_slot<T: ?Sized>(slot: &Mutex<Option<CachedSlot<T>>>) {
-    if let Ok(mut g) = slot.lock() {
-        *g = None;
-    }
+    *lock_unpoison(slot) = None;
 }
 
 fn get_or_load_by_id<T: ?Sized>(
     slot: &Mutex<Option<CachedSlot<T>>>,
     plugin_id: &str,
-    lock_err: &str,
+    _lock_err: &str,
     loader: impl FnOnce() -> AppResult<Arc<T>>,
 ) -> AppResult<Arc<T>> {
-    let mut guard = slot.lock().map_err(|_| AppError::Channel(lock_err.to_string()))?;
-    if let Some(ref cached) = *guard {
-        if cached.plugin_id == plugin_id {
-            return Ok(cached.engine.clone());
+    {
+        let mut guard = lock_unpoison(slot);
+        if let Some(ref cached) = *guard {
+            if cached.plugin_id == plugin_id {
+                return Ok(cached.engine.clone());
+            }
+            *guard = None;
         }
-        *guard = None;
     }
+    // 持锁外执行耗时模型加载，避免阻塞 release_vram 等协同清理动作
     let engine = loader()?;
+    let mut guard = lock_unpoison(slot);
     *guard = Some(CachedSlot {
         plugin_id: plugin_id.to_string(),
         engine: engine.clone(),
@@ -99,9 +101,7 @@ impl EngineHub {
     }
 
     pub fn touch_activity(&self) {
-        if let Ok(mut g) = self.last_activity.lock() {
-            *g = Some(Instant::now());
-        }
+        *lock_unpoison(&self.last_activity) = Some(Instant::now());
     }
 
     pub fn get_detector(&self, registry: &[ModelPluginInfo]) -> AppResult<Arc<dyn DetectorEngine>> {
@@ -117,9 +117,9 @@ impl EngineHub {
         clear_slot(&self.ocr);
         clear_slot(&self.inpainter);
         self.touch_activity();
+        // 默认自动路由仅启用已全项对拍达标的 rfdetr_seg；rtdetr_v2 仅在显式指定 preferred_id 时加载
         let info = select_ready_plugin(registry, "detector", preferred_id, "检测", |m| match m.arch.as_str() {
             "rfdetr_seg" => Some(0),
-            "rtdetr_v2" => Some(1),
             _ => None,
         })?;
         get_or_load_by_id(&self.detector, &info.id, "检测缓存锁异常", || match info.arch.as_str() {
@@ -180,18 +180,13 @@ impl EngineHub {
 
     /// 若空闲超过 max_idle（默认 60 秒）则自动释放视觉模型显存
     pub fn maybe_release_if_idle(&self, max_idle: Duration) -> bool {
-        let expired = self
-            .last_activity
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .is_some_and(|ts| ts.elapsed() >= max_idle);
+        let expired = lock_unpoison(&self.last_activity).is_some_and(|ts| ts.elapsed() >= max_idle);
         if !expired {
             return false;
         }
-        let has_loaded = self.detector.lock().ok().is_some_and(|g| g.is_some())
-            || self.ocr.lock().ok().is_some_and(|g| g.is_some())
-            || self.inpainter.lock().ok().is_some_and(|g| g.is_some());
+        let has_loaded = lock_unpoison(&self.detector).is_some()
+            || lock_unpoison(&self.ocr).is_some()
+            || lock_unpoison(&self.inpainter).is_some();
         if has_loaded {
             self.release_vram();
             return true;
@@ -202,21 +197,13 @@ impl EngineHub {
     /// 主动释放全部视觉模型会话与显存缓存（避免与外部 Ollama 抢占 16GB VRAM）
     pub fn release_vram(&self) {
         self.release_detector();
-        if let Ok(mut g) = self.ocr.lock() {
-            *g = None;
-        }
-        if let Ok(mut g) = self.inpainter.lock() {
-            *g = None;
-        }
-        if let Ok(mut g) = self.last_activity.lock() {
-            *g = None;
-        }
+        *lock_unpoison(&self.ocr) = None;
+        *lock_unpoison(&self.inpainter) = None;
+        *lock_unpoison(&self.last_activity) = None;
     }
 
     /// 仅释放体积最大的检测 Session（在加载 OCR 或进入翻译/擦除前为显存让路）
     pub fn release_detector(&self) {
-        if let Ok(mut g) = self.detector.lock() {
-            *g = None;
-        }
+        *lock_unpoison(&self.detector) = None;
     }
 }

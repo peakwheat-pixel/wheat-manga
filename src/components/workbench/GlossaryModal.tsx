@@ -1,10 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Check, CheckCheck, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { api } from '@/lib/tauri';
 import type { GlossaryTermItem } from '@/lib/types';
+
+function isAutoPending(note: string | null): boolean {
+  const t = (note ?? '').trim();
+  return t === 'auto' || t.startsWith('auto:');
+}
 
 interface GlossaryModalProps {
   open: boolean;
@@ -73,13 +78,16 @@ export function GlossaryModal({
     try {
       const next = await api.extractBookGlossary(bookId, providerId || undefined);
       setTerms(next);
-      onNotify('info', `术语提取完成，当前共 ${next.length} 条约束`);
+      const pending = next.filter((t) => isAutoPending(t.note)).length;
+      onNotify('info', `术语提取完成，新增待确认 ${pending} 条（确认后方才生效）`);
     } catch (err) {
       onNotify('error', String(err));
     } finally {
       setBusy(false);
     }
   };
+
+  const pendingCount = terms.filter((t) => isAutoPending(t.note)).length;
 
   return (
     <dialog
@@ -95,10 +103,43 @@ export function GlossaryModal({
         <h1 id={titleId} className="text-base font-bold text-[var(--ink)]">
           书籍术语表与禁翻表（10 秒快速确认）
         </h1>
-        <Button size="sm" variant="primary" disabled={busy} onClick={handleExtract}>
-          <Sparkles className="h-3.5 w-3.5" />
-          {busy ? '正在汇总提取...' : '整卷 OCR 自动提取'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {pendingCount > 0 && (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    const n = await api.confirmBookGlossary(bookId);
+                    await loadTerms();
+                    onNotify('info', `已确认 ${n} 条术语，后续翻译生效`);
+                  } catch (err) { onNotify('error', String(err)); }
+                }}
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                全部确认（{pendingCount}）
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={async () => {
+                  try {
+                    const n = await api.discardBookGlossary(bookId);
+                    await loadTerms();
+                    onNotify('info', `已丢弃 ${n} 条未确认术语`);
+                  } catch (err) { onNotify('error', String(err)); }
+                }}
+              >
+                丢弃未确认
+              </Button>
+            </>
+          )}
+          <Button size="sm" variant="primary" disabled={busy} onClick={handleExtract}>
+            <Sparkles className="h-3.5 w-3.5" />
+            {busy ? '正在汇总提取...' : '整卷 OCR 自动提取'}
+          </Button>
+        </div>
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
@@ -146,9 +187,26 @@ export function GlossaryModal({
                 ) : (
                   <span className="text-[var(--accent)]">{t.target_term}</span>
                 )}
+                {isAutoPending(t.note) && <Badge tone="amber">待确认</Badge>}
                 <Badge tone="neutral">{t.book_id ? '本书' : '全局'}</Badge>
               </div>
-              <Button
+              <div className="flex items-center gap-1">
+                {isAutoPending(t.note) && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    title="确认此条"
+                    onClick={async () => {
+                      try {
+                        await api.upsertGlossaryTerm({ ...t, note: null });
+                        await loadTerms();
+                      } catch (err) { onNotify('error', String(err)); }
+                    }}
+                  >
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  </Button>
+                )}
+                <Button
                 size="icon"
                 variant="ghost"
                 onClick={async () => {
@@ -162,6 +220,7 @@ export function GlossaryModal({
               >
                 <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
               </Button>
+              </div>
             </div>
           ))
         )}

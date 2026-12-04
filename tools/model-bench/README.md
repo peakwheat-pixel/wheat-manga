@@ -10,9 +10,9 @@
 4. **跨人物无气泡拟声词**：验证 `in_bubble = false` 与 `is_sfx = true` 分流及默认动态 LaMa 不误遮背景。
 
 ## 2. 强制验收阈值（对比 PyTorch 原版参考输出）
-- **检测（`ort`）**：框数一致率 ≥ 98%，匹配框平均 IoU ≥ 0.95；
-- **日/韩 OCR（`ort`）**：相对 PyTorch 原版 CER 差值 ≤ 0.5%；
-- **动态 LaMa 擦除（`candle`）**：相对 PyTorch 原版 PSNR ≥ 35 dB、SSIM ≥ 0.97，并输出掩膜边缘 4x 放大并排对比图 `edge_compare_*.png`。
+- **检测（`ort`）**：单页框数一致率 ≥ 98%，匹配框平均 IoU ≥ 0.95；
+- **日/韩 OCR（`ort`）**：全测试集字符加权 CER 差值 `dataset_cer_diff`（`total_edits / total_ref_chars`）≤ 0.5%（单页同步记录字符加权 `cer_diff` 与框均值 `cer_box_mean`）；
+- **动态 LaMa 擦除（`candle`）**：在掩膜外扩 8px 区域内计算 `psnr_mask >= 35 dB`、`ssim_mask >= 0.97`，且严格要求掩膜外未修改像素 `outside_changed_px == 0`（整图 `psnr`/`ssim` 仅作辅助展示，避免被未修改背景稀释），并输出掩膜边缘 4x 放大并排对比图 `edge_compare_*.png`。
 
 ## 3. 运行方式
 1. 使用开发期 Rust 对拍工具导出推理结果（`regions.json`、`clean.png`、`timing.json`）：

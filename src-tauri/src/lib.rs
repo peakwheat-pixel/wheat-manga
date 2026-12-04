@@ -9,6 +9,8 @@ pub mod state;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_audit_round3;
+#[cfg(test)]
 mod tests_phase1_2_audit;
 #[cfg(test)]
 mod tests_phase2;
@@ -24,28 +26,68 @@ use tokio::sync::Mutex;
 use ai::engine_hub::EngineHub;
 use ai::registry::scan_models_dir;
 use db::paths::AppPaths;
+use db::repo_page_status::recover_interrupted_pages;
 use db::DbManager;
 use state::AppState;
 
+fn show_fatal_error(title: &str, message: &str) {
+    eprintln!("[fatal] {title}: {message}");
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, u_type: u32) -> i32;
+        }
+        let mut t: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut m: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            MessageBoxW(0, m.as_mut_ptr(), t.as_mut_ptr(), 0x10);
+        }
+    }
+}
+
+fn fatal_exit(title: &str, message: String) -> ! {
+    show_fatal_error(title, &message);
+    std::process::exit(1);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let paths = AppPaths::resolve_default().expect("无法初始化 NewMangaV2 数据目录");
-    let initial_models = scan_models_dir(&paths.models_dir).unwrap_or_default();
-    let db = Arc::new(DbManager::open(paths).expect("无法初始化 SQLite WAL 连接池"));
+    let paths = match AppPaths::resolve_default() {
+        Ok(p) => p,
+        Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法初始化数据目录: {e}")),
+    };
+    let models_dir = paths.models_dir.clone();
+    let db = match DbManager::open(paths) {
+        Ok(d) => Arc::new(d),
+        Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法打开 SQLite 数据库: {e}")),
+    };
+    let _ = recover_interrupted_pages(&db);
+
+    let model_registry = Arc::new(RwLock::new(Vec::new()));
+    let reg_bg = model_registry.clone();
     let engine_hub = Arc::new(EngineHub::new());
     let pipeline_lock = Arc::new(Mutex::new(()));
     let app_state = AppState {
         db,
-        model_registry: Arc::new(RwLock::new(initial_models)),
+        model_registry,
         engine_hub: engine_hub.clone(),
         pipeline_cancel: Arc::new(AtomicBool::new(false)),
         pipeline_lock: pipeline_lock.clone(),
     };
 
-    tauri::Builder::default()
+    if let Err(e) = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(move |_app| {
+            // 启动阶段后台扫描外置模型目录（含 SHA-256 校验），不阻塞主窗口显示
+            tauri::async_runtime::spawn(async move {
+                if let Ok(Ok(scanned)) = tauri::async_runtime::spawn_blocking(move || scan_models_dir(&models_dir)).await {
+                    if let Ok(mut guard) = reg_bg.write() {
+                        *guard = scanned;
+                    }
+                }
+            });
             // 空闲超过 60 秒后自动释放视觉模型显存，给 Ollama/其它应用腾出空间
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_secs(15));
@@ -79,10 +121,12 @@ pub fn run() {
             commands::settings::list_prompt_templates,
             commands::settings::list_providers,
             commands::settings::save_provider,
+            commands::settings::delete_provider,
             commands::settings::delete_provider_secret,
             commands::settings::create_backup,
             commands::settings::list_backups,
             commands::settings::restore_backup,
+            commands::settings::delete_backup,
             commands::settings::open_app_subdir,
             commands::pipeline::list_page_regions,
             commands::pipeline::run_book_pipeline,
@@ -96,9 +140,13 @@ pub fn run() {
             commands::pipeline::upsert_glossary_term,
             commands::pipeline::delete_glossary_term,
             commands::pipeline::extract_book_glossary,
+            commands::pipeline::confirm_book_glossary,
+            commands::pipeline::discard_book_glossary,
             commands::pipeline::upsert_prompt_template,
             commands::pipeline::delete_prompt_template,
         ])
         .run(tauri::generate_context!())
-        .expect("启动 New Manga v2 失败");
+    {
+        fatal_exit("New Manga v2 运行异常", format!("Tauri 主程序启动失败: {e}"));
+    }
 }

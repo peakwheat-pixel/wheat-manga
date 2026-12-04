@@ -126,7 +126,7 @@ fn test_locks_glossary_and_branch_status() {
     .unwrap();
     let rid = regions[0].id.clone();
 
-    update_region_translation(&db, rid.clone(), "原始译文".into()).unwrap();
+    update_region_translation(&db, rid.clone(), "原始译文".into(), false).unwrap();
     db.write({
         let rid = rid.clone();
         move |c| {
@@ -136,7 +136,7 @@ fn test_locks_glossary_and_branch_status() {
     })
     .unwrap();
     // 已加译文锁后重译不得覆盖
-    update_region_translation(&db, rid.clone(), "覆盖企图".into()).unwrap();
+    update_region_translation(&db, rid.clone(), "覆盖企图".into(), true).unwrap();
     let after = list_page_regions(&db, "p-p2").unwrap();
     assert_eq!(after[0].translated_text, "原始译文");
 

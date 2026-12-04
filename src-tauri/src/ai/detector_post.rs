@@ -77,19 +77,33 @@ pub fn mask_to_polygon(
     tile_y_offset: f32,
     tile_y_scale: f32,
 ) -> Option<Vec<[f32; 2]>> {
-    if mask_288.len() != 288 * 288 {
+    mask_to_polygon_sized(mask_288, 288, 288, local_bbox, tile_y_offset, tile_y_scale)
+}
+
+/// 基于任意 (mask_w, mask_h) 掩膜 logits 提取外接多边形并映射回整页坐标系
+pub fn mask_to_polygon_sized(
+    mask: &[f32],
+    mask_w: usize,
+    mask_h: usize,
+    local_bbox: &[f32; 4],
+    tile_y_offset: f32,
+    tile_y_scale: f32,
+) -> Option<Vec<[f32; 2]>> {
+    if mask_w == 0 || mask_h == 0 || mask.len() != mask_w * mask_h {
         return None;
     }
-    let x0 = ((local_bbox[0] * 288.0).floor() as isize).clamp(0, 287) as usize;
-    let y0 = ((local_bbox[1] * 288.0).floor() as isize).clamp(0, 287) as usize;
-    let x1 = (((local_bbox[0] + local_bbox[2]) * 288.0).ceil() as isize).clamp(1, 288) as usize;
-    let y1 = (((local_bbox[1] + local_bbox[3]) * 288.0).ceil() as isize).clamp(1, 288) as usize;
+    let wf = mask_w as f32;
+    let hf = mask_h as f32;
+    let x0 = ((local_bbox[0] * wf).floor() as isize).clamp(0, mask_w as isize - 1) as usize;
+    let y0 = ((local_bbox[1] * hf).floor() as isize).clamp(0, mask_h as isize - 1) as usize;
+    let x1 = (((local_bbox[0] + local_bbox[2]) * wf).ceil() as isize).clamp(1, mask_w as isize) as usize;
+    let y1 = (((local_bbox[1] + local_bbox[3]) * hf).ceil() as isize).clamp(1, mask_h as isize) as usize;
 
     let mut left_pts = Vec::new();
     let mut right_pts = Vec::new();
     let step = ((y1 - y0) / 8).max(1);
     for y in (y0..y1).step_by(step) {
-        let row = &mask_288[y * 288..(y + 1) * 288];
+        let row = &mask[y * mask_w..(y + 1) * mask_w];
         let mut min_x = None;
         let mut max_x = None;
         for x in x0..x1 {
@@ -101,10 +115,10 @@ pub fn mask_to_polygon(
             }
         }
         if let (Some(lx), Some(rx)) = (min_x, max_x) {
-            let local_yn = (y as f32 + 0.5) / 288.0;
+            let local_yn = (y as f32 + 0.5) / hf;
             let page_yn = (tile_y_offset + local_yn * tile_y_scale).clamp(0.0, 1.0);
-            left_pts.push([lx as f32 / 288.0, page_yn]);
-            right_pts.push([(rx + 1) as f32 / 288.0, page_yn]);
+            left_pts.push([lx as f32 / wf, page_yn]);
+            right_pts.push([(rx + 1) as f32 / wf, page_yn]);
         }
     }
     if left_pts.len() < 2 {
@@ -115,20 +129,33 @@ pub fn mask_to_polygon(
     Some(left_pts)
 }
 
-/// 将局部 bbox 内的二值实例掩膜连同切片偏移编码为 RLE（"x0,y0,w,h,first,y_off,y_scale:r0,r1,..."）
+/// 将局部 bbox 内的二值实例掩膜连同切片偏移编码为 RLE
 pub fn mask_to_rle(
     mask_288: &[f32],
     local_bbox: &[f32; 4],
     tile_y_offset: f32,
     tile_y_scale: f32,
 ) -> Option<Vec<u8>> {
-    if mask_288.len() != 288 * 288 {
+    mask_to_rle_sized(mask_288, 288, 288, local_bbox, tile_y_offset, tile_y_scale)
+}
+
+pub fn mask_to_rle_sized(
+    mask: &[f32],
+    mask_w: usize,
+    mask_h: usize,
+    local_bbox: &[f32; 4],
+    tile_y_offset: f32,
+    tile_y_scale: f32,
+) -> Option<Vec<u8>> {
+    if mask_w == 0 || mask_h == 0 || mask.len() != mask_w * mask_h {
         return None;
     }
-    let x0 = ((local_bbox[0] * 288.0).floor() as isize).clamp(0, 287) as usize;
-    let y0 = ((local_bbox[1] * 288.0).floor() as isize).clamp(0, 287) as usize;
-    let x1 = (((local_bbox[0] + local_bbox[2]) * 288.0).ceil() as isize).clamp(1, 288) as usize;
-    let y1 = (((local_bbox[1] + local_bbox[3]) * 288.0).ceil() as isize).clamp(1, 288) as usize;
+    let wf = mask_w as f32;
+    let hf = mask_h as f32;
+    let x0 = ((local_bbox[0] * wf).floor() as isize).clamp(0, mask_w as isize - 1) as usize;
+    let y0 = ((local_bbox[1] * hf).floor() as isize).clamp(0, mask_h as isize - 1) as usize;
+    let x1 = (((local_bbox[0] + local_bbox[2]) * wf).ceil() as isize).clamp(1, mask_w as isize) as usize;
+    let y1 = (((local_bbox[1] + local_bbox[3]) * hf).ceil() as isize).clamp(1, mask_h as isize) as usize;
     let w = x1.saturating_sub(x0);
     let h = y1.saturating_sub(y0);
     if w == 0 || h == 0 {
@@ -136,11 +163,11 @@ pub fn mask_to_rle(
     }
 
     let mut runs = Vec::new();
-    let mut cur_val = mask_288[y0 * 288 + x0] > 0.0;
+    let mut cur_val = mask[y0 * mask_w + x0] > 0.0;
     let mut cur_len = 0usize;
     let first_val = u8::from(cur_val);
     for y in y0..y1 {
-        let row = &mask_288[y * 288..(y + 1) * 288];
+        let row = &mask[y * mask_w..(y + 1) * mask_w];
         for x in x0..x1 {
             let fg = row[x] > 0.0;
             if fg == cur_val {
@@ -153,7 +180,7 @@ pub fn mask_to_rle(
         }
     }
     runs.push(cur_len.to_string());
-    Some(format!("{x0},{y0},{w},{h},{first_val},{tile_y_offset:.6},{tile_y_scale:.6}:{}", runs.join(",")).into_bytes())
+    Some(format!("{x0},{y0},{w},{h},{first_val},{tile_y_offset:.6},{tile_y_scale:.6},{mask_w},{mask_h}:{}", runs.join(",")).into_bytes())
 }
 
 /// 将带有整页切片偏移的 mask_rle 解码还原到目标宽高缓冲并向外膨胀 dilate_px 像素
@@ -168,6 +195,8 @@ pub fn decode_rle_to_mask(rle: &[u8], out_w: u32, out_h: u32, dilate_px: u32, ds
         parts[0].parse::<usize>(), parts[1].parse::<usize>(), parts[2].parse::<usize>(),
         parts[3].parse::<usize>(), parts[4].parse::<u8>(), parts[5].parse::<f32>(), parts[6].parse::<f32>(),
     ) else { return false };
+    let mw = parts.get(7).and_then(|v| v.parse::<f32>().ok()).unwrap_or(288.0).max(1.0);
+    let mh = parts.get(8).and_then(|v| v.parse::<f32>().ok()).unwrap_or(288.0).max(1.0);
     if w == 0 || h == 0 || out_w == 0 || out_h == 0 || dst.len() != (out_w * out_h) as usize {
         return false;
     }
@@ -184,16 +213,16 @@ pub fn decode_rle_to_mask(rle: &[u8], out_w: u32, out_h: u32, dilate_px: u32, ds
         val = !val;
     }
     let dil = dilate_px as i32;
-    let map_x0 = ((x0 as f32 / 288.0) * out_w as f32).floor() as i32;
-    let map_x1 = (((x0 + w) as f32 / 288.0) * out_w as f32).ceil() as i32;
-    let map_y0 = ((y_off + (y0 as f32 / 288.0) * y_scale) * out_h as f32).floor() as i32;
-    let map_y1 = ((y_off + ((y0 + h) as f32 / 288.0) * y_scale) * out_h as f32).ceil() as i32;
+    let map_x0 = ((x0 as f32 / mw) * out_w as f32).floor() as i32;
+    let map_x1 = (((x0 + w) as f32 / mw) * out_w as f32).ceil() as i32;
+    let map_y0 = ((y_off + (y0 as f32 / mh) * y_scale) * out_h as f32).floor() as i32;
+    let map_y1 = ((y_off + ((y0 + h) as f32 / mh) * y_scale) * out_h as f32).ceil() as i32;
     for py in map_y0.max(0)..map_y1.min(out_h as i32) {
         let page_yn = (py as f32 + 0.5) / out_h as f32;
         let local_yn = (page_yn - y_off) / y_scale.max(1e-6);
-        let my = ((local_yn * 288.0) as isize).clamp(y0 as isize, (y0 + h - 1) as isize) as usize - y0;
+        let my = ((local_yn * mh) as isize).clamp(y0 as isize, (y0 + h - 1) as isize) as usize - y0;
         for px in map_x0.max(0)..map_x1.min(out_w as i32) {
-            let mx = ((((px as f32 + 0.5) / out_w as f32) * 288.0) as isize).clamp(x0 as isize, (x0 + w - 1) as isize) as usize - x0;
+            let mx = ((((px as f32 + 0.5) / out_w as f32) * mw) as isize).clamp(x0 as isize, (x0 + w - 1) as isize) as usize - x0;
             if grid[my * w + mx] == 1 {
                 for dy in -dil..=dil {
                     let ny = py + dy;
@@ -230,16 +259,25 @@ pub fn sort_regions_reading_order(regions: &mut [DetectedRegion], rtl: bool) {
     });
 }
 
-/// 生成长图垂直滑窗切片区间 `(y_start, height)`（与 128px 重叠 NMS 配套使用）
+/// 生成长图垂直滑窗切片区间 `(y_start, height)`（末片不足 tile_h 时贴底回退并保持 128px 重叠不压扁）
 pub fn compute_vertical_tiles(height: u32, tile_h: u32, overlap: u32) -> Vec<(u32, u32)> {
+    if height <= tile_h || tile_h == 0 {
+        return vec![(0, height)];
+    }
     let th = tile_h.min(height).max(1);
     let step = th.saturating_sub(overlap).max(1);
     let mut out = Vec::new();
     let mut y = 0_u32;
     while y < height {
-        let h = th.min(height - y);
-        out.push((y, h));
-        if y + h >= height {
+        let mut sy = y;
+        let h = if sy + th >= height {
+            sy = height - th;
+            th
+        } else {
+            th
+        };
+        out.push((sy, h));
+        if sy + h >= height {
             break;
         }
         y += step;

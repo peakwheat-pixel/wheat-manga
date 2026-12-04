@@ -4,6 +4,7 @@ use reqwest::Client;
 use tauri::{AppHandle, State};
 
 use crate::ai::glossary;
+use crate::ai::registry::scan_models_dir;
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_pipeline::{
     GlossaryTermItem, PipelineRunSummary, RegionItem, SaveGlossaryInput, SavePromptTemplateInput,
@@ -14,14 +15,24 @@ use crate::pipeline::orchestrator::{
     re_inpaint_single_region, resolve_llm_config, retranslate_single_region, run_book_pages,
     BookPipelineParams,
 };
+use crate::pipeline::page_runner::OnlyBranch;
 use crate::state::AppState;
 
 fn snapshot_registry(state: &AppState) -> AppResult<Vec<crate::ai::registry::ModelPluginInfo>> {
-    state
+    let cur = state
         .model_registry
         .read()
         .map(|g| g.clone())
-        .map_err(|_| AppError::Channel("模型注册表锁异常".to_string()))
+        .map_err(|_| AppError::Channel("模型注册表锁异常".to_string()))?;
+    if !cur.is_empty() {
+        return Ok(cur);
+    }
+    // 后台扫描尚未完成时兜底按需扫描一次，确保启动后立即可用
+    let scanned = scan_models_dir(&state.db.paths().models_dir)?;
+    if let Ok(mut w) = state.model_registry.write() {
+        *w = scanned.clone();
+    }
+    Ok(scanned)
 }
 
 #[tauri::command]
@@ -35,6 +46,7 @@ async fn execute_pipeline_run(
     book_id: &str,
     only_page_id: Option<&str>,
     retry_failed_only: bool,
+    only_branch: Option<OnlyBranch>,
     template_id: Option<&str>,
     provider_id: Option<&str>,
 ) -> AppResult<PipelineRunSummary> {
@@ -54,6 +66,7 @@ async fn execute_pipeline_run(
             book_id,
             only_page_id,
             retry_failed_only,
+            only_branch,
             template_id,
             provider_id,
         },
@@ -69,7 +82,7 @@ pub async fn run_book_pipeline(
     template_id: Option<String>,
     provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
-    execute_pipeline_run(&app, &state, &book_id, None, false, template_id.as_deref(), provider_id.as_deref()).await
+    execute_pipeline_run(&app, &state, &book_id, None, false, None, template_id.as_deref(), provider_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -78,15 +91,21 @@ pub async fn run_page_pipeline(
     state: State<'_, AppState>,
     book_id: String,
     page_id: String,
+    only_branch: Option<String>,
     template_id: Option<String>,
     provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
+    let branch = match only_branch.as_deref() {
+        Some("inpaint") => Some(OnlyBranch::Inpaint),
+        _ => None,
+    };
     execute_pipeline_run(
         &app,
         &state,
         &book_id,
         Some(&page_id),
         false,
+        branch,
         template_id.as_deref(),
         provider_id.as_deref(),
     )
@@ -101,7 +120,7 @@ pub async fn retry_failed_pages(
     template_id: Option<String>,
     provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
-    execute_pipeline_run(&app, &state, &book_id, None, true, template_id.as_deref(), provider_id.as_deref()).await
+    execute_pipeline_run(&app, &state, &book_id, None, true, None, template_id.as_deref(), provider_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -178,6 +197,16 @@ pub async fn extract_book_glossary(
     let cfg = resolve_llm_config(&state.db, provider_id.as_deref())?;
     let client = Client::new();
     glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id).await
+}
+
+#[tauri::command]
+pub fn confirm_book_glossary(state: State<'_, AppState>, book_id: String) -> AppResult<usize> {
+    repo_glossary::confirm_book_auto_glossary(&state.db, book_id)
+}
+
+#[tauri::command]
+pub fn discard_book_glossary(state: State<'_, AppState>, book_id: String) -> AppResult<usize> {
+    repo_glossary::discard_book_auto_glossary(&state.db, book_id)
 }
 
 #[tauri::command]

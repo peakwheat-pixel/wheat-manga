@@ -88,6 +88,13 @@ pub struct BackupEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreBackupResult {
+    pub db_restored: bool,
+    pub cache_restored: bool,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppInfo {
     pub version: String,
     pub data_root: String,
@@ -96,6 +103,9 @@ pub struct AppInfo {
     pub fonts_dir: String,
     pub backups_dir: String,
     pub cuda_enabled: bool,
+    pub cuda_runtime_ready: bool,
+    pub cuda_status_message: String,
+    pub vram_budget_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

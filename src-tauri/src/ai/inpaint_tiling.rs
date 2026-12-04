@@ -1,11 +1,29 @@
 use crate::ai::traits::{ImageBuffer, MaskBuffer};
 use crate::error::AppResult;
 
-// candle-core 0.11.1 的 CUDA im2col 以 u32 传递 dst_el；对 final_conv (64*7*7=3136) 需保证单块像素 <= 1.05M
-const TILE_SIZE: u32 = 960;
-const OVERLAP: u32 = 192;
+// 启用 cuDNN 后不再分配 im2col 巨型临时缓冲，常规漫画页（<= 3MP）可直接整图保留全局 FFT 上下文；
+// 未启用 cuda/cudnn 时按 384x384 分块，im2col 末层 7x7 缓冲仅约 1.71 GiB（<= 2 GiB）
+#[cfg(feature = "cuda")]
+pub const TILE_SIZE: u32 = 1536;
+#[cfg(feature = "cuda")]
+pub const OVERLAP: u32 = 256;
+#[cfg(feature = "cuda")]
+pub const SAFE_MAX_PIXELS: u64 = 3_000_000;
+
+#[cfg(not(feature = "cuda"))]
+pub const TILE_SIZE: u32 = 384;
+#[cfg(not(feature = "cuda"))]
+pub const OVERLAP: u32 = 96;
+#[cfg(not(feature = "cuda"))]
+pub const SAFE_MAX_PIXELS: u64 = 150_000;
+
+pub const IM2COL_FALLBACK_TILE: u32 = 384;
 const STEP: u32 = TILE_SIZE - OVERLAP;
-const SAFE_MAX_PIXELS: u64 = 1_050_000;
+
+/// 计算末层 7x7 (c_in=64) im2col 临时缓冲字节数，用于显存预算静态校验
+pub fn im2col_buffer_bytes(tile: u32) -> u64 {
+    (tile as u64) * (tile as u64) * 64 * 49 * 4
+}
 
 pub(crate) fn axis_windows(total: u32) -> Vec<(u32, u32)> {
     if total <= TILE_SIZE {

@@ -3,7 +3,7 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::db::models::ReadingStateItem;
 use crate::db::pool::DbManager;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 pub fn get_reading_state(db: &DbManager, book_id: &str) -> AppResult<ReadingStateItem> {
     db.read(|conn| {
@@ -39,6 +39,12 @@ pub fn get_reading_state(db: &DbManager, book_id: &str) -> AppResult<ReadingStat
 }
 
 pub fn save_reading_state(db: &DbManager, state: ReadingStateItem) -> AppResult<()> {
+    if !matches!(state.read_direction.as_str(), "rtl" | "ltr" | "webtoon") {
+        return Err(AppError::Validation("不支持的阅读方向枚举".to_string()));
+    }
+    if !matches!(state.layout_mode.as_str(), "single" | "double" | "strip") {
+        return Err(AppError::Validation("不支持的排版布局枚举".to_string()));
+    }
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
         conn.execute(

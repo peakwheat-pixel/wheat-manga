@@ -32,8 +32,12 @@ export function AppShell({
       <aside className="flex w-52 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] px-3 py-4">
         <div className="mb-6 px-2">
           <div className="text-base font-bold tracking-tight text-[var(--ink)]">New Manga v2</div>
-          <div className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            {appInfo?.cuda_enabled ? 'GPU CUDA 已启用' : '纯 CPU 底座模式'}
+          <div
+            className="mt-0.5 text-xs text-[var(--ink-muted)]"
+            title={appInfo?.vram_budget_note}
+          >
+            {appInfo?.cuda_status_message ??
+              (appInfo?.cuda_enabled ? 'GPU CUDA 已启用' : '纯 CPU 底座模式')}
           </div>
         </div>
 

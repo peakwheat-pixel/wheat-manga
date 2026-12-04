@@ -1,4 +1,4 @@
-use image::{imageops::FilterType, RgbImage};
+use image::RgbImage;
 use ndarray::{Array2, Array4};
 
 /// Hayai v2.5 NaFlex 预处理与 2D mRoPE 旋转位置表构造
@@ -30,11 +30,10 @@ pub fn prepare_naflex_patches(rgb: &RgbImage) -> HayaiVisionInput {
         }
     }
 
-    let resized = image::imageops::resize(
+    let resized = crate::ai::resize_util::resize_rgb_bilinear_aa_u8(
         rgb,
         (cols * 16) as u32,
         (rows * 16) as u32,
-        FilterType::CatmullRom,
     );
 
     let n = rows * cols;

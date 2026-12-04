@@ -7,7 +7,7 @@ use ort::session::Session;
 use ort::value::TensorRef;
 
 use crate::ai::detector_post::{
-    compute_vertical_tiles, mask_to_polygon, mask_to_rle, nms_candidates,
+    compute_vertical_tiles, mask_to_polygon_sized, mask_to_rle_sized, nms_candidates,
     overlap_ratio_in_bubble, sigmoid, sort_regions_reading_order, RawCandidate,
 };
 use crate::ai::ort_util::build_ort_session;
@@ -70,7 +70,7 @@ impl RfDetrDetector {
         })
     }
 
-    fn infer_tile(&self, tile_rgb: &RgbImage, tile_y_offset: f32, tile_y_scale: f32) -> AppResult<Vec<RawCandidate>> {
+    fn infer_tile(&self, tile_rgb: &RgbImage, tile_y_offset: f32, tile_y_scale: f32) -> AppResult<(usize, usize, Vec<RawCandidate>)> {
         let sz = self.input_size as usize;
         let resized_f32 = crate::ai::resize_util::resize_rgb_bilinear_aa_f32(tile_rgb, self.input_size, self.input_size);
         let mut tensor = Array4::<f32>::zeros((1, 3, sz, sz));
@@ -94,9 +94,23 @@ impl RfDetrDetector {
             .run(ort::inputs![input_val])
             .map_err(|e| AppError::Validation(format!("检测推理失败: {e}")))?;
 
-        let dets = outputs[0].try_extract_array::<f32>().map_err(|e| AppError::Validation(format!("提取 dets 失败: {e}")))?;
-        let labels = outputs[1].try_extract_array::<f32>().map_err(|e| AppError::Validation(format!("提取 labels 失败: {e}")))?;
-        let masks = outputs[2].try_extract_array::<f32>().map_err(|e| AppError::Validation(format!("提取 masks 失败: {e}")))?;
+        let dets = outputs
+            .get("dets")
+            .unwrap_or(&outputs[0])
+            .try_extract_array::<f32>()
+            .map_err(|e| AppError::Validation(format!("提取 dets 失败: {e}")))?;
+        let labels = outputs
+            .get("labels")
+            .unwrap_or(&outputs[1])
+            .try_extract_array::<f32>()
+            .map_err(|e| AppError::Validation(format!("提取 labels 失败: {e}")))?;
+        let masks = outputs
+            .get("masks")
+            .unwrap_or(&outputs[2])
+            .try_extract_array::<f32>()
+            .map_err(|e| AppError::Validation(format!("提取 masks 失败: {e}")))?;
+        let mask_h = masks.shape().get(2).copied().unwrap_or(288).max(1);
+        let mask_w = masks.shape().get(3).copied().unwrap_or(288).max(1);
 
         let num_queries = dets.shape().get(1).copied().unwrap_or(300);
         let mut out = Vec::new();
@@ -123,13 +137,13 @@ impl RfDetrDetector {
             let page_bbox = [local_bbox[0], page_y, local_bbox[2], page_h];
 
             let mask_slice = if cls_id <= 1 {
-                let mut m = Vec::with_capacity(288 * 288);
-                for my in 0..288 {
-                    for mx in 0..288 {
+                let mut m = Vec::with_capacity(mask_h * mask_w);
+                for my in 0..mask_h {
+                    for mx in 0..mask_w {
                         m.push(masks[[0, q, my, mx]]);
                     }
                 }
-                Some(m)
+                Some((mask_w, mask_h, m))
             } else {
                 None
             };
@@ -141,10 +155,11 @@ impl RfDetrDetector {
                 local_bbox,
                 tile_y_offset,
                 tile_y_scale,
-                mask_288: mask_slice,
+                mask_288: mask_slice.map(|(_, _, v)| v),
             });
         }
-        Ok(out)
+        let _ = (mask_w, mask_h);
+        Ok((mask_w, mask_h, out))
     }
 }
 
@@ -153,17 +168,24 @@ impl DetectorEngine for RfDetrDetector {
         let full_img = RgbImage::from_raw(rgb.width, rgb.height, rgb.rgb.clone())
             .ok_or_else(|| AppError::Validation("图像缓冲区尺寸不匹配".to_string()))?;
 
+        let (mut mask_w, mut mask_h) = (288usize, 288usize);
         let raw_all = if (rgb.height as f32 / rgb.width.max(1) as f32) > self.tiling_ratio {
             let mut merged = Vec::new();
             for (y, h) in compute_vertical_tiles(rgb.height, self.input_size.max(256), self.tile_overlap) {
                 let crop = image::imageops::crop_imm(&full_img, 0, y, rgb.width, h).to_image();
                 let y_off = y as f32 / rgb.height.max(1) as f32;
                 let y_scale = h as f32 / rgb.height.max(1) as f32;
-                merged.extend(self.infer_tile(&crop, y_off, y_scale)?);
+                let (mw, mh, cands) = self.infer_tile(&crop, y_off, y_scale)?;
+                mask_w = mw;
+                mask_h = mh;
+                merged.extend(cands);
             }
             nms_candidates(merged, 0.45)
         } else {
-            nms_candidates(self.infer_tile(&full_img, 0.0, 1.0)?, 0.55)
+            let (mw, mh, cands) = self.infer_tile(&full_img, 0.0, 1.0)?;
+            mask_w = mw;
+            mask_h = mh;
+            nms_candidates(cands, 0.55)
         };
 
         let rtl = lang != "ko";
@@ -189,11 +211,11 @@ impl DetectorEngine for RfDetrDetector {
             let polygon = item
                 .mask_288
                 .as_deref()
-                .and_then(|m| mask_to_polygon(m, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
+                .and_then(|m| mask_to_polygon_sized(m, mask_w, mask_h, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
             let mask_rle = item
                 .mask_288
                 .as_deref()
-                .and_then(|m| mask_to_rle(m, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
+                .and_then(|m| mask_to_rle_sized(m, mask_w, mask_h, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
 
             regions.push(DetectedRegion {
                 bbox: item.bbox,

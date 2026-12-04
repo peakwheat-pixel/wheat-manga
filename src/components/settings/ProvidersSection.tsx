@@ -10,7 +10,8 @@ interface ProvidersSectionProps {
   providers: ProviderConfig[];
   activeProviderId: string;
   onSelectActiveProvider: (providerId: string) => Promise<void>;
-  onSaveProvider: (input: SaveProviderInput) => Promise<void>;
+  onSaveProvider: (input: SaveProviderInput) => Promise<boolean>;
+  onDeleteProvider: (providerId: string) => Promise<void>;
   onDeleteSecret: (providerId: string) => Promise<void>;
 }
 
@@ -19,6 +20,7 @@ export function ProvidersSection({
   activeProviderId,
   onSelectActiveProvider,
   onSaveProvider,
+  onDeleteProvider,
   onDeleteSecret,
 }: ProvidersSectionProps) {
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
@@ -38,7 +40,7 @@ export function ProvidersSection({
   const handleCreate = async () => {
     const pid = newForm.provider_id.trim();
     if (!pid || !newForm.name.trim()) return;
-    await onSaveProvider({
+    const ok = await onSaveProvider({
       provider_id: pid,
       name: newForm.name.trim(),
       base_url: newForm.base_url.trim(),
@@ -46,8 +48,10 @@ export function ProvidersSection({
       vlm_enabled: newForm.vlm_enabled,
       api_key: newForm.api_key.trim() ? newForm.api_key : null,
     });
-    setNewForm({ provider_id: '', name: '', base_url: 'https://api.openai.com/v1', model: '', vlm_enabled: false, api_key: '' });
-    setAdding(false);
+    if (ok) {
+      setNewForm({ provider_id: '', name: '', base_url: 'https://api.openai.com/v1', model: '', vlm_enabled: false, api_key: '' });
+      setAdding(false);
+    }
   };
 
   return (
@@ -131,11 +135,17 @@ export function ProvidersSection({
                       清除 Key
                     </Button>
                   )}
+                  {!isActive && (
+                    <Button size="sm" variant="ghost" onClick={() => void onDeleteProvider(p.provider_id)}>
+                      <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                      删除
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="primary"
                     onClick={async () => {
-                      await onSaveProvider({
+                      const ok = await onSaveProvider({
                         provider_id: p.provider_id,
                         name: p.name,
                         base_url: baseUrl,
@@ -143,7 +153,9 @@ export function ProvidersSection({
                         vlm_enabled: vlm,
                         api_key: apiKey.trim() ? apiKey : null,
                       });
-                      setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
+                      if (ok) {
+                        setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
+                      }
                     }}
                   >
                     <Save className="h-3.5 w-3.5" />

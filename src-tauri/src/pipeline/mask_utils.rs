@@ -129,7 +129,7 @@ fn point_in_poly_or_edge_dilate(px: f32, py: f32, pts: &[[f32; 2]], dilate_px: f
 
 pub fn parse_hex_rgb(hex: &str) -> [u8; 3] {
     let h = hex.trim().trim_start_matches('#');
-    if h.len() == 6 {
+    if h.is_ascii() && h.len() == 6 {
         let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(255);
         let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(255);
         let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(255);

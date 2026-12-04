@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Archive, FolderOpen, RotateCcw } from 'lucide-react';
+import { Archive, FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -13,6 +13,7 @@ interface BackupSectionProps {
   backups: BackupEntry[];
   onCreateBackup: (includeCleanCache: boolean) => Promise<void>;
   onRestoreBackup: (filename: string) => Promise<void>;
+  onDeleteBackup: (filename: string) => Promise<void>;
   onOpenBackupsDir: () => void;
 }
 
@@ -23,6 +24,7 @@ export function BackupSection({
   backups,
   onCreateBackup,
   onRestoreBackup,
+  onDeleteBackup,
   onOpenBackupsDir,
 }: BackupSectionProps) {
   const [includeCache, setIncludeCache] = useState(false);
@@ -98,15 +100,26 @@ export function BackupSection({
                 <div className="font-mono font-medium text-[var(--ink)]">{b.filename}</div>
                 <div className="text-[var(--ink-muted)]">{formatBytes(b.size_bytes)}</div>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => setRestoringFile(b.filename)}
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                恢复此备份
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setRestoringFile(b.filename)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  恢复此备份
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void onDeleteBackup(b.filename)}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                  删除
+                </Button>
+              </div>
             </div>
           ))
         )}

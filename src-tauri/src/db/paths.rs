@@ -18,11 +18,11 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// 自动探测便携模式或 %APPDATA%\NewMangaV2 并确保标准子目录存在
+    /// 自动探测便携模式（仅认 portable.flag 防误判）或 %APPDATA%\NewMangaV2 并确保标准子目录存在
     pub fn resolve_default() -> AppResult<Self> {
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(exe_dir) = exe_path.parent() {
-                if exe_dir.join("portable.flag").exists() || exe_dir.join("data").is_dir() {
+                if exe_dir.join("portable.flag").is_file() {
                     return Self::from_root(exe_dir.join("data"), true);
                 }
             }

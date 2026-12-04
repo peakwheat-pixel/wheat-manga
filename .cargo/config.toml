@@ -1,4 +1,4 @@
-# 开发机 CUDA 13.5 / RTX 5070 Ti 编译环境变量适配（仅 --features cuda 生效，纯 CPU 默认编译无影响）
+# 开发机 CUDA 13.5 / RTX 5070 Ti 默认编译变量（force=false 不覆盖外部环境；--features cuda 时生效，纯 CPU 不读取 CUDA）
 [env]
 CUDARC_CUDA_VERSION = { value = "13040", force = false }
 ORT_CUDA_VERSION = { value = "13", force = false }

@@ -206,8 +206,8 @@ fn test_hayai_v27_naflex_and_resize_parity() {
     assert_eq!(aa.len(), 4 * 4 * 3);
     assert!((aa[0] - 128.0 / 255.0).abs() < 1e-5);
 
-    let wins = axis_windows(3321);
-    assert!(wins.len() >= 4 && wins[0].0 == 0 && wins.last().unwrap().1 == 3321);
+    let wins = axis_windows(crate::ai::inpaint_tiling::TILE_SIZE * 3 + 123);
+    assert!(wins.len() >= 3 && wins[0].0 == 0 && wins.last().unwrap().1 == crate::ai::inpaint_tiling::TILE_SIZE * 3 + 123);
     for pair in wins.windows(2) {
         assert!(pair[0].1 > pair[1].0, "相邻切片必须有重叠防接缝");
     }
@@ -216,7 +216,7 @@ fn test_hayai_v27_naflex_and_resize_parity() {
 #[test]
 fn test_rtdetr_plugin_manifest_mapping() {
     use crate::ai::detector_rtdetr::RtDetrDetector;
-    use crate::ai::registry::ModelPluginInfo;
+    use crate::ai::registry::{scan_models_dir, ModelFileManifest, ModelPluginInfo};
 
     let dummy = ModelPluginInfo {
         id: "missing-rtdetr".into(),
@@ -229,25 +229,37 @@ fn test_rtdetr_plugin_manifest_mapping() {
         weights_ready: false,
         sha256_verified: None,
         total_bytes: 0,
+        files: Vec::new(),
         input: None,
         defaults: None,
         error: Some("missing".into()),
     };
     assert!(RtDetrDetector::load_from_plugin(&dummy).is_err());
 
-    if let Ok(paths) = AppPaths::resolve_default() {
-        let reg = crate::ai::registry::scan_models_dir(&paths.models_dir).unwrap_or_default();
-        if let Some(p) = reg.iter().find(|m| m.id == "rtdetr-v2") {
-            assert!(p.weights_ready && p.arch == "rtdetr_v2");
-        }
-    }
+    // 严格隔离在临时目录验证 rtdetr-v2 清单解析，绝不触碰真实 %APPDATA%
+    let root = tmp_root("rtdetr-manifest");
+    let paths = AppPaths::from_root(root.clone(), false).unwrap();
+    let rt_dir = paths.models_dir.join("detector").join("rtdetr-v2");
+    fs::create_dir_all(&rt_dir).unwrap();
+    fs::write(rt_dir.join("detector.onnx"), b"stub").unwrap();
+    let mf = serde_json::json!({
+        "id": "rtdetr-v2", "name": "RT-DETR", "task": "detector",
+        "backend": "ort", "arch": "rtdetr_v2", "languages": ["ja"],
+        "files": [{"role": "weights", "path": "detector.onnx"}]
+    });
+    fs::write(rt_dir.join("model.json"), mf.to_string()).unwrap();
+    let reg = scan_models_dir(&paths.models_dir).unwrap();
+    let found = reg.iter().find(|m| m.id == "rtdetr-v2").unwrap();
+    assert!(found.weights_ready && found.arch == "rtdetr_v2");
+    let _ = ModelFileManifest { role: "weights".into(), path: "detector.onnx".into(), sha256: None };
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn test_audit_fixes_tiling_feather_and_detector_routing() {
     use crate::ai::detector_post::compute_vertical_tiles;
     use crate::ai::engine_hub::select_ready_plugin;
-    use crate::ai::inpaint_tiling::axis_feather_weight;
+    use crate::ai::inpaint_tiling::{axis_feather_weight, OVERLAP, TILE_SIZE};
     use crate::ai::registry::ModelPluginInfo;
     use crate::ai::resize_util::resize_rgb_bilinear_aa_u8;
     use image::RgbImage;
@@ -260,21 +272,23 @@ fn test_audit_fixes_tiling_feather_and_detector_routing() {
     let u8_out = resize_rgb_bilinear_aa_u8(&img, 6, 6);
     assert_eq!(u8_out.get_pixel(3, 3).0, [128, 128, 128]);
 
-    assert!((axis_feather_weight(0, 0, 960, 1500) - 1.0).abs() < 1e-5);
-    assert!(axis_feather_weight(768, 768, 1500, 1500) < axis_feather_weight(864, 768, 1500, 1500));
+    let total = TILE_SIZE * 2;
+    let s2 = TILE_SIZE - OVERLAP;
+    assert!((axis_feather_weight(0, 0, TILE_SIZE, total) - 1.0).abs() < 1e-5);
+    assert!(axis_feather_weight(s2, s2, s2 + TILE_SIZE, total) < axis_feather_weight(s2 + OVERLAP / 2, s2, s2 + TILE_SIZE, total));
 
     let mk = |id: &str, arch: &str| ModelPluginInfo {
         id: id.into(), name: id.into(), task: "detector".into(), backend: "ort".into(),
         arch: arch.into(), languages: vec!["ja".into()], dir_path: "x".into(),
-        weights_ready: true, sha256_verified: None, total_bytes: 1, input: None, defaults: None, error: None,
+        weights_ready: true, sha256_verified: None, total_bytes: 1, files: Vec::new(), input: None, defaults: None, error: None,
     };
     let rank = |m: &ModelPluginInfo| match m.arch.as_str() {
         "rfdetr_seg" => Some(0),
-        "rtdetr_v2" => Some(1),
         _ => None,
     };
     let both = vec![mk("rtdetr-v2", "rtdetr_v2"), mk("rfdetr-seg-2xl", "rfdetr_seg")];
     assert_eq!(select_ready_plugin(&both, "detector", None, "d", rank).unwrap().id, "rfdetr-seg-2xl");
     assert_eq!(select_ready_plugin(&both, "detector", Some("rtdetr-v2"), "d", rank).unwrap().id, "rtdetr-v2");
-    assert_eq!(select_ready_plugin(&[both[0].clone()], "detector", None, "d", rank).unwrap().id, "rtdetr-v2");
+    assert!(select_ready_plugin(&[both[0].clone()], "detector", None, "d", rank).is_err());
+    assert_eq!(select_ready_plugin(&[both[0].clone()], "detector", Some("rtdetr-v2"), "d", rank).unwrap().id, "rtdetr-v2");
 }

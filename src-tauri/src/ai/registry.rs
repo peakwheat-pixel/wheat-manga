@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::error::AppResult;
 
 const MODEL_TASKS: [&str; 4] = ["detector", "ocr", "inpaint", "upscale"];
+static SHA_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, String)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelFileManifest {
@@ -45,12 +49,19 @@ pub struct ModelPluginInfo {
     pub weights_ready: bool,
     pub sha256_verified: Option<bool>,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub files: Vec<ModelFileManifest>,
     pub input: Option<serde_json::Value>,
     pub defaults: Option<serde_json::Value>,
     pub error: Option<String>,
 }
 
-/// 扫描外置 models/{detector,ocr,inpaint,upscale}/<model-id>/model.json 并校验权重与 SHA-256
+fn is_safe_rel_model_path(rel: &str) -> bool {
+    let p = Path::new(rel);
+    !rel.is_empty() && !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// 扫描外置 models/{detector,ocr,inpaint,upscale}/<model-id>/model.json 并校验权重与 SHA-256（带 (mtime, size) 缓存）
 pub fn scan_models_dir(models_dir: &Path) -> AppResult<Vec<ModelPluginInfo>> {
     let mut plugins = Vec::new();
     for task in MODEL_TASKS {
@@ -83,44 +94,30 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
 
     let raw = match fs::read_to_string(manifest_path) {
         Ok(s) => s,
-        Err(e) => {
-            return invalid_info(expected_task, fallback_id, model_dir, format!("读取 model.json 失败: {e}"));
-        }
+        Err(e) => return invalid_info(expected_task, fallback_id, model_dir, format!("读取 model.json 失败: {e}")),
     };
-
     let manifest: ModelManifest = match serde_json::from_str(&raw) {
         Ok(m) => m,
-        Err(e) => {
-            return invalid_info(expected_task, fallback_id, model_dir, format!("解析 model.json 失败: {e}"));
-        }
+        Err(e) => return invalid_info(expected_task, fallback_id, model_dir, format!("解析 model.json 失败: {e}")),
     };
-
     if !matches!(manifest.backend.as_str(), "ort" | "candle" | "http_plugin") {
-        return invalid_info(
-            expected_task,
-            manifest.id,
-            model_dir,
-            format!("不支持的 backend 类型: {}", manifest.backend),
-        );
+        return invalid_info(expected_task, manifest.id, model_dir, format!("不支持的 backend 类型: {}", manifest.backend));
     }
-
     if manifest.task != expected_task {
-        return invalid_info(
-            expected_task,
-            manifest.id,
-            model_dir,
-            format!("目录分类 ({expected_task}) 与 task ({}) 不一致", manifest.task),
-        );
+        return invalid_info(expected_task, manifest.id, model_dir, format!("目录分类 ({expected_task}) 与 task ({}) 不一致", manifest.task));
     }
 
-    let mut weights_ready = true;
+    let mut weights_ready = !manifest.files.is_empty();
     let mut total_bytes: u64 = 0;
     let mut issues = Vec::new();
     let mut sha_checked = false;
     let mut sha_all_ok = true;
+    if manifest.files.is_empty() {
+        issues.push("model.json 未声明任何权重文件 (files 为空)".to_string());
+    }
 
     for f in &manifest.files {
-        if f.path.contains("..") || Path::new(&f.path).is_absolute() {
+        if !is_safe_rel_model_path(&f.path) {
             weights_ready = false;
             issues.push(format!("非法路径: {}", f.path));
             continue;
@@ -129,10 +126,11 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         match fs::metadata(&target) {
             Ok(meta) if meta.is_file() => {
                 total_bytes += meta.len();
+                let mtime_secs = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
                 if let Some(expected_sha) = f.sha256.as_deref().map(str::trim) {
                     if !expected_sha.is_empty() && !expected_sha.starts_with('<') {
                         sha_checked = true;
-                        match verify_file_sha256(&target, expected_sha) {
+                        match verify_file_sha256(&target, expected_sha, mtime_secs, meta.len()) {
                             Ok(true) => {}
                             Ok(false) => {
                                 weights_ready = false;
@@ -166,13 +164,20 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         weights_ready,
         sha256_verified: sha_checked.then_some(sha_all_ok),
         total_bytes,
+        files: manifest.files,
         input: manifest.input,
         defaults: manifest.defaults,
         error: (!issues.is_empty()).then(|| issues.join("; ")),
     }
 }
 
-fn verify_file_sha256(path: &Path, expected_hex: &str) -> std::io::Result<bool> {
+fn verify_file_sha256(path: &Path, expected_hex: &str, mtime_secs: u64, size: u64) -> std::io::Result<bool> {
+    let cache = SHA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((cm, cs, hex)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        if *cm == mtime_secs && *cs == size {
+            return Ok(hex.eq_ignore_ascii_case(expected_hex));
+        }
+    }
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -183,11 +188,8 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> std::io::Result<bool> 
         }
         hasher.update(&buf[..n]);
     }
-    let actual = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let actual = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (mtime_secs, size, actual.clone()));
     Ok(actual.eq_ignore_ascii_case(expected_hex))
 }
 
@@ -203,35 +205,33 @@ fn invalid_info(task: &str, id: String, model_dir: &Path, err: String) -> ModelP
         weights_ready: false,
         sha256_verified: None,
         total_bytes: 0,
+        files: Vec::new(),
         input: None,
         defaults: None,
         error: Some(err),
     }
 }
 
-/// 统一按 model.json 解析插件模型权重/配置文件路径（优先精确 role，其次扩展名回退）
+/// 统一从已扫描校验的文件清单中解析插件模型文件（严守相对路径安全校验，不再重复解析 model.json）
 pub fn resolve_plugin_file(
     info: &ModelPluginInfo,
     role: &str,
     ext_fallback: &str,
     default_name: &str,
-) -> std::path::PathBuf {
+) -> PathBuf {
     let dir = Path::new(&info.dir_path);
-    if let Ok(raw) = fs::read_to_string(dir.join("model.json")) {
-        if let Ok(m) = serde_json::from_str::<ModelManifest>(&raw) {
-            if let Some(f) = m.files.iter().find(|f| f.role == role) {
-                let cand = dir.join(&f.path);
-                if cand.is_file() {
-                    return cand;
-                }
-            }
-            if !ext_fallback.is_empty() {
-                if let Some(f) = m.files.iter().find(|f| f.path.ends_with(ext_fallback)) {
-                    let cand = dir.join(&f.path);
-                    if cand.is_file() {
-                        return cand;
-                    }
-                }
+    let pick_safe = |rel: &str| -> Option<PathBuf> {
+        is_safe_rel_model_path(rel).then(|| dir.join(rel)).filter(|p| p.is_file())
+    };
+    if let Some(f) = info.files.iter().find(|f| f.role == role) {
+        if let Some(p) = pick_safe(&f.path) {
+            return p;
+        }
+    }
+    if !ext_fallback.is_empty() {
+        if let Some(f) = info.files.iter().find(|f| f.path.ends_with(ext_fallback)) {
+            if let Some(p) = pick_safe(&f.path) {
+                return p;
             }
         }
     }

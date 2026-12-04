@@ -45,8 +45,16 @@ pub fn reflection_pad2d(x: &Tensor, pad: usize) -> AppResult<Tensor> {
 
 fn select_candle_device() -> Arc<Device> {
     #[cfg(feature = "cuda")]
-    if let Ok(dev) = Device::new_cuda(0) {
-        return Arc::new(dev);
+    match Device::new_cuda(0) {
+        Ok(dev) => {
+            crate::ai::ort_util::record_candle_cuda_state(true, None);
+            return Arc::new(dev);
+        }
+        Err(e) => {
+            let msg = format!("Candle CUDA 初始化失败，回退 CPU: {e}");
+            eprintln!("[gpu] {msg}");
+            crate::ai::ort_util::record_candle_cuda_state(false, Some(msg));
+        }
     }
     Arc::new(Device::Cpu)
 }

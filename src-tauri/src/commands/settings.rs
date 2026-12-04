@@ -3,10 +3,12 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::ai::ort_util::probe_runtime_cuda_status;
 use crate::ai::registry::{scan_models_dir, ModelPluginInfo};
 use crate::db::backup;
 use crate::db::models::{
-    AppInfo, BackupEntry, FontItem, PromptTemplateItem, ProviderConfig, SaveProviderInput,
+    AppInfo, BackupEntry, FontItem, PromptTemplateItem, ProviderConfig, RestoreBackupResult,
+    SaveProviderInput,
 };
 use crate::db::{repo_settings, DbManager};
 use crate::error::{AppError, AppResult};
@@ -24,6 +26,40 @@ struct StoredProvider {
     vlm_enabled: bool,
 }
 
+pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
+    const ALLOWED: [&str; 7] = [
+        "inpaint.strategy",
+        "default.sfx_policy",
+        "translation.active_provider_id",
+        "translation.timeout_secs",
+        "model.active.detector",
+        "model.active.ocr",
+        "model.active.inpaint",
+    ];
+    if !ALLOWED.contains(&key) {
+        return Err(AppError::Validation(format!("不允许写入的设置键: {key}")));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_provider_input(input: &SaveProviderInput) -> AppResult<()> {
+    let pid = input.provider_id.trim();
+    if pid.is_empty()
+        || pid.len() > 64
+        || !pid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(AppError::Validation("provider_id 仅允许 1-64 位字母、数字、-、_".to_string()));
+    }
+    let url = input.base_url.trim();
+    if url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(AppError::Validation("Base URL 不能为空且必须以 http:// 或 https:// 开头".to_string()));
+    }
+    if input.name.trim().is_empty() || input.model.trim().is_empty() {
+        return Err(AppError::Validation("供应商名称与模型名不能为空".to_string()));
+    }
+    Ok(())
+}
+
 fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
     let settings = repo_settings::get_all_settings(db)?;
     let raw = settings
@@ -36,6 +72,7 @@ fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
 #[tauri::command]
 pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
     let p = state.db.paths();
+    let gpu = probe_runtime_cuda_status();
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_root: p.root.to_string_lossy().to_string(),
@@ -43,13 +80,19 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
         models_dir: p.models_dir.to_string_lossy().to_string(),
         fonts_dir: p.fonts_dir.to_string_lossy().to_string(),
         backups_dir: p.backups_dir.to_string_lossy().to_string(),
-        cuda_enabled: cfg!(feature = "cuda"),
+        cuda_enabled: gpu.compiled,
+        cuda_runtime_ready: gpu.ort_ready && gpu.candle_ready,
+        cuda_status_message: gpu.message,
+        vram_budget_note: "EngineHub 三引擎分时互斥（常驻 <= 4GB，RF-DETR 2XL FP32 瞬态峰值 <= 7.2GB BFCArena）".to_string(),
     })
 }
 
 #[tauri::command]
-pub fn scan_models(state: State<'_, AppState>) -> AppResult<Vec<ModelPluginInfo>> {
-    let models = scan_models_dir(&state.db.paths().models_dir)?;
+pub async fn scan_models(state: State<'_, AppState>) -> AppResult<Vec<ModelPluginInfo>> {
+    let models_dir = state.db.paths().models_dir.clone();
+    let models = tauri::async_runtime::spawn_blocking(move || scan_models_dir(&models_dir))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))??;
     if let Ok(mut guard) = state.model_registry.write() {
         *guard = models.clone();
     }
@@ -62,18 +105,13 @@ pub fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> {
 }
 
 #[tauri::command]
-pub fn get_settings_map(
-    state: State<'_, AppState>,
-) -> AppResult<HashMap<String, serde_json::Value>> {
+pub fn get_settings_map(state: State<'_, AppState>) -> AppResult<HashMap<String, serde_json::Value>> {
     repo_settings::get_all_settings(&state.db)
 }
 
 #[tauri::command]
-pub fn set_setting_value(
-    state: State<'_, AppState>,
-    key: String,
-    value: serde_json::Value,
-) -> AppResult<()> {
+pub fn set_setting_value(state: State<'_, AppState>, key: String, value: serde_json::Value) -> AppResult<()> {
+    validate_setting_key(&key)?;
     repo_settings::set_setting(&state.db, key, value)
 }
 
@@ -102,36 +140,39 @@ pub fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<ProviderConfi
 }
 
 #[tauri::command]
-pub fn save_provider(
-    state: State<'_, AppState>,
-    input: SaveProviderInput,
-) -> AppResult<Vec<ProviderConfig>> {
+pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> AppResult<Vec<ProviderConfig>> {
+    validate_provider_input(&input)?;
+    let pid = input.provider_id.trim().to_string();
+    // 若提交了新 Key 先写入系统凭据管理器，再持久化配置，避免库成功而凭据失败的不一致
+    if let Some(ref key) = input.api_key {
+        let acc = credentials::provider_account(&pid);
+        credentials::set_secret(&acc, key)?;
+    }
+
     let mut stored = read_stored_providers(&state.db)?;
     let entry = StoredProvider {
-        provider_id: input.provider_id.clone(),
-        name: input.name,
-        base_url: input.base_url,
-        model: input.model,
+        provider_id: pid.clone(),
+        name: input.name.trim().to_string(),
+        base_url: input.base_url.trim().to_string(),
+        model: input.model.trim().to_string(),
         vlm_enabled: input.vlm_enabled,
     };
-
-    if let Some(existing) = stored.iter_mut().find(|p| p.provider_id == input.provider_id) {
+    if let Some(existing) = stored.iter_mut().find(|p| p.provider_id == pid) {
         *existing = entry;
     } else {
         stored.push(entry);
     }
+    repo_settings::set_setting(&state.db, "translation.providers".to_string(), serde_json::to_value(&stored)?)?;
+    list_providers(state)
+}
 
-    repo_settings::set_setting(
-        &state.db,
-        "translation.providers".to_string(),
-        serde_json::to_value(&stored)?,
-    )?;
-
-    if let Some(key) = input.api_key {
-        let acc = credentials::provider_account(&input.provider_id);
-        credentials::set_secret(&acc, &key)?;
-    }
-
+#[tauri::command]
+pub fn delete_provider(state: State<'_, AppState>, provider_id: String) -> AppResult<Vec<ProviderConfig>> {
+    let stored = read_stored_providers(&state.db)?;
+    let next: Vec<_> = stored.into_iter().filter(|p| p.provider_id != provider_id).collect();
+    repo_settings::set_setting(&state.db, "translation.providers".to_string(), serde_json::to_value(&next)?)?;
+    let acc = credentials::provider_account(&provider_id);
+    let _ = credentials::delete_secret(&acc);
     list_providers(state)
 }
 
@@ -142,11 +183,11 @@ pub fn delete_provider_secret(provider_id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn create_backup(
-    state: State<'_, AppState>,
-    include_clean_cache: bool,
-) -> AppResult<BackupEntry> {
-    backup::create_backup(&state.db, include_clean_cache, "backup")
+pub async fn create_backup(state: State<'_, AppState>, include_clean_cache: bool) -> AppResult<BackupEntry> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || backup::create_backup(&db, include_clean_cache, "backup"))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
@@ -155,14 +196,22 @@ pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<BackupEntry>> {
 }
 
 #[tauri::command]
-pub fn restore_backup(state: State<'_, AppState>, filename: String) -> AppResult<()> {
+pub async fn restore_backup(state: State<'_, AppState>, filename: String) -> AppResult<RestoreBackupResult> {
     let _guard = state
         .pipeline_lock
         .try_lock()
         .map_err(|_| AppError::Validation("流水线正在运行中，请先取消后再恢复备份".to_string()))?;
-    backup::restore_backup(&state.db, &filename)?;
+    let db = state.db.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || backup::restore_backup(&db, &filename))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))??;
     state.engine_hub.release_vram();
-    Ok(())
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn delete_backup(state: State<'_, AppState>, filename: String) -> AppResult<()> {
+    backup::delete_backup(state.db.paths(), &filename)
 }
 
 #[tauri::command]

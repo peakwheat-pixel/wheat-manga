@@ -176,9 +176,32 @@ impl DbManager {
         match Self::start_inner(&self.paths.db_file) {
             Ok(new_inner) => {
                 *guard = Some(new_inner);
+                for suffix in ["", "-wal", "-shm"] {
+                    let rb = Path::new(&format!("{}{}.rollback", self.paths.db_file.display(), suffix)).to_path_buf();
+                    let _ = std::fs::remove_file(rb);
+                }
                 swap_res
             }
-            Err(start_err) => Err(swap_res.err().unwrap_or(start_err)),
+            Err(start_err) => {
+                // 新库无法打开时自动从 .rollback 还原旧库并重开连接池，防止 DbManager 永久卡在恢复态
+                let mut rolled_back = false;
+                for suffix in ["", "-wal", "-shm"] {
+                    let target = Path::new(&format!("{}{}", self.paths.db_file.display(), suffix)).to_path_buf();
+                    let rb = Path::new(&format!("{}{}.rollback", self.paths.db_file.display(), suffix)).to_path_buf();
+                    if rb.exists() {
+                        let _ = std::fs::remove_file(&target);
+                        if std::fs::rename(&rb, &target).is_ok() && suffix.is_empty() {
+                            rolled_back = true;
+                        }
+                    }
+                }
+                if rolled_back {
+                    if let Ok(restored_old) = Self::start_inner(&self.paths.db_file) {
+                        *guard = Some(restored_old);
+                    }
+                }
+                Err(swap_res.err().unwrap_or(start_err))
+            }
         }
     }
 }

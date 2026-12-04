@@ -13,8 +13,8 @@ src-tauri/target/
 src-tauri/gen/schemas/
 
 # 外置模型、字体与运行数据（遵循 AGENTS.md 规范）
-models/
-fonts/
+/models/
+/fonts/
 *.onnx
 *.safetensors
 *.gguf

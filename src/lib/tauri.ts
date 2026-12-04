@@ -13,6 +13,7 @@ import type {
   ProviderConfig,
   ReadingStateItem,
   RegionItem,
+  RestoreBackupResult,
   SaveGlossaryInput,
   SavePromptTemplateInput,
   SaveProviderInput,
@@ -89,12 +90,15 @@ export const api = {
   listPromptTemplates: () => invoke<PromptTemplateItem[]>('list_prompt_templates'),
   listProviders: () => invoke<ProviderConfig[]>('list_providers'),
   saveProvider: (input: SaveProviderInput) => invoke<ProviderConfig[]>('save_provider', { input }),
+  deleteProvider: (providerId: string) =>
+    invoke<ProviderConfig[]>('delete_provider', { providerId }),
   deleteProviderSecret: (providerId: string) =>
     invoke<void>('delete_provider_secret', { providerId }),
   createBackup: (includeCleanCache: boolean) =>
     invoke<BackupEntry>('create_backup', { includeCleanCache }),
   listBackups: () => invoke<BackupEntry[]>('list_backups'),
-  restoreBackup: (filename: string) => invoke<void>('restore_backup', { filename }),
+  restoreBackup: (filename: string) => invoke<RestoreBackupResult>('restore_backup', { filename }),
+  deleteBackup: (filename: string) => invoke<void>('delete_backup', { filename }),
   openAppSubdir: (kind: 'root' | 'models' | 'fonts' | 'backups') =>
     invoke<void>('open_app_subdir', { kind }),
 
@@ -105,10 +109,17 @@ export const api = {
       templateId: templateId ?? null,
       providerId: providerId ?? null,
     }),
-  runPagePipeline: (bookId: string, pageId: string, templateId?: string, providerId?: string) =>
+  runPagePipeline: (
+    bookId: string,
+    pageId: string,
+    templateId?: string,
+    providerId?: string,
+    onlyBranch?: 'inpaint',
+  ) =>
     invoke<PipelineRunSummary>('run_page_pipeline', {
       bookId,
       pageId,
+      onlyBranch: onlyBranch ?? null,
       templateId: templateId ?? null,
       providerId: providerId ?? null,
     }),
@@ -137,6 +148,8 @@ export const api = {
       bookId,
       providerId: providerId ?? null,
     }),
+  confirmBookGlossary: (bookId: string) => invoke<number>('confirm_book_glossary', { bookId }),
+  discardBookGlossary: (bookId: string) => invoke<number>('discard_book_glossary', { bookId }),
   upsertPromptTemplate: (input: SavePromptTemplateInput) =>
     invoke<PromptTemplateItem>('upsert_prompt_template', { input }),
   deletePromptTemplate: (id: string) => invoke<void>('delete_prompt_template', { id }),

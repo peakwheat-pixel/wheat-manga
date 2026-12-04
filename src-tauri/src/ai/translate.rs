@@ -29,6 +29,7 @@ pub struct LlmEndpointConfig {
     pub model: String,
     pub api_key: Option<String>,
     pub vlm_enabled: bool,
+    pub timeout_secs: u64,
 }
 
 #[derive(Serialize)]
@@ -133,7 +134,7 @@ pub(crate) async fn post_chat_completion<T: Serialize>(
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let mut req = client
         .post(&endpoint)
-        .timeout(Duration::from_secs(90))
+        .timeout(Duration::from_secs(cfg.timeout_secs.clamp(15, 600)))
         .json(body);
     if let Some(ref key) = cfg.api_key {
         if !key.trim().is_empty() {
@@ -161,32 +162,55 @@ pub(crate) async fn post_chat_completion<T: Serialize>(
         .ok_or_else(|| AppError::Validation("翻译接口返回内容为空".to_string()))
 }
 
+fn value_to_trimmed_string(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 pub fn parse_translation_json(
     raw: &str,
     bubbles: &[TranslateBubbleInput],
 ) -> AppResult<HashMap<String, String>> {
     let no_think = strip_think_blocks(raw);
     let cleaned = strip_json_fence(&no_think);
-    let map: HashMap<String, String> = serde_json::from_str(cleaned).map_err(|e| {
+    let map: HashMap<String, serde_json::Value> = serde_json::from_str(cleaned).map_err(|e| {
         let preview: String = cleaned.chars().take(200).collect();
         AppError::Validation(format!("解析翻译 JSON 失败: {e}; 原文: {preview}"))
     })?;
     let mut out = HashMap::new();
     let mut missing = Vec::new();
+    let mut matched = 0usize;
     for b in bubbles {
-        match map.get(&b.index.to_string()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        match map.get(&b.index.to_string()).and_then(value_to_trimmed_string) {
             Some(trimmed) => {
-                out.insert(b.id.clone(), trimmed.to_string());
+                matched += 1;
+                out.insert(b.id.clone(), trimmed);
             }
-            None => missing.push(b.index.to_string()),
+            None => {
+                missing.push(b.index.to_string());
+                out.insert(b.id.clone(), b.source_text.clone());
+            }
         }
     }
-    if !missing.is_empty() {
+    if !bubbles.is_empty() && matched == 0 {
         return Err(AppError::Validation(format!(
-            "模型漏翻 {} 个气泡（序号: {}），请重试",
-            missing.len(),
+            "模型未返回任何有效译文（序号: {}），请重试",
             missing.join(",")
         )));
+    }
+    if !missing.is_empty() {
+        eprintln!(
+            "[translate] 模型漏翻 {} 个气泡（序号: {}），已保留原文回退",
+            missing.len(),
+            missing.join(",")
+        );
     }
     Ok(out)
 }

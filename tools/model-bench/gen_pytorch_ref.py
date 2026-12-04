@@ -171,10 +171,11 @@ def _tiled_detect(img: Image.Image, tile_size: int, infer_tile_fn):
         step = max(1, th - 128)
         y0 = 0
         while y0 < h:
-            y1 = min(h, y0 + th)
-            for cls, sc, bx in infer_tile_fn(img.crop((0, y0, w, y1))):
-                sh = y1 - y0
-                cands.append((cls, sc, [bx[0], (y0 + bx[1] * sh) / h, bx[2], bx[3] * sh / h]))
+            sy = (h - th) if (y0 + th >= h and h > th) else y0
+            y1 = min(h, sy + th)
+            for cls, sc, bx in infer_tile_fn(img.crop((0, sy, w, y1))):
+                sh = y1 - sy
+                cands.append((cls, sc, [bx[0], (sy + bx[1] * sh) / h, bx[2], bx[3] * sh / h]))
             if y1 >= h:
                 break
             y0 += step

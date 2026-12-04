@@ -199,19 +199,76 @@ pub fn update_region_ocr_color(
     })
 }
 
-/// 写回译文：SQL 层强制跳过 translation_locked = 1，严禁覆盖人工精修译文
+/// 批量写回一页内所有 OCR 与颜色样式（单事务提交）
+pub fn batch_update_region_ocr_color(
+    db: &DbManager,
+    items: Vec<(String, String, String, Option<String>, Option<String>, f64, String)>,
+) -> AppResult<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE regions
+                 SET source_text = ?1, text_color = ?2, stroke_color = ?3, bg_color = ?4,
+                     font_size = ?5, writing_mode = ?6, updated_at = ?7
+                 WHERE id = ?8 AND region_locked = 0 AND manual_edited = 0 AND translation_locked = 0",
+            )?;
+            for (rid, src, tc, sc, bg, fs, wm) in items {
+                stmt.execute(params![src, tc, sc, bg, fs, wm, now, rid])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// 写回译文：SQL 层强制跳过 translation_locked = 1；仅单框强制重译 (force=true) 可覆写 manual_edited = 1
 pub fn update_region_translation(
     db: &DbManager,
     region_id: String,
     translated_text: String,
+    force: bool,
 ) -> AppResult<()> {
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE regions SET translated_text = ?1, updated_at = ?2
-             WHERE id = ?3 AND translation_locked = 0",
-            params![translated_text, now, region_id],
-        )?;
+        let sql = if force {
+            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
+        } else {
+            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND manual_edited = 0"
+        };
+        conn.execute(sql, params![translated_text, now, region_id])?;
+        Ok(())
+    })
+}
+
+/// 单事务批量写回一页译文（严格保护 translation_locked 与 manual_edited）
+pub fn batch_update_region_translations(
+    db: &DbManager,
+    items: Vec<(String, String)>,
+    force: bool,
+) -> AppResult<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        let sql = if force {
+            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
+        } else {
+            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND manual_edited = 0"
+        };
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(sql)?;
+            for (rid, txt) in items {
+                stmt.execute(params![txt, now, rid])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     })
 }

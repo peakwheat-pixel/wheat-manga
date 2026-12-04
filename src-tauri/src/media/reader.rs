@@ -1,6 +1,8 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 use lopdf::Document;
 use rusqlite::{params, OptionalExtension};
@@ -8,6 +10,30 @@ use zip::ZipArchive;
 
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
+
+const MAX_PAGE_BYTES: u64 = 128 * 1024 * 1024;
+static PDF_CACHE: Mutex<Option<(String, u64, Arc<Document>)>> = Mutex::new(None);
+
+fn load_cached_pdf(pdf_path: &str) -> Option<Arc<Document>> {
+    let mtime = fs::metadata(pdf_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    {
+        let g = PDF_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ref p, mt, ref doc)) = *g {
+            if p == pdf_path && mt == mtime {
+                return Some(doc.clone());
+            }
+        }
+    }
+    let doc = Arc::new(Document::load(pdf_path).ok()?);
+    let mut g = PDF_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *g = Some((pdf_path.to_string(), mtime, doc.clone()));
+    Some(doc)
+}
 
 pub struct MediaPayload {
     pub bytes: Vec<u8>,
@@ -95,9 +121,12 @@ pub fn read_page_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
         }
         "zip" | "cbz" => {
             let mut archive = ZipArchive::new(File::open(&row.source_path)?)?;
-            let mut entry = archive.by_name(&row.rel_path)?;
-            let mut bytes = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut bytes)?;
+            let entry = archive.by_name(&row.rel_path)?;
+            let mut bytes = Vec::new();
+            entry.take(MAX_PAGE_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_PAGE_BYTES {
+                return Err(AppError::Validation("压缩包单页超出 128MB 安全上限，已拒绝读取".to_string()));
+            }
             Ok(MediaPayload {
                 mime: mime_from_path(Path::new(&row.rel_path), &bytes),
                 bytes,
@@ -132,7 +161,7 @@ fn read_pdf_page_image(pdf_path: &str, rel_path: &str) -> AppResult<MediaPayload
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
 
-    if let Ok(doc) = Document::load(pdf_path) {
+    if let Some(doc) = load_cached_pdf(pdf_path) {
         if let Some(&obj_id) = doc.get_pages().get(&page_num) {
             if let Ok(images) = doc.get_page_images(obj_id) {
                 for img in images {

@@ -97,6 +97,12 @@ export interface BackupEntry {
   created_at: string;
 }
 
+export interface RestoreBackupResult {
+  db_restored: boolean;
+  cache_restored: boolean;
+  warning: string | null;
+}
+
 export interface AppInfo {
   version: string;
   data_root: string;
@@ -105,6 +111,9 @@ export interface AppInfo {
   fonts_dir: string;
   backups_dir: string;
   cuda_enabled: boolean;
+  cuda_runtime_ready: boolean;
+  cuda_status_message: string;
+  vram_budget_note: string;
 }
 
 export interface FontItem {

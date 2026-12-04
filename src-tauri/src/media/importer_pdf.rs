@@ -60,12 +60,31 @@ pub fn import_pdf(
     )
 }
 
-fn pdf_page_dimensions(doc: &Document, page_id: lopdf::ObjectId) -> Option<(i64, i64)> {
-    let dict = doc.get_dictionary(page_id).ok()?;
-    let media_box = dict.get(b"MediaBox").ok()?.as_array().ok()?;
-    if media_box.len() < 4 {
-        return None;
+pub(crate) fn pdf_page_dimensions(doc: &Document, page_id: lopdf::ObjectId) -> Option<(i64, i64)> {
+    let mut cur_id = Some(page_id);
+    let mut media_box = None;
+    let mut rotate = None;
+    for _ in 0..16 {
+        let Some(id) = cur_id else { break };
+        let Ok(dict) = doc.get_dictionary(id) else { break };
+        if media_box.is_none() {
+            if let Ok(arr) = dict.get(b"MediaBox").and_then(|o| o.as_array()) {
+                if arr.len() >= 4 {
+                    media_box = Some(arr.clone());
+                }
+            }
+        }
+        if rotate.is_none() {
+            if let Ok(r) = dict.get(b"Rotate").and_then(|o| o.as_i64()) {
+                rotate = Some(r);
+            }
+        }
+        if media_box.is_some() && rotate.is_some() {
+            break;
+        }
+        cur_id = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
     }
+    let media_box = media_box?;
     let to_f = |obj: &lopdf::Object| -> Option<f64> {
         obj.as_float()
             .map(|v| v as f64)
@@ -76,5 +95,11 @@ fn pdf_page_dimensions(doc: &Document, page_id: lopdf::ObjectId) -> Option<(i64,
     let y0 = to_f(&media_box[1])?;
     let x1 = to_f(&media_box[2])?;
     let y1 = to_f(&media_box[3])?;
-    Some(((x1 - x0).abs().round() as i64, (y1 - y0).abs().round() as i64))
+    let w = (x1 - x0).abs().round() as i64;
+    let h = (y1 - y0).abs().round() as i64;
+    if rotate.unwrap_or(0).rem_euclid(180) == 90 {
+        Some((h, w))
+    } else {
+        Some((w, h))
+    }
 }
