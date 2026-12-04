@@ -1,0 +1,170 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use image::RgbImage;
+
+use crate::ai::color::analyze_region_style;
+use crate::ai::traits::{ImageBuffer, InpaintEngine, InpaintStrategy, MaskBuffer};
+use crate::db::models_pipeline::RegionItem;
+use crate::db::DbManager;
+use crate::error::{AppError, AppResult};
+use crate::pipeline::mask_utils::{build_region_mask, decode_rgb_image, parse_hex_rgb};
+
+pub struct PageInpaintJob<'a> {
+    pub book_id: &'a str,
+    pub page_id: &'a str,
+    pub existing_clean_rel: Option<&'a str>,
+    pub raw_rgb: &'a ImageBuffer,
+    pub regions: &'a [RegionItem],
+    pub rle_map: Option<&'a HashMap<String, Vec<u8>>>,
+    pub sfx_skip: bool,
+    pub strategy: InpaintStrategy,
+}
+
+/// 按策略执行擦除：全跳/全纯色快填时惰性不加载 LaMa；已有底图时走局部 crop+context pad
+pub fn run_page_inpaint<F>(
+    db: &DbManager,
+    job: &PageInpaintJob<'_>,
+    get_inpainter: F,
+) -> AppResult<String>
+where
+    F: FnOnce() -> AppResult<Arc<dyn InpaintEngine>>,
+{
+    let targets: Vec<&RegionItem> = job
+        .regions
+        .iter()
+        .filter(|r| !r.inpaint_locked && !(job.sfx_skip && r.is_sfx))
+        .collect();
+    let locked_refs: Vec<&RegionItem> = job.regions.iter().filter(|r| r.inpaint_locked).collect();
+    let locked_mask = (!locked_refs.is_empty()).then(|| {
+        build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &locked_refs, job.rle_map, 2)
+    });
+
+    let clean_rel = format!("cache/clean/{}/{}.png", job.book_id, job.page_id);
+    let clean_abs = db.paths().clean_cache_dir.join(job.book_id).join(format!("{}.png", job.page_id));
+    if let Some(parent) = clean_abs.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let existing_rgb = job
+        .existing_clean_rel
+        .and_then(|rel| db.paths().resolve_clean_image(rel))
+        .filter(|abs| abs.is_file())
+        .and_then(|abs| fs::read(&abs).ok())
+        .and_then(|bytes| decode_rgb_image(&bytes).ok())
+        .filter(|img| img.width == job.raw_rgb.width && img.height == job.raw_rgb.height);
+    let has_existing_clean = existing_rgb.is_some();
+    let mut base_rgb = existing_rgb.unwrap_or_else(|| job.raw_rgb.clone());
+
+    if targets.is_empty() {
+        save_png_rgb(&base_rgb, &clean_abs)?;
+        return Ok(clean_rel);
+    }
+
+    let mut lama_targets = Vec::new();
+    for r in &targets {
+        let bbox = [r.bbox_x as f32, r.bbox_y as f32, r.bbox_w as f32, r.bbox_h as f32];
+        let sample = analyze_region_style(job.raw_rgb, bbox, "auto");
+        let use_solid = match job.strategy {
+            InpaintStrategy::Lama => false,
+            InpaintStrategy::Auto => r.in_bubble && sample.outer_ring_low_variance,
+            InpaintStrategy::SolidFill => r.in_bubble,
+        };
+        if use_solid {
+            let fill = parse_hex_rgb(sample.bg_color.as_deref().unwrap_or("#ffffff"));
+            let m = build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &[r], job.rle_map, 4);
+            for (idx, &mv) in m.data.iter().enumerate() {
+                if mv > 127 && locked_mask.as_ref().is_none_or(|lm| lm.data[idx] == 0) {
+                    let p = idx * 3;
+                    base_rgb.rgb[p..p + 3].copy_from_slice(&fill);
+                }
+            }
+        } else {
+            lama_targets.push(*r);
+        }
+    }
+
+    if !lama_targets.is_empty() {
+        let inpainter = get_inpainter()?;
+        let lama_mask = build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &lama_targets, job.rle_map, 5);
+        if has_existing_clean {
+            inpaint_local_crop(&mut base_rgb, job.raw_rgb, &lama_mask, locked_mask.as_ref(), &lama_targets, inpainter.as_ref())?;
+        } else {
+            let mut lama_input = base_rgb.clone();
+            for (idx, &mv) in lama_mask.data.iter().enumerate() {
+                if mv > 127 && locked_mask.as_ref().is_none_or(|lm| lm.data[idx] == 0) {
+                    let p = idx * 3;
+                    lama_input.rgb[p..p + 3].copy_from_slice(&job.raw_rgb.rgb[p..p + 3]);
+                }
+            }
+            let repaired = inpainter.inpaint(&lama_input, &lama_mask)?;
+            for (idx, &mv) in lama_mask.data.iter().enumerate() {
+                if mv > 127 && locked_mask.as_ref().is_none_or(|lm| lm.data[idx] == 0) {
+                    let p = idx * 3;
+                    base_rgb.rgb[p..p + 3].copy_from_slice(&repaired.rgb[p..p + 3]);
+                }
+            }
+        }
+    }
+
+    save_png_rgb(&base_rgb, &clean_abs)?;
+    Ok(clean_rel)
+}
+
+fn inpaint_local_crop(
+    base_rgb: &mut ImageBuffer,
+    raw_rgb: &ImageBuffer,
+    lama_mask: &MaskBuffer,
+    locked_mask: Option<&MaskBuffer>,
+    targets: &[&RegionItem],
+    inpainter: &dyn InpaintEngine,
+) -> AppResult<()> {
+    let (w, h, pad) = (raw_rgb.width, raw_rgb.height, 96u32);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    for r in targets {
+        min_x = min_x.min(((r.bbox_x as f32 * w as f32).floor() as u32).saturating_sub(pad));
+        min_y = min_y.min(((r.bbox_y as f32 * h as f32).floor() as u32).saturating_sub(pad));
+        max_x = max_x.max((((r.bbox_x + r.bbox_w) as f32 * w as f32).ceil() as u32 + pad).min(w));
+        max_y = max_y.max((((r.bbox_y + r.bbox_h) as f32 * h as f32).ceil() as u32 + pad).min(h));
+    }
+    let cw = max_x.saturating_sub(min_x).max(16).min(w - min_x);
+    let ch = max_y.saturating_sub(min_y).max(16).min(h - min_y);
+
+    let mut crop_rgb = vec![0u8; (cw * ch * 3) as usize];
+    let mut crop_mask = vec![0u8; (cw * ch) as usize];
+    for dy in 0..ch {
+        for dx in 0..cw {
+            let page_idx = ((min_y + dy) * w + (min_x + dx)) as usize;
+            let local_idx = (dy * cw + dx) as usize;
+            let is_locked = locked_mask.is_some_and(|lm| lm.data[page_idx] > 127);
+            let is_target = !is_locked && lama_mask.data[page_idx] > 127;
+            let src_buf = if is_locked { &base_rgb.rgb } else { &raw_rgb.rgb };
+            crop_rgb[local_idx * 3..local_idx * 3 + 3].copy_from_slice(&src_buf[page_idx * 3..page_idx * 3 + 3]);
+            crop_mask[local_idx] = if is_target { 255 } else { 0 };
+        }
+    }
+
+    let repaired = inpainter.inpaint(
+        &ImageBuffer { width: cw, height: ch, rgb: crop_rgb },
+        &MaskBuffer { width: cw, height: ch, data: crop_mask.clone() },
+    )?;
+    for dy in 0..ch {
+        for dx in 0..cw {
+            let local_idx = (dy * cw + dx) as usize;
+            if crop_mask[local_idx] > 127 {
+                let page_idx = ((min_y + dy) * w + (min_x + dx)) as usize;
+                base_rgb.rgb[page_idx * 3..page_idx * 3 + 3].copy_from_slice(&repaired.rgb[local_idx * 3..local_idx * 3 + 3]);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn save_png_rgb(buf: &ImageBuffer, dest: &Path) -> AppResult<()> {
+    let img = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
+        .ok_or_else(|| AppError::Validation("保存擦除图像缓冲区尺寸无效".to_string()))?;
+    img.save(dest)
+        .map_err(|e| AppError::Validation(format!("保存擦除底图失败: {e}")))
+}

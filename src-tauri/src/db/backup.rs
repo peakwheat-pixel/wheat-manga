@@ -152,17 +152,33 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<()> {
         // 恢复前自动备份当前库
         let _ = create_backup(db, false, "pre-restore")?;
 
-        // 暂停读写连接并原子替换（仅放行 NotFound，严禁吞掉占锁导致的删除失败）
+        // 暂停读写连接并带回滚保护的原子替换（先 rename 暂存旧库，失败自动恢复）
         db.replace_database(|p| {
+            let mut renamed: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
             for suffix in ["", "-wal", "-shm"] {
                 let target = Path::new(&format!("{}{}", p.db_file.display(), suffix)).to_path_buf();
-                if let Err(e) = fs::remove_file(&target) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
+                if target.exists() {
+                    let rb = Path::new(&format!("{}{}.rollback", p.db_file.display(), suffix)).to_path_buf();
+                    let _ = fs::remove_file(&rb);
+                    if let Err(e) = fs::rename(&target, &rb) {
+                        for (orig, old_rb) in renamed {
+                            let _ = fs::rename(&old_rb, &orig);
+                        }
                         return Err(AppError::Io(e));
                     }
+                    renamed.push((target, rb));
                 }
             }
-            fs::copy(&staged_db, &p.db_file)?;
+            if let Err(copy_err) = fs::copy(&staged_db, &p.db_file) {
+                let _ = fs::remove_file(&p.db_file);
+                for (orig, rb) in renamed {
+                    let _ = fs::rename(&rb, &orig);
+                }
+                return Err(AppError::Io(copy_err));
+            }
+            for (_, rb) in renamed {
+                let _ = fs::remove_file(rb);
+            }
 
             let staged_cache = stage_dir.join("cache").join("clean");
             if staged_cache.is_dir() {

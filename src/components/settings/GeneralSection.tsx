@@ -4,13 +4,12 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
-import type { FontItem, PromptTemplateItem } from '@/lib/types';
+import type { FontItem } from '@/lib/types';
 
 interface GeneralSectionProps {
   settingsMap: Record<string, unknown>;
   fontsDir: string;
   fonts: FontItem[];
-  templates: PromptTemplateItem[];
   onSetSetting: (key: string, value: unknown) => Promise<void>;
   onOpenFontsDir: () => void;
 }
@@ -19,7 +18,6 @@ export function GeneralSection({
   settingsMap,
   fontsDir,
   fonts,
-  templates,
   onSetSetting,
   onOpenFontsDir,
 }: GeneralSectionProps) {
@@ -117,24 +115,6 @@ export function GeneralSection({
             )}
           </div>
         )}
-      </Card>
-
-      <Card className="p-5">
-        <h2 className="text-base font-semibold text-[var(--ink)]">内置 Prompt 模板（prompt_templates）</h2>
-        <div className="mt-3 grid gap-3 md:grid-cols-3">
-          {templates.map((t) => (
-            <div
-              key={t.id}
-              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-xs"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[var(--ink)]">{t.name}</span>
-                {t.is_builtin && <Badge tone="accent">内置</Badge>}
-              </div>
-              <p className="mt-1.5 text-[var(--ink-secondary)]">{t.system_prompt}</p>
-            </div>
-          ))}
-        </div>
       </Card>
     </div>
   );

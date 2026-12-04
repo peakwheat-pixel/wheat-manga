@@ -166,6 +166,12 @@ pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
              ORDER BY page_index ASC",
         )?;
         let rows = stmt.query_map(params![book_id], |row| {
+            let clean_image_path: Option<String> = row.get(14)?;
+            let clean_file_missing = clean_image_path.as_deref().is_some_and(|rel| {
+                !db.paths()
+                    .resolve_clean_image(rel)
+                    .is_some_and(|abs| abs.is_file())
+            });
             Ok(PageItem {
                 id: row.get(0)?,
                 book_id: row.get(1)?,
@@ -181,7 +187,8 @@ pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
                 error_message: row.get(11)?,
                 page_locked: row.get::<_, i64>(12)? != 0,
                 is_trashed: row.get::<_, i64>(13)? != 0,
-                clean_image_path: row.get(14)?,
+                clean_image_path,
+                clean_file_missing,
                 updated_at: row.get(15)?,
             })
         })?;

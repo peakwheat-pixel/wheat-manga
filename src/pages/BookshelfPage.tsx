@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Library, Search } from 'lucide-react';
 import { BookCard } from '@/components/bookshelf/BookCard';
 import { ImportMenu } from '@/components/bookshelf/ImportMenu';
@@ -27,6 +27,15 @@ export function BookshelfPage({
   const [languageHint, setLanguageHint] = useState<LanguageHint>('auto');
   const [sfxPolicy, setSfxPolicy] = useState<SfxPolicy>('skip');
   const [deletingBook, setDeletingBook] = useState<BookSummary | null>(null);
+
+  useEffect(() => {
+    api.getSettingsMap()
+      .then((m) => {
+        const def = m['default.sfx_policy'];
+        if (def === 'translate' || def === 'skip') setSfxPolicy(def);
+      })
+      .catch(() => {});
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

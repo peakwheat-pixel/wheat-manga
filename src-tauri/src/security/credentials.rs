@@ -37,3 +37,11 @@ pub fn has_secret(account: &str) -> bool {
         .map(|val| !val.is_empty())
         .unwrap_or(false)
 }
+
+/// 仅供 Rust 后台翻译/插件请求读取凭据，严禁向前端或日志输出明文
+pub fn get_secret(account: &str) -> Option<String> {
+    entry_for(account)
+        .ok()
+        .and_then(|entry| entry.get_password().ok())
+        .filter(|val| !val.trim().is_empty())
+}

@@ -1,0 +1,237 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use base64::Engine as _;
+use image::{imageops::FilterType, RgbImage};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+
+use crate::db::models::PromptTemplateItem;
+use crate::db::models_pipeline::GlossaryTermItem;
+use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Clone)]
+pub struct TranslateBubbleInput {
+    pub id: String,
+    pub index: usize,
+    pub source_text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TranslatePageContext {
+    pub page_label: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmEndpointConfig {
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub vlm_enabled: bool,
+}
+
+#[derive(Serialize)]
+struct ChatRequest<'a> {
+    model: &'a str,
+    temperature: f32,
+    messages: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct ChatResponse {
+    choices: Vec<ChatChoice>,
+}
+
+#[derive(Deserialize)]
+struct ChatChoice {
+    message: ChatMsg,
+}
+
+#[derive(Deserialize)]
+struct ChatMsg {
+    content: Option<String>,
+}
+
+/// 调用 OpenAI 兼容端点完成单页上下文翻译（支持 3-5 页滑动窗口 + 术语表 + VLM 看图）
+pub async fn translate_page_bubbles(
+    client: &Client,
+    cfg: &LlmEndpointConfig,
+    template: &PromptTemplateItem,
+    glossary: &[GlossaryTermItem],
+    context_window: &[TranslatePageContext],
+    bubbles: &[TranslateBubbleInput],
+    page_image_for_vlm: Option<&RgbImage>,
+) -> AppResult<HashMap<String, String>> {
+    if bubbles.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut sys_parts = vec![template.system_prompt.clone()];
+    if !glossary.is_empty() {
+        let mut g_lines = vec!["【术语表与禁翻约束（严格遵守）】".to_string()];
+        for g in glossary {
+            if g.is_do_not_translate {
+                g_lines.push(format!("- [禁翻] {} -> 保持原文 {}", g.source_term, g.source_term));
+            } else {
+                g_lines.push(format!("- {} => {}", g.source_term, g.target_term));
+            }
+        }
+        sys_parts.push(g_lines.join("\n"));
+    }
+    sys_parts.push(
+        "输出格式要求：严格仅返回一个 JSON 对象，键为序号字符串（如 \"0\", \"1\"），值为对应译文字符串，不要附带任何 Markdown 代码块或解释。".to_string()
+    );
+
+    let mut user_lines = vec![template.user_prompt.clone()];
+    if !context_window.is_empty() {
+        user_lines.push("\n【前文滑动窗口上下文】".to_string());
+        for ctx in context_window {
+            user_lines.push(format!("{}:\n{}", ctx.page_label, ctx.lines.join(" / ")));
+        }
+    }
+    user_lines.push("\n【本页待翻译气泡】".to_string());
+    for b in bubbles {
+        user_lines.push(format!("[{}] {}", b.index, b.source_text));
+    }
+
+    let user_msg = if cfg.vlm_enabled {
+        if let Some(img) = page_image_for_vlm {
+            let b64 = encode_vlm_preview_jpeg(img)?;
+            serde_json::json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": user_lines.join("\n") },
+                    { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
+                ]
+            })
+        } else {
+            serde_json::json!({ "role": "user", "content": user_lines.join("\n") })
+        }
+    } else {
+        serde_json::json!({ "role": "user", "content": user_lines.join("\n") })
+    };
+
+    let body = ChatRequest {
+        model: &cfg.model,
+        temperature: 0.3,
+        messages: vec![
+            serde_json::json!({ "role": "system", "content": sys_parts.join("\n\n") }),
+            user_msg,
+        ],
+    };
+
+    let raw_content = post_chat_completion(client, cfg, &body).await?;
+    parse_translation_json(&raw_content, bubbles)
+}
+
+pub(crate) async fn post_chat_completion<T: Serialize>(
+    client: &Client,
+    cfg: &LlmEndpointConfig,
+    body: &T,
+) -> AppResult<String> {
+    let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+    let mut req = client
+        .post(&endpoint)
+        .timeout(Duration::from_secs(90))
+        .json(body);
+    if let Some(ref key) = cfg.api_key {
+        if !key.trim().is_empty() {
+            req = req.bearer_auth(key.trim());
+        }
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| AppError::Channel(format!("翻译请求连接失败 ({endpoint}): {e}")))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| AppError::Channel(format!("读取翻译响应失败: {e}")))?;
+    if !status.is_success() {
+        return Err(AppError::Validation(format!("翻译接口返回错误 ({status}): {text}")));
+    }
+    let parsed: ChatResponse = serde_json::from_str(&text)?;
+    parsed
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|c| c.message.content)
+        .ok_or_else(|| AppError::Validation("翻译接口返回内容为空".to_string()))
+}
+
+pub fn parse_translation_json(
+    raw: &str,
+    bubbles: &[TranslateBubbleInput],
+) -> AppResult<HashMap<String, String>> {
+    let no_think = strip_think_blocks(raw);
+    let cleaned = strip_json_fence(&no_think);
+    let map: HashMap<String, String> = serde_json::from_str(cleaned).map_err(|e| {
+        let preview: String = cleaned.chars().take(200).collect();
+        AppError::Validation(format!("解析翻译 JSON 失败: {e}; 原文: {preview}"))
+    })?;
+    let mut out = HashMap::new();
+    let mut missing = Vec::new();
+    for b in bubbles {
+        match map.get(&b.index.to_string()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            Some(trimmed) => {
+                out.insert(b.id.clone(), trimmed.to_string());
+            }
+            None => missing.push(b.index.to_string()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(AppError::Validation(format!(
+            "模型漏翻 {} 个气泡（序号: {}），请重试",
+            missing.len(),
+            missing.join(",")
+        )));
+    }
+    Ok(out)
+}
+
+pub(crate) fn strip_think_blocks(raw: &str) -> String {
+    let mut out = raw.to_string();
+    while let Some(start) = out.find("<think>") {
+        if let Some(rel_end) = out[start..].find("</think>") {
+            out.replace_range(start..start + rel_end + "</think>".len(), "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) fn strip_json_fence(s: &str) -> &str {
+    let trimmed = s.trim();
+    if let Some(rest) = trimmed.strip_prefix("```json") {
+        return rest.trim().strip_suffix("```").unwrap_or(rest).trim();
+    }
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        return rest.trim().strip_suffix("```").unwrap_or(rest).trim();
+    }
+    trimmed
+}
+
+fn encode_vlm_preview_jpeg(img: &RgbImage) -> AppResult<String> {
+    let max_dim = 1024_u32;
+    let (w, h) = img.dimensions();
+    let scaled = if w > max_dim || h > max_dim {
+        let ratio = (max_dim as f32 / w.max(h) as f32).min(1.0);
+        image::imageops::resize(
+            img,
+            ((w as f32 * ratio).round() as u32).max(1),
+            ((h as f32 * ratio).round() as u32).max(1),
+            FilterType::Triangle,
+        )
+    } else {
+        img.clone()
+    };
+    let mut buf = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80);
+    enc.encode(scaled.as_raw(), scaled.width(), scaled.height(), image::ExtendedColorType::Rgb8)
+        .map_err(|e| AppError::Validation(format!("编码 VLM 预览图失败: {e}")))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(buf))
+}

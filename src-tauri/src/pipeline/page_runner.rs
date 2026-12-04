@@ -1,0 +1,257 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use reqwest::Client;
+
+use crate::ai::color::analyze_region_style;
+use crate::ai::engine_hub::EngineHub;
+use crate::ai::registry::ModelPluginInfo;
+use crate::ai::traits::{DetectedRegion, InpaintStrategy};
+use crate::ai::translate::{
+    translate_page_bubbles, LlmEndpointConfig, TranslateBubbleInput, TranslatePageContext,
+};
+use crate::db::models::{BookSummary, PageItem, PromptTemplateItem};
+use crate::db::models_pipeline::{GlossaryTermItem, RegionItem};
+use crate::db::repo_regions::{
+    mark_page_failed, replace_unlocked_regions, update_page_inpaint_result, update_page_mid_status,
+    update_page_translate_result, update_region_ocr_color, update_region_translation, BranchState,
+    DetectedRegionInsert,
+};
+use crate::db::{repo_regions, DbManager};
+use crate::error::{AppError, AppResult};
+use crate::media::reader::read_page_raw;
+use crate::pipeline::mask_utils::{
+    crop_region_rgb, decode_rgb_image, run_page_inpaint, PageInpaintJob,
+};
+use crate::pipeline::vlm_overlay::{render_numbered_boxes, VlmBoxLabel};
+
+pub struct PageRunConfig<'a> {
+    pub book: &'a BookSummary,
+    pub registry: &'a [ModelPluginInfo],
+    pub hub: &'a Arc<EngineHub>,
+    pub client: &'a Client,
+    pub llm_cfg: &'a LlmEndpointConfig,
+    pub template: &'a PromptTemplateItem,
+    pub glossary: &'a [GlossaryTermItem],
+    pub strategy: InpaintStrategy,
+    pub retry_only_failed_branch: bool,
+    pub active_detector: Option<&'a str>,
+    pub active_ocr: Option<&'a str>,
+    pub active_inpaint: Option<&'a str>,
+}
+
+fn match_rle_to_saved_regions(
+    detected: &[DetectedRegion],
+    saved: &[RegionItem],
+) -> HashMap<String, Vec<u8>> {
+    let mut map = HashMap::new();
+    for r in saved {
+        let mut best: Option<(f64, &Vec<u8>)> = None;
+        for d in detected {
+            let Some(ref rle) = d.mask_rle else { continue };
+            let dx = (d.bbox[0] as f64 - r.bbox_x).abs() + (d.bbox[1] as f64 - r.bbox_y).abs();
+            if dx < 0.015 && best.is_none_or(|(b, _)| dx < b) {
+                best = Some((dx, rle));
+            }
+        }
+        if let Some((_, rle)) = best {
+            map.insert(r.id.clone(), rle.clone());
+        }
+    }
+    map
+}
+
+/// 执行单页 7 阶段并行流水线（检测 -> 释放检测器 -> OCR+颜色 -> 并行「5A 翻译 || 5B LaMa」且独立实时落盘）
+pub async fn run_single_page(
+    db: &Arc<DbManager>,
+    page: &PageItem,
+    context_window: &[TranslatePageContext],
+    cfg: &PageRunConfig<'_>,
+) -> AppResult<Vec<String>> {
+    if page.page_locked {
+        let existing = repo_regions::list_page_regions(db, &page.id)?;
+        return Ok(existing.into_iter().map(|r| r.source_text).filter(|s| !s.is_empty()).collect());
+    }
+
+    let raw_payload = read_page_raw(db, &page.id).map_err(|e| {
+        let _ = mark_page_failed(db, page.id.clone(), "detect".into(), e.to_string());
+        e
+    })?;
+    let raw_rgb = Arc::new(decode_rgb_image(&raw_payload.bytes).map_err(|e| {
+        let _ = mark_page_failed(db, page.id.clone(), "detect".into(), e.to_string());
+        e
+    })?);
+    let sfx_skip = cfg.book.sfx_policy == "skip";
+    let clean_exists = page
+        .clean_image_path
+        .as_deref()
+        .and_then(|p| db.paths().resolve_clean_image(p))
+        .is_some_and(|abs| abs.is_file());
+
+    let need_detect_ocr = !cfg.retry_only_failed_branch
+        || matches!(page.status.as_str(), "pending" | "detected")
+        || matches!(page.error_stage.as_deref(), Some("detect" | "ocr"));
+
+    let mut rle_map: HashMap<String, Vec<u8>> = HashMap::new();
+    let regions = if need_detect_ocr {
+        let detector = cfg.hub.get_detector_with_pref(cfg.registry, cfg.active_detector).map_err(|e| {
+            let _ = mark_page_failed(db, page.id.clone(), "detect".into(), e.to_string());
+            e
+        })?;
+        let det_rgb = raw_rgb.clone();
+        let lang = cfg.book.language_hint.clone();
+        let detected = tokio::task::spawn_blocking(move || detector.detect(&det_rgb, &lang))
+            .await
+            .map_err(|e| AppError::Channel(e.to_string()))?
+            .map_err(|e| {
+                let _ = mark_page_failed(db, page.id.clone(), "detect".into(), e.to_string());
+                e
+            })?;
+
+        let inserts: Vec<DetectedRegionInsert> = detected
+            .iter()
+            .enumerate()
+            .map(|(i, d)| DetectedRegionInsert {
+                sort_order: i as i64,
+                panel_index: d.panel_index.map(|v| v as i64),
+                bbox_x: d.bbox[0] as f64,
+                bbox_y: d.bbox[1] as f64,
+                bbox_w: d.bbox[2] as f64,
+                bbox_h: d.bbox[3] as f64,
+                polygon_json: d.polygon.clone().and_then(|p| serde_json::to_string(&p).ok()),
+                in_bubble: d.in_bubble,
+                is_sfx: d.is_sfx,
+                writing_mode: if cfg.book.language_hint == "ko" || d.bbox[2] > d.bbox[3] * 1.15 { "horizontal" } else { "vertical" }.into(),
+            })
+            .collect();
+        let saved_regions = replace_unlocked_regions(db, page.id.clone(), inserts)?;
+        rle_map = match_rle_to_saved_regions(&detected, &saved_regions);
+        update_page_mid_status(db, page.id.clone(), "detected".into())?;
+
+        // 加载 OCR 前先释放 6.2GB 检测 Session，防止与 OCR 叠加超越 3-4GB 显存预算
+        cfg.hub.release_detector();
+
+        let ocr = cfg.hub.get_ocr_with_pref(cfg.registry, cfg.active_ocr).map_err(|e| {
+            let _ = mark_page_failed(db, page.id.clone(), "ocr".into(), e.to_string());
+            e
+        })?;
+        let ocr_targets: Vec<&RegionItem> = saved_regions
+            .iter()
+            .filter(|r| !r.region_locked && !r.manual_edited && !r.translation_locked && !(sfx_skip && r.is_sfx))
+            .collect();
+        if !ocr_targets.is_empty() {
+            let crops: Vec<_> = ocr_targets
+                .iter()
+                .map(|r| crop_region_rgb(&raw_rgb, [r.bbox_x as f32, r.bbox_y as f32, r.bbox_w as f32, r.bbox_h as f32], 6))
+                .collect();
+            let lang_clone = cfg.book.language_hint.clone();
+            let texts = tokio::task::spawn_blocking(move || ocr.recognize_batch(&crops, &lang_clone))
+                .await
+                .map_err(|e| AppError::Channel(e.to_string()))?
+                .map_err(|e| {
+                    let _ = mark_page_failed(db, page.id.clone(), "ocr".into(), e.to_string());
+                    e
+                })?;
+
+            for (r, txt) in ocr_targets.into_iter().zip(texts.into_iter()) {
+                let style = analyze_region_style(&raw_rgb, [r.bbox_x as f32, r.bbox_y as f32, r.bbox_w as f32, r.bbox_h as f32], &cfg.book.language_hint);
+                update_region_ocr_color(db, r.id.clone(), txt, style.text_color, style.stroke_color, style.bg_color, style.font_size, style.writing_mode)?;
+            }
+        }
+        update_page_mid_status(db, page.id.clone(), "ocr_done".into())?;
+        repo_regions::list_page_regions(db, &page.id)?
+    } else {
+        cfg.hub.release_detector();
+        repo_regions::list_page_regions(db, &page.id)?
+    };
+
+    let run_translate = need_detect_ocr
+        || !cfg.retry_only_failed_branch
+        || !matches!(BranchState::parse(&page.translate_status), BranchState::Done | BranchState::Skipped);
+    let run_inpaint = need_detect_ocr
+        || !cfg.retry_only_failed_branch
+        || !matches!(BranchState::parse(&page.inpaint_status), BranchState::Done | BranchState::Skipped)
+        || !clean_exists;
+
+    // 5A 翻译分支：完成即刻独立落盘 translate_status
+    let translate_fut = async {
+        if !run_translate {
+            return Ok::<(), AppError>(());
+        }
+        let target_regions: Vec<&RegionItem> = regions
+            .iter()
+            .filter(|r| !r.translation_locked && !(sfx_skip && r.is_sfx) && !r.source_text.trim().is_empty())
+            .collect();
+        let to_trans: Vec<TranslateBubbleInput> = target_regions
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| TranslateBubbleInput { id: r.id.clone(), index: idx, source_text: r.source_text.clone() })
+            .collect();
+        if to_trans.is_empty() {
+            return update_page_translate_result(db, page.id.clone(), BranchState::Skipped, None);
+        }
+        let vlm_img = cfg.llm_cfg.vlm_enabled.then(|| {
+            let labels: Vec<VlmBoxLabel> = target_regions
+                .iter()
+                .enumerate()
+                .map(|(idx, r)| VlmBoxLabel { index: idx, bbox: [r.bbox_x as f32, r.bbox_y as f32, r.bbox_w as f32, r.bbox_h as f32] })
+                .collect();
+            render_numbered_boxes(&raw_rgb, &labels)
+        }).flatten();
+        match translate_page_bubbles(cfg.client, cfg.llm_cfg, cfg.template, cfg.glossary, context_window, &to_trans, vlm_img.as_ref()).await {
+            Ok(translated) => {
+                for (rid, txt) in translated {
+                    update_region_translation(db, rid, txt)?;
+                }
+                update_page_translate_result(db, page.id.clone(), BranchState::Done, None)
+            }
+            Err(e) => {
+                let _ = update_page_translate_result(db, page.id.clone(), BranchState::Failed, Some(format!("翻译失败: {e}")));
+                Err(e)
+            }
+        }
+    };
+
+    // 5B 擦除分支：惰性加载 LaMa（全跳/纯色快填不占显存），完成即刻独立落盘 inpaint_status
+    let inpaint_fut = async {
+        if !run_inpaint {
+            return Ok::<(), AppError>(());
+        }
+        let db_cl = db.clone();
+        let hub_cl = cfg.hub.clone();
+        let reg_cl = cfg.registry.to_vec();
+        let active_inp = cfg.active_inpaint.map(str::to_string);
+        let (book_id, page_id, existing_clean) = (cfg.book.id.clone(), page.id.clone(), page.clean_image_path.clone());
+        let (rgb_cl, regions_cl, rle_cl, strat) = (raw_rgb.clone(), regions.clone(), rle_map.clone(), cfg.strategy);
+
+        let res = tokio::task::spawn_blocking(move || {
+            let job = PageInpaintJob {
+                book_id: &book_id,
+                page_id: &page_id,
+                existing_clean_rel: existing_clean.as_deref(),
+                raw_rgb: &rgb_cl,
+                regions: &regions_cl,
+                rle_map: Some(&rle_cl),
+                sfx_skip,
+                strategy: strat,
+            };
+            run_page_inpaint(&db_cl, &job, || hub_cl.get_inpainter_with_pref(&reg_cl, active_inp.as_deref()))
+        })
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?;
+
+        match res {
+            Ok(rel) => update_page_inpaint_result(db, page.id.clone(), BranchState::Done, Some(rel), None),
+            Err(e) => {
+                let _ = update_page_inpaint_result(db, page.id.clone(), BranchState::Failed, None, Some(format!("擦除失败: {e}")));
+                Err(e)
+            }
+        }
+    };
+
+    let (tr_res, inp_res) = tokio::join!(translate_fut, inpaint_fut);
+    tr_res.and(inp_res)?;
+
+    let final_regions = repo_regions::list_page_regions(db, &page.id)?;
+    Ok(final_regions.into_iter().map(|r| r.source_text).filter(|s| !s.is_empty()).collect())
+}

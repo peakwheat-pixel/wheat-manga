@@ -3,19 +3,24 @@ use std::path::{Component, Path, PathBuf};
 use tauri::State;
 
 use crate::db::models::{BookSummary, PageItem, ReadingStateItem};
-use crate::db::{repo_books, repo_reading};
+use crate::db::{repo_books, repo_reading, repo_settings, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::media::{importer, reveal};
 use crate::state::AppState;
 
 fn normalize_import_opts(
+    db: &DbManager,
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> (String, String) {
-    (
-        language_hint.unwrap_or_else(|| "auto".to_string()),
-        sfx_policy.unwrap_or_else(|| "skip".to_string()),
-    )
+    let resolved_sfx = sfx_policy.unwrap_or_else(|| {
+        repo_settings::get_all_settings(db)
+            .ok()
+            .and_then(|map| map.get("default.sfx_policy").and_then(|v| v.as_str()).map(str::to_string))
+            .filter(|s| matches!(s.as_str(), "skip" | "translate"))
+            .unwrap_or_else(|| "skip".to_string())
+    });
+    (language_hint.unwrap_or_else(|| "auto".to_string()), resolved_sfx)
 }
 
 #[tauri::command]
@@ -30,7 +35,7 @@ pub fn import_book_folder(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
+    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
     importer::import_folder(&state.db, &PathBuf::from(path), lang, sfx)
 }
 
@@ -41,7 +46,7 @@ pub fn import_book_archive(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
+    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
     importer::import_archive(&state.db, &PathBuf::from(path), lang, sfx)
 }
 
@@ -52,7 +57,7 @@ pub fn import_book_pdf(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
+    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
     importer::import_pdf(&state.db, &PathBuf::from(path), lang, sfx)
 }
 
@@ -63,7 +68,7 @@ pub fn import_book_images(
     language_hint: Option<String>,
     sfx_policy: Option<String>,
 ) -> AppResult<BookSummary> {
-    let (lang, sfx) = normalize_import_opts(language_hint, sfx_policy);
+    let (lang, sfx) = normalize_import_opts(&state.db, language_hint, sfx_policy);
     let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     importer::import_images(&state.db, &path_bufs, lang, sfx)
 }
@@ -85,6 +90,10 @@ pub fn update_book_options(
 
 #[tauri::command]
 pub fn delete_book(state: State<'_, AppState>, book_id: String) -> AppResult<()> {
+    let _guard = state
+        .pipeline_lock
+        .try_lock()
+        .map_err(|_| AppError::Validation("流水线正在运行中，请先取消后再移除书籍".to_string()))?;
     repo_books::delete_book(&state.db, book_id)
 }
 

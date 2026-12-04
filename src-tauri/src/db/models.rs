@@ -33,6 +33,8 @@ pub struct PageItem {
     pub page_locked: bool,
     pub is_trashed: bool,
     pub clean_image_path: Option<String>,
+    #[serde(default)]
+    pub clean_file_missing: bool,
     pub updated_at: String,
 }
 

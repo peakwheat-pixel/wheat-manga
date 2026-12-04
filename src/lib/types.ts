@@ -35,6 +35,7 @@ export interface PageItem {
   page_locked: boolean;
   is_trashed: boolean;
   clean_image_path: string | null;
+  clean_file_missing?: boolean;
   updated_at: string;
 }
 
@@ -112,4 +113,83 @@ export interface FontItem {
   path: string;
   format: string;
   source: 'custom' | 'system';
+}
+
+export interface RegionItem {
+  id: string;
+  page_id: string;
+  sort_order: number;
+  panel_index: number | null;
+  bbox_x: number;
+  bbox_y: number;
+  bbox_w: number;
+  bbox_h: number;
+  polygon_json: string | null;
+  in_bubble: boolean;
+  is_sfx: boolean;
+  source_text: string;
+  translated_text: string;
+  font_family: string | null;
+  font_size: number | null;
+  writing_mode: 'vertical' | 'horizontal';
+  text_color: string;
+  stroke_color: string | null;
+  bg_color: string | null;
+  stroke_width: number;
+  rotation: number;
+  line_height: number;
+  letter_spacing: number;
+  text_align: string;
+  style_json: string;
+  inpaint_mode: string;
+  translation_locked: boolean;
+  inpaint_locked: boolean;
+  region_locked: boolean;
+  manual_edited: boolean;
+  updated_at: string;
+}
+
+export interface GlossaryTermItem {
+  id: string;
+  book_id: string | null;
+  source_term: string;
+  target_term: string;
+  is_do_not_translate: boolean;
+  note: string | null;
+  updated_at: string;
+}
+
+export interface SaveGlossaryInput {
+  id: string | null;
+  book_id: string | null;
+  source_term: string;
+  target_term: string;
+  is_do_not_translate: boolean;
+  note: string | null;
+}
+
+export interface SavePromptTemplateInput {
+  id: string | null;
+  name: string;
+  category: 'ja_casual' | 'ko_webtoon' | 'literal' | 'custom';
+  system_prompt: string;
+  user_prompt: string;
+}
+
+export interface PipelineProgressEvent {
+  book_id: string;
+  page_id: string | null;
+  page_index: number;
+  total_pages: number;
+  stage: string;
+  message: string;
+}
+
+export interface PipelineRunSummary {
+  book_id: string;
+  total_pages: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  canceled: boolean;
 }

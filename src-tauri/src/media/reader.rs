@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use lopdf::Document;
 use rusqlite::{params, OptionalExtension};
@@ -47,7 +47,8 @@ pub fn query_book_cover_page_id(db: &DbManager, book_id: &str) -> AppResult<Stri
     db.read(|conn| {
         conn.query_row(
             "SELECT COALESCE(
-                (SELECT cover_page_id FROM books WHERE id = ?1),
+                (SELECT p.id FROM books b JOIN pages p ON p.id = b.cover_page_id
+                 WHERE b.id = ?1 AND p.is_trashed = 0),
                 (SELECT id FROM pages WHERE book_id = ?1 AND is_trashed = 0 ORDER BY page_index ASC LIMIT 1)
              )",
             params![book_id],
@@ -57,15 +58,27 @@ pub fn query_book_cover_page_id(db: &DbManager, book_id: &str) -> AppResult<Stri
     })
 }
 
+pub(crate) fn resolve_folder_page_path(root: &Path, rel_path: &str) -> AppResult<PathBuf> {
+    let rel = Path::new(rel_path);
+    if rel.is_absolute()
+        || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(AppError::Validation("非法的相对路径".to_string()));
+    }
+    let canon_root = fs::canonicalize(root)?;
+    let canon_full = fs::canonicalize(canon_root.join(rel))?;
+    if !canon_full.starts_with(&canon_root) {
+        return Err(AppError::Validation("路径越界，已拒绝读取".to_string()));
+    }
+    Ok(canon_full)
+}
+
 /// 读取页面原始图片二进制流（禁止裸路径，仅受控 page_id）
 pub fn read_page_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
     let row = query_page_source(db, page_id)?;
     match row.source_type.as_str() {
         "folder" => {
-            if row.rel_path.contains("..") {
-                return Err(AppError::Validation("非法的相对路径".to_string()));
-            }
-            let full = Path::new(&row.source_path).join(&row.rel_path);
+            let full = resolve_folder_page_path(Path::new(&row.source_path), &row.rel_path)?;
             let bytes = fs::read(&full)?;
             Ok(MediaPayload {
                 mime: mime_from_path(&full, &bytes),

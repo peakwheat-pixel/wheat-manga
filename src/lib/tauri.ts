@@ -4,12 +4,17 @@ import type {
   BackupEntry,
   BookSummary,
   FontItem,
+  GlossaryTermItem,
   LanguageHint,
   ModelPluginInfo,
   PageItem,
+  PipelineRunSummary,
   PromptTemplateItem,
   ProviderConfig,
   ReadingStateItem,
+  RegionItem,
+  SaveGlossaryInput,
+  SavePromptTemplateInput,
   SaveProviderInput,
   SfxPolicy,
 } from './types';
@@ -92,4 +97,47 @@ export const api = {
   restoreBackup: (filename: string) => invoke<void>('restore_backup', { filename }),
   openAppSubdir: (kind: 'root' | 'models' | 'fonts' | 'backups') =>
     invoke<void>('open_app_subdir', { kind }),
+
+  listPageRegions: (pageId: string) => invoke<RegionItem[]>('list_page_regions', { pageId }),
+  runBookPipeline: (bookId: string, templateId?: string, providerId?: string) =>
+    invoke<PipelineRunSummary>('run_book_pipeline', {
+      bookId,
+      templateId: templateId ?? null,
+      providerId: providerId ?? null,
+    }),
+  runPagePipeline: (bookId: string, pageId: string, templateId?: string, providerId?: string) =>
+    invoke<PipelineRunSummary>('run_page_pipeline', {
+      bookId,
+      pageId,
+      templateId: templateId ?? null,
+      providerId: providerId ?? null,
+    }),
+  retryFailedPages: (bookId: string, templateId?: string, providerId?: string) =>
+    invoke<PipelineRunSummary>('retry_failed_pages', {
+      bookId,
+      templateId: templateId ?? null,
+      providerId: providerId ?? null,
+    }),
+  cancelPipeline: () => invoke<void>('cancel_pipeline'),
+  reInpaintRegion: (regionId: string) => invoke<void>('re_inpaint_region', { regionId }),
+  retranslateRegion: (regionId: string, templateId?: string, providerId?: string) =>
+    invoke<string>('retranslate_region', {
+      regionId,
+      templateId: templateId ?? null,
+      providerId: providerId ?? null,
+    }),
+  releaseVram: () => invoke<void>('release_vram'),
+  listGlossaryTerms: (bookId?: string) =>
+    invoke<GlossaryTermItem[]>('list_glossary_terms', { bookId: bookId ?? null }),
+  upsertGlossaryTerm: (input: SaveGlossaryInput) =>
+    invoke<GlossaryTermItem>('upsert_glossary_term', { input }),
+  deleteGlossaryTerm: (id: string) => invoke<void>('delete_glossary_term', { id }),
+  extractBookGlossary: (bookId: string, providerId?: string) =>
+    invoke<GlossaryTermItem[]>('extract_book_glossary', {
+      bookId,
+      providerId: providerId ?? null,
+    }),
+  upsertPromptTemplate: (input: SavePromptTemplateInput) =>
+    invoke<PromptTemplateItem>('upsert_prompt_template', { input }),
+  deletePromptTemplate: (id: string) => invoke<void>('delete_prompt_template', { id }),
 };

@@ -156,7 +156,13 @@ pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<BackupEntry>> {
 
 #[tauri::command]
 pub fn restore_backup(state: State<'_, AppState>, filename: String) -> AppResult<()> {
-    backup::restore_backup(&state.db, &filename)
+    let _guard = state
+        .pipeline_lock
+        .try_lock()
+        .map_err(|_| AppError::Validation("流水线正在运行中，请先取消后再恢复备份".to_string()))?;
+    backup::restore_backup(&state.db, &filename)?;
+    state.engine_hub.release_vram();
+    Ok(())
 }
 
 #[tauri::command]

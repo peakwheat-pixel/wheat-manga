@@ -30,6 +30,11 @@ fonts/
 *.log
 npm-debug.log*
 tools/model-bench/output/
+tools/model-bench/golden/
+tools/model-bench/golden_raw/
+tools/model-bench/rust_out/
+tools/model-bench/.venv/
+tools/model-bench/__pycache__/
 
 # IDE 与系统文件
 .vscode/*

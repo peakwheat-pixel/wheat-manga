@@ -90,6 +90,17 @@ pub fn import_folder(
     )
 }
 
+pub(crate) fn is_ignored_archive_entry(name: &str) -> bool {
+    let norm = name.replace('\\', "/");
+    if norm.split('/').any(|seg| seg == "__MACOSX" || seg == "..") {
+        return true;
+    }
+    Path::new(&norm)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|fname| fname.starts_with("._"))
+}
+
 /// 只读导入 ZIP / CBZ 归档（不解压到磁盘）
 pub fn import_archive(
     db: &DbManager,
@@ -115,7 +126,7 @@ pub fn import_archive(
             continue;
         }
         let name = entry.name().to_string();
-        if is_supported_image(Path::new(&name)) {
+        if !is_ignored_archive_entry(&name) && is_supported_image(Path::new(&name)) {
             entry_names.push(name);
         }
     }

@@ -208,3 +208,32 @@ fn invalid_info(task: &str, id: String, model_dir: &Path, err: String) -> ModelP
         error: Some(err),
     }
 }
+
+/// 统一按 model.json 解析插件模型权重/配置文件路径（优先精确 role，其次扩展名回退）
+pub fn resolve_plugin_file(
+    info: &ModelPluginInfo,
+    role: &str,
+    ext_fallback: &str,
+    default_name: &str,
+) -> std::path::PathBuf {
+    let dir = Path::new(&info.dir_path);
+    if let Ok(raw) = fs::read_to_string(dir.join("model.json")) {
+        if let Ok(m) = serde_json::from_str::<ModelManifest>(&raw) {
+            if let Some(f) = m.files.iter().find(|f| f.role == role) {
+                let cand = dir.join(&f.path);
+                if cand.is_file() {
+                    return cand;
+                }
+            }
+            if !ext_fallback.is_empty() {
+                if let Some(f) = m.files.iter().find(|f| f.path.ends_with(ext_fallback)) {
+                    let cand = dir.join(&f.path);
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+        }
+    }
+    dir.join(default_name)
+}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BackupSection } from '@/components/settings/BackupSection';
 import { GeneralSection } from '@/components/settings/GeneralSection';
 import { ModelsSection } from '@/components/settings/ModelsSection';
+import { PromptTemplatesSection } from '@/components/settings/PromptTemplatesSection';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
 import { api } from '@/lib/tauri';
 import type {
@@ -116,6 +117,12 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
       <ModelsSection
         modelsDir={appInfo?.models_dir ?? ''}
         models={models}
+        activeModels={{
+          detector: String(settingsMap['model.active.detector'] ?? ''),
+          ocr: String(settingsMap['model.active.ocr'] ?? ''),
+          inpaint: String(settingsMap['model.active.inpaint'] ?? ''),
+        }}
+        onSelectActiveModel={(task, id) => void handleSetSetting(`model.active.${task}`, id)}
         onRefresh={async () => {
           try {
             setModels(await api.scanModels());
@@ -135,6 +142,8 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
 
       <ProvidersSection
         providers={providers}
+        activeProviderId={String(settingsMap['translation.active_provider_id'] ?? 'ollama-local')}
+        onSelectActiveProvider={(pid) => handleSetSetting('translation.active_provider_id', pid)}
         onSaveProvider={handleSaveProvider}
         onDeleteSecret={handleDeleteSecret}
       />
@@ -159,11 +168,32 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         settingsMap={settingsMap}
         fontsDir={appInfo?.fonts_dir ?? ''}
         fonts={fonts}
-        templates={templates}
         onSetSetting={handleSetSetting}
         onOpenFontsDir={async () => {
           try {
             await api.openAppSubdir('fonts');
+          } catch (err) {
+            onNotify('error', String(err));
+          }
+        }}
+      />
+
+      <PromptTemplatesSection
+        templates={templates}
+        onSaveTemplate={async (input) => {
+          try {
+            await api.upsertPromptTemplate(input);
+            setTemplates(await api.listPromptTemplates());
+            onNotify('info', `已保存模板「${input.name}」`);
+          } catch (err) {
+            onNotify('error', String(err));
+          }
+        }}
+        onDeleteTemplate={async (id) => {
+          try {
+            await api.deletePromptTemplate(id);
+            setTemplates(await api.listPromptTemplates());
+            onNotify('info', '已删除自定义模板');
           } catch (err) {
             onNotify('error', String(err));
           }

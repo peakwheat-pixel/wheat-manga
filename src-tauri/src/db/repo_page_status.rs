@@ -1,0 +1,189 @@
+use chrono::Utc;
+use rusqlite::params;
+
+use crate::db::pool::DbManager;
+use crate::error::AppResult;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchState {
+    Pending,
+    Done,
+    Skipped,
+    Failed,
+}
+
+impl BranchState {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "done" => Self::Done,
+            "skipped" => Self::Skipped,
+            "failed" => Self::Failed,
+            _ => Self::Pending,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Done => "done",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+pub fn derive_branch_outcome(translate_status: &str, inpaint_status: &str) -> (&'static str, Option<&'static str>) {
+    use BranchState::*;
+    match (BranchState::parse(translate_status), BranchState::parse(inpaint_status)) {
+        (Failed, Failed) => ("failed", Some("translate,inpaint")),
+        (Failed, _) => ("failed", Some("translate")),
+        (_, Failed) => ("failed", Some("inpaint")),
+        (Done | Skipped, Done | Skipped) => ("done", None),
+        (Done | Skipped, _) => ("translated", None),
+        (_, Done | Skipped) => ("inpainted", None),
+        _ => ("ocr_done", None),
+    }
+}
+
+/// 检测/OCR 阶段推进时，重置双分支为 pending，防止失败重试时读取旧的 done 跳过翻/擦
+pub fn update_page_mid_status(db: &DbManager, page_id: String, status: String) -> AppResult<()> {
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE pages
+             SET status = ?1, translate_status = 'pending', inpaint_status = 'pending',
+                 error_stage = NULL, error_message = NULL, updated_at = ?2
+             WHERE id = ?3",
+            params![status, now, page_id],
+        )?;
+        Ok(())
+    })
+}
+
+/// 5A 翻译分支完成后独立落盘，并与当前擦除分支状态合成页级 status
+pub fn update_page_translate_result(
+    db: &DbManager,
+    page_id: String,
+    translate_status: BranchState,
+    error_msg: Option<String>,
+) -> AppResult<()> {
+    let tr_str = translate_status.as_str().to_string();
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        let (inp_status, old_err): (String, Option<String>) = tx.query_row(
+            "SELECT inpaint_status, error_message FROM pages WHERE id = ?1",
+            params![page_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (final_status, err_stage) = derive_branch_outcome(&tr_str, &inp_status);
+        let merged_err = merge_branch_error(error_msg, inp_status == "failed", old_err);
+        tx.execute(
+            "UPDATE pages SET status = ?1, translate_status = ?2, error_stage = ?3, error_message = ?4, updated_at = ?5 WHERE id = ?6",
+            params![final_status, tr_str, err_stage, merged_err, now, page_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// 5B 擦除分支完成后独立落盘，并与当前翻译分支状态合成页级 status
+pub fn update_page_inpaint_result(
+    db: &DbManager,
+    page_id: String,
+    inpaint_status: BranchState,
+    clean_image_path: Option<String>,
+    error_msg: Option<String>,
+) -> AppResult<()> {
+    let inp_str = inpaint_status.as_str().to_string();
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        let (tr_status, old_err): (String, Option<String>) = tx.query_row(
+            "SELECT translate_status, error_message FROM pages WHERE id = ?1",
+            params![page_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (final_status, err_stage) = derive_branch_outcome(&tr_status, &inp_str);
+        let merged_err = merge_branch_error(error_msg, tr_status == "failed", old_err);
+        tx.execute(
+            "UPDATE pages
+             SET status = ?1, inpaint_status = ?2, clean_image_path = COALESCE(?3, clean_image_path),
+                 error_stage = ?4, error_message = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![final_status, inp_str, clean_image_path, err_stage, merged_err, now, page_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+fn merge_branch_error(cur_err: Option<String>, other_failed: bool, old_err: Option<String>) -> Option<String> {
+    match (cur_err, other_failed, old_err) {
+        (Some(a), true, Some(b)) if a != b => Some(format!("{b} | {a}")),
+        (Some(a), _, _) => Some(a),
+        (None, true, b) => b,
+        (None, false, _) => None,
+    }
+}
+
+/// 保留用于整页汇总更新与单元测试验证
+pub fn update_page_branch_results(
+    db: &DbManager,
+    page_id: String,
+    translate_status: String,
+    inpaint_status: String,
+    clean_image_path: Option<String>,
+    error_msg: Option<String>,
+) -> AppResult<()> {
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        let (final_status, err_stage) = derive_branch_outcome(&translate_status, &inpaint_status);
+        conn.execute(
+            "UPDATE pages
+             SET status = ?1, translate_status = ?2, inpaint_status = ?3,
+                 clean_image_path = COALESCE(?4, clean_image_path),
+                 error_stage = ?5, error_message = ?6, updated_at = ?7
+             WHERE id = ?8",
+            params![final_status, translate_status, inpaint_status, clean_image_path, err_stage, error_msg, now, page_id],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn update_page_inpaint_done(db: &DbManager, page_id: String, clean_image_path: String) -> AppResult<()> {
+    update_page_inpaint_result(db, page_id, BranchState::Done, Some(clean_image_path), None)
+}
+
+/// 首擦完成前执行单框重擦时仅刷新底图路径，不误标整页 inpaint_status 为 done
+pub fn update_page_clean_path_only(db: &DbManager, page_id: String, clean_image_path: String) -> AppResult<()> {
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE pages SET clean_image_path = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clean_image_path, now, page_id],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn mark_page_failed(db: &DbManager, page_id: String, stage: String, message: String) -> AppResult<()> {
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        if matches!(stage.as_str(), "detect" | "ocr") {
+            conn.execute(
+                "UPDATE pages
+                 SET status = 'failed', translate_status = 'pending', inpaint_status = 'pending',
+                     error_stage = ?1, error_message = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![stage, message, now, page_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE pages SET status = 'failed', error_stage = ?1, error_message = ?2, updated_at = ?3 WHERE id = ?4",
+                params![stage, message, now, page_id],
+            )?;
+        }
+        Ok(())
+    })
+}

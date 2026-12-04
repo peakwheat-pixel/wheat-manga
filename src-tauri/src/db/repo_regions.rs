@@ -1,0 +1,217 @@
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension, Row};
+use uuid::Uuid;
+
+use crate::db::models_pipeline::RegionItem;
+use crate::db::pool::DbManager;
+pub use crate::db::repo_page_status::{
+    mark_page_failed, update_page_branch_results, update_page_clean_path_only,
+    update_page_inpaint_done, update_page_inpaint_result, update_page_mid_status,
+    update_page_translate_result, BranchState,
+};
+use crate::error::AppResult;
+
+#[derive(Debug, Clone)]
+pub struct DetectedRegionInsert {
+    pub sort_order: i64,
+    pub panel_index: Option<i64>,
+    pub bbox_x: f64,
+    pub bbox_y: f64,
+    pub bbox_w: f64,
+    pub bbox_h: f64,
+    pub polygon_json: Option<String>,
+    pub in_bubble: bool,
+    pub is_sfx: bool,
+    pub writing_mode: String,
+}
+
+fn map_region(row: &Row<'_>) -> rusqlite::Result<RegionItem> {
+    Ok(RegionItem {
+        id: row.get(0)?,
+        page_id: row.get(1)?,
+        sort_order: row.get(2)?,
+        panel_index: row.get(3)?,
+        bbox_x: row.get(4)?,
+        bbox_y: row.get(5)?,
+        bbox_w: row.get(6)?,
+        bbox_h: row.get(7)?,
+        polygon_json: row.get(8)?,
+        in_bubble: row.get::<_, i64>(9)? != 0,
+        is_sfx: row.get::<_, i64>(10)? != 0,
+        source_text: row.get(11)?,
+        translated_text: row.get(12)?,
+        font_family: row.get(13)?,
+        font_size: row.get(14)?,
+        writing_mode: row.get(15)?,
+        text_color: row.get(16)?,
+        stroke_color: row.get(17)?,
+        bg_color: row.get(18)?,
+        stroke_width: row.get(19)?,
+        rotation: row.get(20)?,
+        line_height: row.get(21)?,
+        letter_spacing: row.get(22)?,
+        text_align: row.get(23)?,
+        style_json: row.get(24)?,
+        inpaint_mode: row.get(25)?,
+        translation_locked: row.get::<_, i64>(26)? != 0,
+        inpaint_locked: row.get::<_, i64>(27)? != 0,
+        region_locked: row.get::<_, i64>(28)? != 0,
+        manual_edited: row.get::<_, i64>(29)? != 0,
+        updated_at: row.get(30)?,
+    })
+}
+
+pub fn list_page_regions(db: &DbManager, page_id: &str) -> AppResult<Vec<RegionItem>> {
+    db.read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, page_id, sort_order, panel_index, bbox_x, bbox_y, bbox_w, bbox_h,
+                    polygon_json, in_bubble, is_sfx, source_text, translated_text, font_family,
+                    font_size, writing_mode, text_color, stroke_color, bg_color, stroke_width,
+                    rotation, line_height, letter_spacing, text_align, style_json, inpaint_mode,
+                    translation_locked, inpaint_locked, region_locked, manual_edited, updated_at
+             FROM regions WHERE page_id = ?1 ORDER BY sort_order ASC",
+        )?;
+        let rows = stmt.query_map(params![page_id], map_region)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    })
+}
+
+pub fn get_region(db: &DbManager, region_id: &str) -> AppResult<Option<RegionItem>> {
+    db.read(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT id, page_id, sort_order, panel_index, bbox_x, bbox_y, bbox_w, bbox_h,
+                        polygon_json, in_bubble, is_sfx, source_text, translated_text, font_family,
+                        font_size, writing_mode, text_color, stroke_color, bg_color, stroke_width,
+                        rotation, line_height, letter_spacing, text_align, style_json, inpaint_mode,
+                        translation_locked, inpaint_locked, region_locked, manual_edited, updated_at
+                 FROM regions WHERE id = ?1",
+                params![region_id],
+                map_region,
+            )
+            .optional()?)
+    })
+}
+
+fn bbox_iou_f64(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let ix1 = a[0].max(b[0]);
+    let iy1 = a[1].max(b[1]);
+    let ix2 = (a[0] + a[2]).min(b[0] + b[2]);
+    let iy2 = (a[1] + a[3]).min(b[1] + b[3]);
+    let inter = (ix2 - ix1).max(0.0) * (iy2 - iy1).max(0.0);
+    let union = (a[2] * a[3]).max(0.0) + (b[2] * b[3]).max(0.0) - inter;
+    if union <= 1e-9 { 0.0 } else { inter / union }
+}
+
+/// 替换未锁定的检测框，严格保留锁定/手改框并按 IoU 去重防止重跑叠框
+pub fn replace_unlocked_regions(
+    db: &DbManager,
+    page_id: String,
+    items: Vec<DetectedRegionInsert>,
+) -> AppResult<Vec<RegionItem>> {
+    let pid = page_id.clone();
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM regions WHERE page_id = ?1 AND region_locked = 0 AND manual_edited = 0
+             AND translation_locked = 0 AND inpaint_locked = 0",
+            params![page_id],
+        )?;
+        let mut locked_stmt = tx.prepare("SELECT bbox_x, bbox_y, bbox_w, bbox_h FROM regions WHERE page_id = ?1")?;
+        let locked_boxes: Vec<[f64; 4]> = locked_stmt
+            .query_map(params![page_id], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(locked_stmt);
+
+        let base_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM regions WHERE page_id = ?1",
+            params![page_id],
+            |r| r.get(0),
+        )?;
+        let mut stmt = tx.prepare(
+            "INSERT INTO regions (id, page_id, sort_order, panel_index, bbox_x, bbox_y, bbox_w, bbox_h,
+                                  polygon_json, in_bubble, is_sfx, writing_mode, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        )?;
+        for item in items {
+            let cur_box = [item.bbox_x, item.bbox_y, item.bbox_w, item.bbox_h];
+            if locked_boxes.iter().any(|lb| bbox_iou_f64(*lb, cur_box) >= 0.50) {
+                continue;
+            }
+            let rid = Uuid::new_v4().to_string();
+            stmt.execute(params![
+                rid,
+                page_id,
+                base_order + item.sort_order,
+                item.panel_index,
+                item.bbox_x,
+                item.bbox_y,
+                item.bbox_w,
+                item.bbox_h,
+                item.polygon_json,
+                if item.in_bubble { 1 } else { 0 },
+                if item.is_sfx { 1 } else { 0 },
+                item.writing_mode,
+                now
+            ])?;
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    })?;
+    list_page_regions(db, &pid)
+}
+
+pub fn update_region_ocr_color(
+    db: &DbManager,
+    region_id: String,
+    source_text: String,
+    text_color: String,
+    stroke_color: Option<String>,
+    bg_color: Option<String>,
+    font_size: f64,
+    writing_mode: String,
+) -> AppResult<()> {
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE regions
+             SET source_text = ?1, text_color = ?2, stroke_color = ?3, bg_color = ?4,
+                 font_size = ?5, writing_mode = ?6, updated_at = ?7
+             WHERE id = ?8 AND region_locked = 0 AND manual_edited = 0 AND translation_locked = 0",
+            params![
+                source_text,
+                text_color,
+                stroke_color,
+                bg_color,
+                font_size,
+                writing_mode,
+                now,
+                region_id
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// 写回译文：SQL 层强制跳过 translation_locked = 1，严禁覆盖人工精修译文
+pub fn update_region_translation(
+    db: &DbManager,
+    region_id: String,
+    translated_text: String,
+) -> AppResult<()> {
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE regions SET translated_text = ?1, updated_at = ?2
+             WHERE id = ?3 AND translation_locked = 0",
+            params![translated_text, now, region_id],
+        )?;
+        Ok(())
+    })
+}
