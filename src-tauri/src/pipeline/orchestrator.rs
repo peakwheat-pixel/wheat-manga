@@ -46,6 +46,7 @@ pub(crate) fn select_target_pages(
                 p.status == "failed"
                     || p.translate_status == "failed"
                     || p.inpaint_status == "failed"
+                    || p.error_message.as_deref().is_some_and(|m| m.contains("漏翻"))
                     || (!matches!(p.status.as_str(), "pending" | "done")
                         && (p.translate_status == "pending" || p.inpaint_status == "pending"))
             })
@@ -152,8 +153,19 @@ pub async fn run_book_pages(
         if (params.retry_failed_only || params.only_page_id.is_some()) && (window.is_empty() || !is_contiguous) {
             window = seed_window_from_preceding(db, &all_pages, &page.id);
         }
+        // 整卷增量批翻遇到「已完成但底图缓存缺失」的页时仅补跑擦除分支，绝不覆盖译文
+        let page_branch = if params.only_page_id.is_none()
+            && !params.retry_failed_only
+            && page.status == "done"
+            && page.clean_file_missing
+        {
+            Some(OnlyBranch::Inpaint)
+        } else {
+            cfg.only_branch
+        };
+        let page_cfg = PageRunConfig { only_branch: page_branch, ..cfg };
         let ctx_slice: Vec<_> = window.iter().cloned().collect();
-        match run_single_page(db, page, &ctx_slice, &cfg).await {
+        match run_single_page(db, page, &ctx_slice, &page_cfg).await {
             Ok(lines) => {
                 succeeded += 1;
                 last_page_idx = Some(page.page_index);

@@ -74,16 +74,16 @@ where
             }
         }
     } else {
+        if !locked_refs.is_empty() {
+            return Err(AppError::Validation(
+                "擦除底图缺失且页内包含擦除锁定框，拒绝以原图为基底覆盖，请先恢复缓存或解锁后重试".to_string(),
+            ));
+        }
         has_existing_clean = false;
         job.raw_rgb.clone()
     };
 
     if targets.is_empty() {
-        if !locked_refs.is_empty() && !has_existing_clean {
-            return Err(AppError::Validation(
-                "擦除底图缺失且页内全为锁定框，拒绝将带文字原图直接保存为擦除底图".to_string(),
-            ));
-        }
         save_png_rgb(&base_rgb, &clean_abs)?;
         return Ok(clean_rel);
     }

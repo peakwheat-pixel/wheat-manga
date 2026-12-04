@@ -54,6 +54,12 @@ struct ChatMsg {
     content: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ParsedTranslation {
+    pub translations: HashMap<String, String>,
+    pub missing_indices: Vec<usize>,
+}
+
 /// 调用 OpenAI 兼容端点完成单页上下文翻译（支持 3-5 页滑动窗口 + 术语表 + VLM 看图）
 pub async fn translate_page_bubbles(
     client: &Client,
@@ -63,9 +69,12 @@ pub async fn translate_page_bubbles(
     context_window: &[TranslatePageContext],
     bubbles: &[TranslateBubbleInput],
     page_image_for_vlm: Option<&RgbImage>,
-) -> AppResult<HashMap<String, String>> {
+) -> AppResult<ParsedTranslation> {
     if bubbles.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(ParsedTranslation {
+            translations: HashMap::new(),
+            missing_indices: Vec::new(),
+        });
     }
 
     let mut sys_parts = vec![template.system_prompt.clone()];
@@ -123,7 +132,7 @@ pub async fn translate_page_bubbles(
     };
 
     let raw_content = post_chat_completion(client, cfg, &body).await?;
-    parse_translation_json(&raw_content, bubbles)
+    parse_translation_json_detailed(&raw_content, bubbles)
 }
 
 pub(crate) async fn post_chat_completion<T: Serialize>(
@@ -178,6 +187,13 @@ pub fn parse_translation_json(
     raw: &str,
     bubbles: &[TranslateBubbleInput],
 ) -> AppResult<HashMap<String, String>> {
+    Ok(parse_translation_json_detailed(raw, bubbles)?.translations)
+}
+
+pub fn parse_translation_json_detailed(
+    raw: &str,
+    bubbles: &[TranslateBubbleInput],
+) -> AppResult<ParsedTranslation> {
     let no_think = strip_think_blocks(raw);
     let cleaned = strip_json_fence(&no_think);
     let map: HashMap<String, serde_json::Value> = serde_json::from_str(cleaned).map_err(|e| {
@@ -185,7 +201,7 @@ pub fn parse_translation_json(
         AppError::Validation(format!("解析翻译 JSON 失败: {e}; 原文: {preview}"))
     })?;
     let mut out = HashMap::new();
-    let mut missing = Vec::new();
+    let mut missing_indices = Vec::new();
     let mut matched = 0usize;
     for b in bubbles {
         match map.get(&b.index.to_string()).and_then(value_to_trimmed_string) {
@@ -194,25 +210,30 @@ pub fn parse_translation_json(
                 out.insert(b.id.clone(), trimmed);
             }
             None => {
-                missing.push(b.index.to_string());
+                missing_indices.push(b.index);
                 out.insert(b.id.clone(), b.source_text.clone());
             }
         }
     }
     if !bubbles.is_empty() && matched == 0 {
+        let miss_str: Vec<String> = missing_indices.iter().map(ToString::to_string).collect();
         return Err(AppError::Validation(format!(
             "模型未返回任何有效译文（序号: {}），请重试",
-            missing.join(",")
+            miss_str.join(",")
         )));
     }
-    if !missing.is_empty() {
+    if !missing_indices.is_empty() {
+        let miss_str: Vec<String> = missing_indices.iter().map(ToString::to_string).collect();
         eprintln!(
             "[translate] 模型漏翻 {} 个气泡（序号: {}），已保留原文回退",
-            missing.len(),
-            missing.join(",")
+            missing_indices.len(),
+            miss_str.join(",")
         );
     }
-    Ok(out)
+    Ok(ParsedTranslation {
+        translations: out,
+        missing_indices,
+    })
 }
 
 pub(crate) fn strip_think_blocks(raw: &str) -> String {

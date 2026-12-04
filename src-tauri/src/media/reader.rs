@@ -14,6 +14,18 @@ use crate::error::{AppError, AppResult};
 const MAX_PAGE_BYTES: u64 = 128 * 1024 * 1024;
 static PDF_CACHE: Mutex<Option<(String, u64, Arc<Document>)>> = Mutex::new(None);
 
+pub(crate) fn read_bounded_bytes<R: Read>(reader: R, max_bytes: u64) -> AppResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(AppError::Validation(format!(
+            "页面数据超出 {}MB 安全上限，已拒绝读取",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(bytes)
+}
+
 fn load_cached_pdf(pdf_path: &str) -> Option<Arc<Document>> {
     let mtime = fs::metadata(pdf_path)
         .ok()
@@ -122,11 +134,7 @@ pub fn read_page_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
         "zip" | "cbz" => {
             let mut archive = ZipArchive::new(File::open(&row.source_path)?)?;
             let entry = archive.by_name(&row.rel_path)?;
-            let mut bytes = Vec::new();
-            entry.take(MAX_PAGE_BYTES + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_PAGE_BYTES {
-                return Err(AppError::Validation("压缩包单页超出 128MB 安全上限，已拒绝读取".to_string()));
-            }
+            let bytes = read_bounded_bytes(entry, MAX_PAGE_BYTES)?;
             Ok(MediaPayload {
                 mime: mime_from_path(Path::new(&row.rel_path), &bytes),
                 bytes,

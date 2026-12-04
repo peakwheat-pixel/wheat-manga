@@ -230,7 +230,7 @@ fn append_dir_to_zip(
         let zip_name = format!("{prefix}/{name}");
         if path.is_dir() {
             append_dir_to_zip(zip, &path, &zip_name, opts)?;
-        } else if path.is_file() {
+        } else if path.is_file() && !name.ends_with(".tmp.png") {
             zip.start_file(zip_name, opts)?;
             let mut f = File::open(&path)?;
             std::io::copy(&mut f, zip)?;

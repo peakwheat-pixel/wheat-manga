@@ -3,6 +3,7 @@ import { Check, KeyRound, Plus, Save, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input } from '@/components/ui/Input';
 import type { ProviderConfig, SaveProviderInput } from '@/lib/types';
 
@@ -27,6 +28,7 @@ export function ProvidersSection({
   const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
   const [draftModels, setDraftModels] = useState<Record<string, string>>({});
   const [draftVlms, setDraftVlms] = useState<Record<string, boolean>>({});
+  const [deletingPid, setDeletingPid] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [newForm, setNewForm] = useState({
     provider_id: '',
@@ -136,7 +138,7 @@ export function ProvidersSection({
                     </Button>
                   )}
                   {!isActive && (
-                    <Button size="sm" variant="ghost" onClick={() => void onDeleteProvider(p.provider_id)}>
+                    <Button size="sm" variant="ghost" onClick={() => setDeletingPid(p.provider_id)}>
                       <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
                       删除
                     </Button>
@@ -178,6 +180,25 @@ export function ProvidersSection({
           );
         })}
       </div>
+
+      <ConfirmDialog
+        open={deletingPid !== null}
+        title="确认删除该翻译供应商？"
+        description={
+          deletingPid
+            ? `将移除供应商 ${deletingPid} 并同步清除 Windows 凭据管理器中保存的 API Key。`
+            : ''
+        }
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        destructive
+        onConfirm={async () => {
+          const target = deletingPid;
+          setDeletingPid(null);
+          if (target) await onDeleteProvider(target);
+        }}
+        onCancel={() => setDeletingPid(null)}
+      />
     </Card>
   );
 }

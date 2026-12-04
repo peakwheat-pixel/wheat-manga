@@ -24,6 +24,7 @@ export function GeneralSection({
   const [showSystemFonts, setShowSystemFonts] = useState(false);
   const inpaintStrategy = String(settingsMap['inpaint.strategy'] ?? 'lama');
   const defaultSfx = String(settingsMap['default.sfx_policy'] ?? 'skip');
+  const timeoutSecs = Number(settingsMap['translation.timeout_secs'] ?? 120);
 
   const customFonts = fonts.filter((f) => f.source === 'custom');
   const systemFonts = fonts.filter((f) => f.source === 'system');
@@ -32,7 +33,7 @@ export function GeneralSection({
     <div className="space-y-4">
       <Card className="p-5">
         <h2 className="text-base font-semibold text-[var(--ink)]">流水线默认策略</h2>
-        <div className="mt-3 grid gap-4 md:grid-cols-2">
+        <div className="mt-3 grid gap-4 md:grid-cols-3">
           <div>
             <label className="block text-xs font-medium text-[var(--ink-secondary)]">
               擦除策略（inpaint.strategy）
@@ -59,6 +60,23 @@ export function GeneralSection({
             >
               <option value="skip">SKIP（默认跳过跨画面拟声词）</option>
               <option value="translate">TRANSLATE（一并识别并翻译）</option>
+            </Select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              翻译请求超时（秒）
+            </label>
+            <Select
+              className="mt-1.5 w-full"
+              value={String(timeoutSecs)}
+              onChange={(e) => onSetSetting('translation.timeout_secs', Number(e.target.value))}
+            >
+              <option value="60">60 秒（快响应云端 API）</option>
+              <option value="120">120 秒（默认，本地模型冷启动推荐）</option>
+              <option value="240">240 秒（大模型/长上下文）</option>
+              <option value="300">300 秒</option>
+              <option value="600">600 秒</option>
             </Select>
           </div>
         </div>

@@ -43,7 +43,7 @@ def _ssim_region(la: np.ndarray, lb: np.ndarray, roi: np.ndarray | None = None, 
     scores = []
     for y0 in range(0, h - win + 1, stride):
         for x0 in range(0, w - win + 1, stride):
-            if roi is not None and not np.any(roi[y0 : y0 + win, x0 : x0 + win]):
+            if roi is not None and not bool(roi[y0 + win // 2, x0 + win // 2]):
                 continue
             pa = la[y0 : y0 + win, x0 : x0 + win]
             pb = lb[y0 : y0 + win, x0 : x0 + win]

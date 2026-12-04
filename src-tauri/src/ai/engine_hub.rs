@@ -12,9 +12,12 @@ use crate::error::{AppError, AppResult};
 struct CachedSlot<T: ?Sized> {
     plugin_id: String,
     engine: Arc<T>,
+    #[cfg(test)]
+    keep_on_switch: bool,
 }
 
-/// 线程安全推理引擎缓存与 16GB 显存协同中心（支持 arch 路由、版本优先、激活切换与空闲回收）
+/// 线程安全推理引擎缓存与 16GB 显存协同中心（支持 arch 路由、版本优先、激活切换与空闲回收）。
+/// 并发契约：`get_*` 系列方法须在应用级 `pipeline_lock` 下调用，以维持三引擎严格分时互斥零常驻不变量。
 pub struct EngineHub {
     detector: Mutex<Option<CachedSlot<dyn DetectorEngine>>>,
     ocr: Mutex<Option<CachedSlot<dyn OcrEngine>>>,
@@ -62,7 +65,12 @@ fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn clear_slot<T: ?Sized>(slot: &Mutex<Option<CachedSlot<T>>>) {
-    *lock_unpoison(slot) = None;
+    let mut guard = lock_unpoison(slot);
+    #[cfg(test)]
+    if guard.as_ref().is_some_and(|s| s.keep_on_switch) {
+        return;
+    }
+    *guard = None;
 }
 
 fn get_or_load_by_id<T: ?Sized>(
@@ -86,6 +94,8 @@ fn get_or_load_by_id<T: ?Sized>(
     *guard = Some(CachedSlot {
         plugin_id: plugin_id.to_string(),
         engine: engine.clone(),
+        #[cfg(test)]
+        keep_on_switch: false,
     });
     Ok(engine)
 }
@@ -205,5 +215,40 @@ impl EngineHub {
     /// 仅释放体积最大的检测 Session（在加载 OCR 或进入翻译/擦除前为显存让路）
     pub fn release_detector(&self) {
         *lock_unpoison(&self.detector) = None;
+    }
+
+    #[cfg(test)]
+    pub fn poison_detector_for_test(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = self.detector.lock().unwrap();
+            panic!("simulated mutex poison");
+        }));
+    }
+
+    #[cfg(test)]
+    pub fn seed_mock_engines(
+        &self,
+        det_id: Option<&str>,
+        det: Option<Arc<dyn DetectorEngine>>,
+        ocr_id: Option<&str>,
+        ocr: Option<Arc<dyn OcrEngine>>,
+        inp_id: Option<&str>,
+        inp: Option<Arc<dyn InpaintEngine>>,
+    ) {
+        *lock_unpoison(&self.detector) = det.map(|engine| CachedSlot {
+            plugin_id: det_id.unwrap_or("mock-det").to_string(),
+            engine,
+            keep_on_switch: true,
+        });
+        *lock_unpoison(&self.ocr) = ocr.map(|engine| CachedSlot {
+            plugin_id: ocr_id.unwrap_or("mock-ocr").to_string(),
+            engine,
+            keep_on_switch: true,
+        });
+        *lock_unpoison(&self.inpainter) = inp.map(|engine| CachedSlot {
+            plugin_id: inp_id.unwrap_or("mock-inp").to_string(),
+            engine,
+            keep_on_switch: true,
+        });
     }
 }

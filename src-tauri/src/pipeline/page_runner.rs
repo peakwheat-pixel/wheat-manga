@@ -6,7 +6,7 @@ use reqwest::Client;
 use crate::ai::color::analyze_region_style;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::registry::ModelPluginInfo;
-use crate::ai::traits::{DetectedRegion, InpaintStrategy};
+use crate::ai::traits::InpaintStrategy;
 use crate::ai::translate::{
     translate_page_bubbles, LlmEndpointConfig, TranslateBubbleInput, TranslatePageContext,
 };
@@ -23,6 +23,7 @@ use crate::media::reader::read_page_raw;
 use crate::pipeline::mask_utils::{
     crop_region_rgb, decode_rgb_image, run_page_inpaint, PageInpaintJob,
 };
+use crate::pipeline::region_ops::match_rle_to_saved_regions;
 use crate::pipeline::vlm_overlay::{render_numbered_boxes, VlmBoxLabel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub enum OnlyBranch {
     Inpaint,
 }
 
+#[derive(Clone, Copy)]
 pub struct PageRunConfig<'a> {
     pub book: &'a BookSummary,
     pub registry: &'a [ModelPluginInfo],
@@ -46,28 +48,7 @@ pub struct PageRunConfig<'a> {
     pub active_inpaint: Option<&'a str>,
 }
 
-fn match_rle_to_saved_regions(
-    detected: &[DetectedRegion],
-    saved: &[RegionItem],
-) -> HashMap<String, Vec<u8>> {
-    let mut map = HashMap::new();
-    for r in saved {
-        let mut best: Option<(f64, &Vec<u8>)> = None;
-        for d in detected {
-            let Some(ref rle) = d.mask_rle else { continue };
-            let dx = (d.bbox[0] as f64 - r.bbox_x).abs() + (d.bbox[1] as f64 - r.bbox_y).abs();
-            if dx < 0.015 && best.is_none_or(|(b, _)| dx < b) {
-                best = Some((dx, rle));
-            }
-        }
-        if let Some((_, rle)) = best {
-            map.insert(r.id.clone(), rle.clone());
-        }
-    }
-    map
-}
-
-/// 执行单页 7 阶段并行流水线（支持 only_branch 仅补擦除、JoinError/写库失败落盘及 manual_edited 保护）
+/// 执行单页 7 阶段并行流水线（支持 only_branch 仅补擦除、OCR 全空失败拦截、JoinError/漏翻落盘及 manual_edited 保护）
 pub async fn run_single_page(
     db: &Arc<DbManager>,
     page: &PageItem,
@@ -170,6 +151,11 @@ pub async fn run_single_page(
                     return Err(e);
                 }
             };
+            if texts.iter().all(|t| t.trim().is_empty()) {
+                let e = AppError::Validation("OCR 引擎未能识别出任何有效文本（可能显存不足或模型异常）".to_string());
+                let _ = mark_page_failed(db, page.id.clone(), "ocr".into(), e.to_string());
+                return Err(e);
+            }
             let ocr_updates: Vec<_> = ocr_targets
                 .into_iter()
                 .zip(texts.into_iter())
@@ -223,13 +209,16 @@ pub async fn run_single_page(
             render_numbered_boxes(&raw_rgb, &labels)
         }).flatten();
         match translate_page_bubbles(cfg.client, cfg.llm_cfg, cfg.template, cfg.glossary, context_window, &to_trans, vlm_img.as_ref()).await {
-            Ok(translated) => {
-                let pairs: Vec<(String, String)> = translated.into_iter().collect();
+            Ok(parsed) => {
+                let pairs: Vec<(String, String)> = parsed.translations.into_iter().collect();
                 if let Err(e) = batch_update_region_translations(db, pairs, false) {
                     let _ = update_page_translate_result(db, page.id.clone(), BranchState::Failed, Some(format!("写回译文失败: {e}")));
                     return Err(e);
                 }
-                update_page_translate_result(db, page.id.clone(), BranchState::Done, None)
+                let warn = (!parsed.missing_indices.is_empty()).then(|| {
+                    format!("部分气泡漏翻已保留原文（共 {} 处，可重试补翻）", parsed.missing_indices.len())
+                });
+                update_page_translate_result(db, page.id.clone(), BranchState::Done, warn)
             }
             Err(e) => {
                 let _ = update_page_translate_result(db, page.id.clone(), BranchState::Failed, Some(format!("翻译失败: {e}")));

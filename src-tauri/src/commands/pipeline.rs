@@ -96,8 +96,9 @@ pub async fn run_page_pipeline(
     provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
     let branch = match only_branch.as_deref() {
+        None | Some("") => None,
         Some("inpaint") => Some(OnlyBranch::Inpaint),
-        _ => None,
+        Some(other) => return Err(AppError::Validation(format!("无效的分支参数 only_branch: {other}"))),
     };
     execute_pipeline_run(
         &app,
@@ -159,8 +160,15 @@ pub async fn retranslate_region(
 }
 
 #[tauri::command]
-pub fn release_vram(state: State<'_, AppState>) {
-    state.engine_hub.release_vram();
+pub async fn release_vram(state: State<'_, AppState>) -> AppResult<()> {
+    let _guard = state
+        .pipeline_lock
+        .try_lock()
+        .map_err(|_| AppError::Validation("流水线正在运行中，请先停止后再释放显存".to_string()))?;
+    let hub = state.engine_hub.clone();
+    tauri::async_runtime::spawn_blocking(move || hub.release_vram())
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))
 }
 
 #[tauri::command]

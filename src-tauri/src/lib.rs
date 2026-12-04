@@ -11,6 +11,8 @@ mod tests;
 #[cfg(test)]
 mod tests_audit_round3;
 #[cfg(test)]
+mod tests_audit_round4;
+#[cfg(test)]
 mod tests_phase1_2_audit;
 #[cfg(test)]
 mod tests_phase2;
@@ -62,7 +64,9 @@ pub fn run() {
         Ok(d) => Arc::new(d),
         Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法打开 SQLite 数据库: {e}")),
     };
-    let _ = recover_interrupted_pages(&db);
+    if let Err(e) = recover_interrupted_pages(&db) {
+        eprintln!("[startup] 恢复上次中断残留页面状态失败: {e}");
+    }
 
     let model_registry = Arc::new(RwLock::new(Vec::new()));
     let reg_bg = model_registry.clone();

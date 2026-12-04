@@ -30,6 +30,7 @@ export function BackupSection({
   const [includeCache, setIncludeCache] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoringFile, setRestoringFile] = useState<string | null>(null);
+  const [deletingFile, setDeletingFile] = useState<string | null>(null);
 
   const handleCreate = async () => {
     setBusy(true);
@@ -47,6 +48,18 @@ export function BackupSection({
     setBusy(true);
     try {
       await onRestoreBackup(target);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingFile) return;
+    const target = deletingFile;
+    setDeletingFile(null);
+    setBusy(true);
+    try {
+      await onDeleteBackup(target);
     } finally {
       setBusy(false);
     }
@@ -114,7 +127,7 @@ export function BackupSection({
                   size="sm"
                   variant="ghost"
                   disabled={busy}
-                  onClick={() => void onDeleteBackup(b.filename)}
+                  onClick={() => setDeletingFile(b.filename)}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
                   删除
@@ -138,6 +151,17 @@ export function BackupSection({
         destructive
         onConfirm={handleConfirmRestore}
         onCancel={() => setRestoringFile(null)}
+      />
+
+      <ConfirmDialog
+        open={deletingFile !== null}
+        title="确认删除该备份？"
+        description={deletingFile ? `将永久删除备份文件 ${deletingFile}，此操作不可撤销。` : ''}
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        destructive
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeletingFile(null)}
       />
     </Card>
   );

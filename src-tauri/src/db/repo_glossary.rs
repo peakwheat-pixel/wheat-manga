@@ -107,26 +107,26 @@ pub fn delete_glossary_term(db: &DbManager, id: String) -> AppResult<()> {
     })
 }
 
-/// 批量确认自动提取的书籍术语（去除 auto 前缀使其进入翻译硬约束）
+/// 批量确认自动提取的书籍术语（严格区分大小写，不误伤人工备注 'Auto: ...'）
 pub fn confirm_book_auto_glossary(db: &DbManager, book_id: String) -> AppResult<usize> {
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
         let affected = conn.execute(
             "UPDATE glossary_terms
-             SET note = CASE WHEN note = 'auto' THEN NULL WHEN note LIKE 'auto: %' THEN substr(note, 7) ELSE note END,
+             SET note = CASE WHEN note = 'auto' THEN NULL WHEN substr(note, 1, 6) = 'auto: ' THEN substr(note, 7) ELSE note END,
                  updated_at = ?2
-             WHERE book_id = ?1 AND (note = 'auto' OR note LIKE 'auto:%')",
+             WHERE book_id = ?1 AND (note = 'auto' OR substr(note, 1, 5) = 'auto:')",
             params![book_id, now],
         )?;
         Ok(affected)
     })
 }
 
-/// 丢弃所有尚未确认的自动提取书籍术语
+/// 丢弃所有尚未确认的自动提取书籍术语（严格区分大小写）
 pub fn discard_book_auto_glossary(db: &DbManager, book_id: String) -> AppResult<usize> {
     db.write(move |conn| {
         let affected = conn.execute(
-            "DELETE FROM glossary_terms WHERE book_id = ?1 AND (note = 'auto' OR note LIKE 'auto:%')",
+            "DELETE FROM glossary_terms WHERE book_id = ?1 AND (note = 'auto' OR substr(note, 1, 5) = 'auto:')",
             params![book_id],
         )?;
         Ok(affected)

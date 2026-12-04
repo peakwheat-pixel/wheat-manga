@@ -1,23 +1,27 @@
 use crate::ai::traits::{ImageBuffer, MaskBuffer};
 use crate::error::AppResult;
 
-// 启用 cuDNN 后不再分配 im2col 巨型临时缓冲，常规漫画页（<= 3MP）可直接整图保留全局 FFT 上下文；
-// 未启用 cuda/cudnn 时按 384x384 分块，im2col 末层 7x7 缓冲仅约 1.71 GiB（<= 2 GiB）
-#[cfg(feature = "cuda")]
-pub const TILE_SIZE: u32 = 1536;
-#[cfg(feature = "cuda")]
-pub const OVERLAP: u32 = 256;
-#[cfg(feature = "cuda")]
-pub const SAFE_MAX_PIXELS: u64 = 3_000_000;
-
-#[cfg(not(feature = "cuda"))]
-pub const TILE_SIZE: u32 = 384;
-#[cfg(not(feature = "cuda"))]
-pub const OVERLAP: u32 = 96;
-#[cfg(not(feature = "cuda"))]
-pub const SAFE_MAX_PIXELS: u64 = 150_000;
+#[cfg(all(feature = "cuda", not(feature = "cudnn")))]
+compile_error!("启用 cuda 时必须同时启用 cudnn，避免 1536 分块走 im2col 导致巨额显存分配");
 
 pub const IM2COL_FALLBACK_TILE: u32 = 384;
+
+// 启用 cuDNN 后不再分配 im2col 巨型临时缓冲，常规漫画页（<= 3MP）可直接整图保留全局 FFT 上下文；
+// 未启用 cudnn 时按 IM2COL_FALLBACK_TILE(384) 分块，im2col 末层 7x7 缓冲仅约 1.71 GiB（<= 2 GiB）
+#[cfg(feature = "cudnn")]
+pub const TILE_SIZE: u32 = 1536;
+#[cfg(feature = "cudnn")]
+pub const OVERLAP: u32 = 256;
+#[cfg(feature = "cudnn")]
+pub const SAFE_MAX_PIXELS: u64 = 3_000_000;
+
+#[cfg(not(feature = "cudnn"))]
+pub const TILE_SIZE: u32 = IM2COL_FALLBACK_TILE;
+#[cfg(not(feature = "cudnn"))]
+pub const OVERLAP: u32 = 96;
+#[cfg(not(feature = "cudnn"))]
+pub const SAFE_MAX_PIXELS: u64 = 150_000;
+
 const STEP: u32 = TILE_SIZE - OVERLAP;
 
 /// 计算末层 7x7 (c_in=64) im2col 临时缓冲字节数，用于显存预算静态校验

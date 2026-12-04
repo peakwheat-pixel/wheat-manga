@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use ort::environment::Environment;
@@ -9,6 +10,7 @@ use crate::error::{AppError, AppResult};
 
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
 static RUNTIME_CUDA: OnceLock<RwLock<RuntimeCudaStatus>> = OnceLock::new();
+static CUDA_PROBED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeCudaStatus {
@@ -39,6 +41,7 @@ fn status_lock() -> &'static RwLock<RuntimeCudaStatus> {
 }
 
 pub fn record_ort_cuda_state(ready: bool, err: Option<String>) {
+    CUDA_PROBED.store(true, Ordering::Relaxed);
     let mut g = status_lock().write().unwrap_or_else(|e| e.into_inner());
     g.ort_ready = ready;
     if let Some(e) = err {
@@ -48,6 +51,7 @@ pub fn record_ort_cuda_state(ready: bool, err: Option<String>) {
 }
 
 pub fn record_candle_cuda_state(ready: bool, err: Option<String>) {
+    CUDA_PROBED.store(true, Ordering::Relaxed);
     let mut g = status_lock().write().unwrap_or_else(|e| e.into_inner());
     g.candle_ready = ready;
     if let Some(e) = err {
@@ -72,7 +76,7 @@ fn refresh_cuda_message(st: &mut RuntimeCudaStatus) {
     }
 }
 
-/// 运行时实时探针：不伪报编译期特性，结合 ORT EP 与 Candle CUDA 实际可用状态返回真实状态
+/// 运行时实时探针：仅首次调用执行实际 GPU 探测并缓存，避免重复初始化 CUDA 阻塞主线程
 pub fn probe_runtime_cuda_status() -> RuntimeCudaStatus {
     #[cfg(not(feature = "cuda"))]
     {
@@ -80,6 +84,9 @@ pub fn probe_runtime_cuda_status() -> RuntimeCudaStatus {
     }
     #[cfg(feature = "cuda")]
     {
+        if CUDA_PROBED.swap(true, Ordering::AcqRel) {
+            return status_lock().read().unwrap_or_else(|e| e.into_inner()).clone();
+        }
         use ort::ep::{ExecutionProvider, CUDA};
         let ort_ok = CUDA::is_available().unwrap_or(false);
         let candle_ok = candle_core::Device::new_cuda(0).is_ok();

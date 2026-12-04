@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use reqwest::Client;
@@ -5,9 +6,10 @@ use reqwest::Client;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::glossary::filter_confirmed_glossary;
 use crate::ai::registry::ModelPluginInfo;
-use crate::ai::traits::InpaintStrategy;
+use crate::ai::traits::{DetectedRegion, InpaintStrategy};
 use crate::ai::translate::{translate_page_bubbles, LlmEndpointConfig, TranslateBubbleInput};
 use crate::db::models::PromptTemplateItem;
+use crate::db::models_pipeline::RegionItem;
 use crate::db::repo_regions::{
     get_region, list_page_regions, update_page_clean_path_only, update_page_inpaint_done,
     update_region_translation,
@@ -17,6 +19,27 @@ use crate::error::{AppError, AppResult};
 use crate::media::reader::read_page_raw;
 use crate::pipeline::mask_utils::{decode_rgb_image, run_page_inpaint, PageInpaintJob};
 use crate::security::credentials;
+
+pub(crate) fn match_rle_to_saved_regions(
+    detected: &[DetectedRegion],
+    saved: &[RegionItem],
+) -> HashMap<String, Vec<u8>> {
+    let mut map = HashMap::new();
+    for r in saved {
+        let mut best: Option<(f64, &Vec<u8>)> = None;
+        for d in detected {
+            let Some(ref rle) = d.mask_rle else { continue };
+            let dx = (d.bbox[0] as f64 - r.bbox_x).abs() + (d.bbox[1] as f64 - r.bbox_y).abs();
+            if dx < 0.015 && best.is_none_or(|(b, _)| dx < b) {
+                best = Some((dx, rle));
+            }
+        }
+        if let Some((_, rle)) = best {
+            map.insert(r.id.clone(), rle.clone());
+        }
+    }
+    map
+}
 
 pub fn resolve_llm_config(db: &DbManager, provider_id: Option<&str>) -> AppResult<LlmEndpointConfig> {
     let settings = repo_settings::get_all_settings(db)?;
@@ -165,8 +188,13 @@ pub async fn retranslate_single_region(
     let glossary = filter_confirmed_glossary(&raw_glossary);
     let client = Client::new();
     let input = vec![TranslateBubbleInput { id: target.id.clone(), index: 0, source_text: target.source_text.clone() }];
-    let map = translate_page_bubbles(&client, &cfg, &template, &glossary, &[], &input, None).await?;
-    let translated = map.get(&target.id).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    let parsed = translate_page_bubbles(&client, &cfg, &template, &glossary, &[], &input, None).await?;
+    let translated = parsed
+        .translations
+        .get(&target.id)
+        .filter(|_| parsed.missing_indices.is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Validation("模型未返回该气泡的有效译文，已保留原译文".to_string()))?;
     update_region_translation(db, target.id, translated.clone(), true)?;
     Ok(translated)

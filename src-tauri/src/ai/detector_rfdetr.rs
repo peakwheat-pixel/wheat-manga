@@ -94,21 +94,17 @@ impl RfDetrDetector {
             .run(ort::inputs![input_val])
             .map_err(|e| AppError::Validation(format!("检测推理失败: {e}")))?;
 
-        let dets = outputs
-            .get("dets")
-            .unwrap_or(&outputs[0])
-            .try_extract_array::<f32>()
-            .map_err(|e| AppError::Validation(format!("提取 dets 失败: {e}")))?;
-        let labels = outputs
-            .get("labels")
-            .unwrap_or(&outputs[1])
-            .try_extract_array::<f32>()
-            .map_err(|e| AppError::Validation(format!("提取 labels 失败: {e}")))?;
-        let masks = outputs
-            .get("masks")
-            .unwrap_or(&outputs[2])
-            .try_extract_array::<f32>()
-            .map_err(|e| AppError::Validation(format!("提取 masks 失败: {e}")))?;
+        let extract_f32 = |name: &str, idx: usize| {
+            let val = outputs
+                .get(name)
+                .or_else(|| (idx < outputs.len()).then(|| &outputs[idx]))
+                .ok_or_else(|| AppError::Validation(format!("RF-DETR 缺少输出 `{name}` (#{idx})")))?;
+            val.try_extract_array::<f32>()
+                .map_err(|e| AppError::Validation(format!("提取 {name} 失败: {e}")))
+        };
+        let dets = extract_f32("dets", 0)?;
+        let labels = extract_f32("labels", 1)?;
+        let masks = extract_f32("masks", 2)?;
         let mask_h = masks.shape().get(2).copied().unwrap_or(288).max(1);
         let mask_w = masks.shape().get(3).copied().unwrap_or(288).max(1);
 

@@ -77,7 +77,7 @@ pub fn update_page_translate_result(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let (final_status, err_stage) = derive_branch_outcome(&tr_str, &inp_status);
-        let merged_err = merge_branch_error(error_msg, inp_status == "failed", old_err);
+        let merged_err = merge_branch_error(true, error_msg, inp_status == "failed", old_err);
         tx.execute(
             "UPDATE pages SET status = ?1, translate_status = ?2, error_stage = ?3, error_message = ?4, updated_at = ?5 WHERE id = ?6",
             params![final_status, tr_str, err_stage, merged_err, now, page_id],
@@ -105,7 +105,7 @@ pub fn update_page_inpaint_result(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let (final_status, err_stage) = derive_branch_outcome(&tr_status, &inp_str);
-        let merged_err = merge_branch_error(error_msg, tr_status == "failed", old_err);
+        let merged_err = merge_branch_error(false, error_msg, tr_status == "failed", old_err);
         tx.execute(
             "UPDATE pages
              SET status = ?1, inpaint_status = ?2, clean_image_path = COALESCE(?3, clean_image_path),
@@ -118,13 +118,28 @@ pub fn update_page_inpaint_result(
     })
 }
 
-fn merge_branch_error(cur_err: Option<String>, other_failed: bool, old_err: Option<String>) -> Option<String> {
-    match (cur_err, other_failed, old_err) {
-        (Some(a), true, Some(b)) if a != b => Some(format!("{b} | {a}")),
-        (Some(a), _, _) => Some(a),
-        (None, true, b) => b,
-        (None, false, _) => None,
+fn merge_branch_error(is_translate: bool, cur_err: Option<String>, other_failed: bool, old_err: Option<String>) -> Option<String> {
+    let mut parts: Vec<String> = old_err
+        .unwrap_or_default()
+        .split(" | ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            let own = if is_translate {
+                s.starts_with("翻译失败") || s.contains("漏翻") || s.starts_with("写回译文失败")
+            } else {
+                s.starts_with("擦除失败")
+            };
+            !own && (other_failed || s.contains("漏翻"))
+        })
+        .map(ToString::to_string)
+        .collect();
+    if let Some(cur) = cur_err.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if !parts.contains(&cur) {
+            parts.push(cur);
+        }
     }
+    (!parts.is_empty()).then(|| parts.join(" | "))
 }
 
 /// 保留用于整页汇总更新与单元测试验证
@@ -198,7 +213,7 @@ pub fn recover_interrupted_pages(db: &DbManager) -> AppResult<usize> {
              SET status = 'failed',
                  translate_status = CASE WHEN translate_status = 'pending' THEN 'failed' ELSE translate_status END,
                  inpaint_status = CASE WHEN inpaint_status = 'pending' THEN 'failed' ELSE inpaint_status END,
-                 error_stage = COALESCE(error_stage, 'interrupted'),
+                 error_stage = CASE status WHEN 'detected' THEN 'ocr' ELSE COALESCE(error_stage, 'interrupted') END,
                  error_message = COALESCE(error_message, '上次运行异常中断，可一键重跑失败页'),
                  updated_at = ?1
              WHERE status IN ('detected', 'ocr_done', 'translated', 'inpainted')",
