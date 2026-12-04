@@ -36,7 +36,7 @@ pub fn build_ort_session(model_path: &Path, cuda_mem_limit_bytes: usize) -> AppR
         let cuda_ep = CUDA::default()
             .with_memory_limit(cuda_mem_limit_bytes)
             .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
-            .with_tf32(true)
+            .with_tf32(false)
             .build();
         if let Ok(b) = builder.clone().with_execution_providers([cuda_ep]) {
             builder = b;

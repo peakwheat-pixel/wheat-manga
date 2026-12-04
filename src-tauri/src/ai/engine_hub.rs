@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::ai::detector_rfdetr::RfDetrDetector;
+use crate::ai::detector_rtdetr::RtDetrDetector;
 use crate::ai::inpaint_lama::CandleLamaInpainter;
 use crate::ai::ocr_hayai::HayaiOcr;
 use crate::ai::registry::ModelPluginInfo;
@@ -113,8 +114,9 @@ impl EngineHub {
         })?;
         get_or_load_by_id(&self.detector, &info.id, "检测缓存锁异常", || match info.arch.as_str() {
             "rfdetr_seg" => Ok(Arc::new(RfDetrDetector::load_from_plugin(info)?)),
+            "rtdetr_v2" => Ok(Arc::new(RtDetrDetector::load_from_plugin(info)?)),
             other => Err(AppError::Validation(format!(
-                "暂不支持检测架构 `{other}`（当前内置支持 rfdetr_seg）"
+                "暂不支持检测架构 `{other}`（当前内置支持 rfdetr_seg / rtdetr_v2）"
             ))),
         })
     }
@@ -133,6 +135,7 @@ impl EngineHub {
             m.arch.starts_with("hayai")
         })?;
         get_or_load_by_id(&self.ocr, &info.id, "OCR 缓存锁异常", || match info.arch.as_str() {
+            "hayai_v2_7" => Ok(Arc::new(crate::ai::ocr_hayai_v27::HayaiOcrV27::load_from_plugin(info)?)),
             a if a.starts_with("hayai") => Ok(Arc::new(HayaiOcr::load_from_plugin(info)?)),
             other => Err(AppError::Validation(format!("暂不支持 OCR 架构 `{other}`"))),
         })

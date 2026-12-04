@@ -187,14 +187,21 @@ fn test_real_gpu_models_smoke() {
     let img = ImageBuffer { width: 256, height: 256, rgb };
 
     let t0 = Instant::now();
-    let det = hub.get_detector(&registry).unwrap();
-    let _det_res = det.detect(&img, "ja").unwrap();
-    println!("REAL_DETECTOR_MS={}", t0.elapsed().as_millis());
+    let det_rf = hub.get_detector_with_pref(&registry, Some("rfdetr-seg-2xl")).unwrap();
+    let _det_res = det_rf.detect(&img, "ja").unwrap();
+    println!("REAL_RFDETR_MS={}", t0.elapsed().as_millis());
+    hub.release_detector();
+
+    let t0_rt = Instant::now();
+    let det_rt = hub.get_detector_with_pref(&registry, Some("rtdetr-v2")).unwrap();
+    let _rt_res = det_rt.detect(&img, "ja").unwrap();
+    println!("REAL_RTDETR_MS={}", t0_rt.elapsed().as_millis());
+    hub.release_detector();
 
     let t1 = Instant::now();
-    let ocr = hub.get_ocr(&registry).unwrap();
+    let ocr = hub.get_ocr_with_pref(&registry, Some("hayai-v2.7-onnx")).unwrap();
     let _ocr_res = ocr.recognize_batch(&[img.clone()], "ja").unwrap();
-    println!("REAL_OCR_MS={}", t1.elapsed().as_millis());
+    println!("REAL_OCR_V27_MS={}", t1.elapsed().as_millis());
 
     let mut mask = vec![0u8; 256 * 256];
     for y in 100..140 {

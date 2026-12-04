@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use image::{imageops::FilterType, RgbImage};
+use image::RgbImage;
 use ndarray::Array4;
 use ort::session::Session;
 use ort::value::TensorRef;
@@ -64,7 +64,7 @@ impl RfDetrDetector {
             return Err(AppError::NotFound(format!("未找到检测模型权重: {}", onnx_path.display())));
         }
         // 注：RF-DETR 2XL 单层 Softmax workspace 实测峰值约 2.04GB，配额设 6.2GB 以防 BFCArena OOM，并在 OCR 前释放
-        let session = build_ort_session(onnx_path, 6_200_000_000)?;
+        let session = build_ort_session(onnx_path, 7_200_000_000)?;
         Ok(Self {
             session: Mutex::new(session),
             input_size,
@@ -77,13 +77,13 @@ impl RfDetrDetector {
 
     fn infer_tile(&self, tile_rgb: &RgbImage, tile_y_offset: f32, tile_y_scale: f32) -> AppResult<Vec<RawCandidate>> {
         let sz = self.input_size as usize;
-        let resized = image::imageops::resize(tile_rgb, self.input_size, self.input_size, FilterType::Triangle);
+        let resized_f32 = crate::ai::resize_util::resize_rgb_bilinear_aa_f32(tile_rgb, self.input_size, self.input_size);
         let mut tensor = Array4::<f32>::zeros((1, 3, sz, sz));
         for y in 0..sz {
             for x in 0..sz {
-                let p = resized.get_pixel(x as u32, y as u32).0;
+                let off = (y * sz + x) * 3;
                 for c in 0..3 {
-                    tensor[[0, c, y, x]] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
+                    tensor[[0, c, y, x]] = (resized_f32[off + c] - MEAN[c]) / STD[c];
                 }
             }
         }

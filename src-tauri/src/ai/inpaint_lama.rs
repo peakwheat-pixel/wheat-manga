@@ -182,6 +182,12 @@ impl CandleLamaInpainter {
 
 impl InpaintEngine for CandleLamaInpainter {
     fn inpaint(&self, rgb: &ImageBuffer, mask: &MaskBuffer) -> AppResult<ImageBuffer> {
+        crate::ai::inpaint_tiling::run_tiled_inpaint(rgb, mask, |t, m| self.inpaint_single(t, m))
+    }
+}
+
+impl CandleLamaInpainter {
+    fn inpaint_single(&self, rgb: &ImageBuffer, mask: &MaskBuffer) -> AppResult<ImageBuffer> {
         let w = rgb.width as usize;
         let h = rgb.height as usize;
         if w == 0 || h == 0 || rgb.width != mask.width || rgb.height != mask.height {

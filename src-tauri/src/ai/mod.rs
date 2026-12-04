@@ -1,13 +1,17 @@
 pub mod color;
 pub mod detector_post;
 pub mod detector_rfdetr;
+pub mod detector_rtdetr;
 pub mod engine_hub;
 pub mod glossary;
 pub mod inpaint_lama;
 pub mod inpaint_lama_ffc;
+pub mod inpaint_tiling;
 pub mod ocr_hayai;
+pub mod ocr_hayai_v27;
 pub mod ocr_rope;
 pub mod ort_util;
 pub mod registry;
+pub mod resize_util;
 pub mod traits;
 pub mod translate;

@@ -186,3 +186,59 @@ fn test_local_crop_inpaint_preserves_locked_pixels_and_utf8_preview() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn test_hayai_v27_naflex_and_resize_parity() {
+    use crate::ai::inpaint_tiling::axis_windows;
+    use crate::ai::ocr_hayai_v27::naflex_target_size;
+    use crate::ai::resize_util::resize_rgb_bilinear_aa_f32;
+    use image::RgbImage;
+
+    let (th, tw, nh, nw) = naflex_target_size(55, 60, 384, 16, 64, 4.0);
+    assert_eq!((th % 16, tw % 16), (0, 0));
+    assert!((64..=384).contains(&(nh * nw)), "patch 数超出范围: {}", nh * nw);
+
+    let (lth, ltw, lnh, lnw) = naflex_target_size(600, 120, 384, 16, 64, 4.0);
+    assert!(lth > ltw && lnh * lnw <= 384 && lnh * lnw >= 64);
+
+    let flat = RgbImage::from_raw(12, 8, vec![128_u8; 12 * 8 * 3]).unwrap();
+    let aa = resize_rgb_bilinear_aa_f32(&flat, 4, 4);
+    assert_eq!(aa.len(), 4 * 4 * 3);
+    assert!((aa[0] - 128.0 / 255.0).abs() < 1e-5);
+
+    let wins = axis_windows(3321);
+    assert!(wins.len() >= 4 && wins[0].0 == 0 && wins.last().unwrap().1 == 3321);
+    for pair in wins.windows(2) {
+        assert!(pair[0].1 > pair[1].0, "相邻切片必须有重叠防接缝");
+    }
+}
+
+#[test]
+fn test_rtdetr_plugin_manifest_mapping() {
+    use crate::ai::detector_rtdetr::RtDetrDetector;
+    use crate::ai::registry::ModelPluginInfo;
+
+    let dummy = ModelPluginInfo {
+        id: "missing-rtdetr".into(),
+        name: "Missing".into(),
+        task: "detector".into(),
+        backend: "ort".into(),
+        arch: "rtdetr_v2".into(),
+        languages: vec!["ja".into()],
+        dir_path: "nonexistent_rtdetr_dir".into(),
+        weights_ready: false,
+        sha256_verified: None,
+        total_bytes: 0,
+        input: None,
+        defaults: None,
+        error: Some("missing".into()),
+    };
+    assert!(RtDetrDetector::load_from_plugin(&dummy).is_err());
+
+    if let Ok(paths) = AppPaths::resolve_default() {
+        let reg = crate::ai::registry::scan_models_dir(&paths.models_dir).unwrap_or_default();
+        if let Some(p) = reg.iter().find(|m| m.id == "rtdetr-v2") {
+            assert!(p.weights_ready && p.arch == "rtdetr_v2");
+        }
+    }
+}

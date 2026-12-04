@@ -1,130 +1,143 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use image::RgbImage;
+use image::{GrayImage, RgbImage};
 use new_manga_v2_lib::ai::color::analyze_region_style;
 use new_manga_v2_lib::ai::engine_hub::EngineHub;
 use new_manga_v2_lib::ai::registry::scan_models_dir;
-use new_manga_v2_lib::ai::traits::{ImageBuffer, InpaintStrategy};
+use new_manga_v2_lib::ai::traits::{DetectedRegion, ImageBuffer, MaskBuffer};
 use new_manga_v2_lib::db::models_pipeline::RegionItem;
 use new_manga_v2_lib::db::paths::AppPaths;
 use new_manga_v2_lib::pipeline::mask_utils::{build_region_mask, crop_region_rgb, decode_rgb_image};
 use serde_json::json;
 
-/// 开发期模型对拍导出工具（绝不打入发行包）：导出每页 regions.json、clean.png 与 timing.json
+fn is_image_file(p: &Path) -> bool {
+    p.is_file()
+        && p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+struct StagedPage {
+    stem: String,
+    lang: String,
+    raw: ImageBuffer,
+    regions: Vec<DetectedRegion>,
+    mask: MaskBuffer,
+    det_ms: u128,
+    ocr_ms: u128,
+}
+
+/// 开发期模型对拍导出工具（绝不打入发行包）：三阶段显存隔离导出 regions.json、mask.png、clean.png 与 timing.json
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!("用法: cargo run --manifest-path src-tauri/Cargo.toml --features cuda --example model_bench_export -- <输入图目录> <输出目录> [ja|ko|auto]");
+    let mut pos = Vec::new();
+    let (mut det_pref, mut ocr_pref) = (None::<String>, None::<String>);
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--detector" if idx + 1 < args.len() => { det_pref = Some(args[idx + 1].clone()); idx += 2; }
+            "--ocr" if idx + 1 < args.len() => { ocr_pref = Some(args[idx + 1].clone()); idx += 2; }
+            val => { pos.push(val.to_string()); idx += 1; }
+        }
+    }
+    if pos.len() < 2 {
+        eprintln!("用法: cargo run --release --manifest-path src-tauri/Cargo.toml --features cuda --example model_bench_export -- [--detector ID] [--ocr ID] <输入目录> <输出目录> [ja|ko|auto]");
         std::process::exit(2);
     }
-    let in_dir = PathBuf::from(&args[1]);
-    let out_dir = PathBuf::from(&args[2]);
-    let lang = args.get(3).map(String::as_str).unwrap_or("ja");
+    let (in_dir, out_dir) = (PathBuf::from(&pos[0]), PathBuf::from(&pos[1]));
+    let default_lang = pos.get(2).map(String::as_str).unwrap_or("ja");
 
     let paths = AppPaths::resolve_default()?;
     let registry = scan_models_dir(&paths.models_dir)?;
     let hub = EngineHub::new();
 
-    for entry in fs::read_dir(&in_dir)? {
-        let p = entry?.path();
-        if !p.is_file() {
-            continue;
+    let mut files: Vec<PathBuf> = fs::read_dir(&in_dir)?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| is_image_file(p))
+        .collect();
+    files.sort();
+
+    // 阶段 A：批量检测并立即释放 7.2GB 检测池
+    let mut pages = Vec::with_capacity(files.len());
+    {
+        let detector = hub.get_detector_with_pref(&registry, det_pref.as_deref())?;
+        for p in &files {
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("page").to_string();
+            let lang = if stem.starts_with("kr_") { "ko" } else { default_lang }.to_string();
+            let raw = decode_rgb_image(&fs::read(p)?)?;
+            let t0 = Instant::now();
+            let regions = detector.detect(&raw, &lang)?;
+            let det_ms = t0.elapsed().as_millis();
+            let mask = build_mask_for_page(&stem, &raw, &regions);
+            pages.push(StagedPage { stem, lang, raw, regions, mask, det_ms, ocr_ms: 0 });
         }
-        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("page");
-        let case_dir = out_dir.join(stem);
-        fs::create_dir_all(&case_dir)?;
+    }
+    hub.release_detector();
 
-        let raw = decode_rgb_image(&fs::read(&p)?)?;
-        let t0 = Instant::now();
-        let regions = hub.get_detector(&registry)?.detect(&raw, lang)?;
-        let det_ms = t0.elapsed().as_millis();
+    // 阶段 B：批量 OCR 并落盘 regions.json 与 mask.png，完成后释放 3GB ORT OCR 池
+    {
+        let ocr = hub.get_ocr_with_pref(&registry, ocr_pref.as_deref())?;
+        for page in &mut pages {
+            let case_dir = out_dir.join(&page.stem);
+            fs::create_dir_all(&case_dir)?;
+            let t1 = Instant::now();
+            let crops: Vec<_> = page.regions.iter().map(|r| crop_region_rgb(&page.raw, r.bbox, 6)).collect();
+            let texts = if crops.is_empty() { Vec::new() } else { ocr.recognize_batch(&crops, &page.lang)? };
+            page.ocr_ms = t1.elapsed().as_millis();
 
-        let t1 = Instant::now();
-        let crops: Vec<_> = regions.iter().map(|r| crop_region_rgb(&raw, r.bbox, 6)).collect();
-        let texts = if crops.is_empty() { Vec::new() } else { hub.get_ocr(&registry)?.recognize_batch(&crops, lang)? };
-        let ocr_ms = t1.elapsed().as_millis();
-
-        let json_rows: Vec<_> = regions
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let style = analyze_region_style(&raw, r.bbox, lang);
+            let rows: Vec<_> = page.regions.iter().enumerate().map(|(i, r)| {
+                let style = analyze_region_style(&page.raw, r.bbox, &page.lang);
                 json!({
-                    "index": i,
-                    "bbox": r.bbox,
-                    "polygon": r.polygon,
-                    "in_bubble": r.in_bubble,
-                    "is_sfx": r.is_sfx,
-                    "confidence": r.confidence,
+                    "index": i, "bbox": r.bbox, "polygon": r.polygon,
+                    "in_bubble": r.in_bubble, "is_sfx": r.is_sfx, "confidence": r.confidence,
                     "source_text": texts.get(i).cloned().unwrap_or_default(),
-                    "text_color": style.text_color,
-                    "bg_color": style.bg_color,
+                    "text_color": style.text_color, "bg_color": style.bg_color,
                 })
-            })
-            .collect();
-        fs::write(case_dir.join("regions.json"), serde_json::to_string_pretty(&json_rows)?)?;
+            }).collect();
+            fs::write(case_dir.join("regions.json"), serde_json::to_string_pretty(&rows)?)?;
+            if let Some(mimg) = GrayImage::from_raw(page.mask.width, page.mask.height, page.mask.data.clone()) {
+                mimg.save(case_dir.join("mask.png"))?;
+            }
+        }
+    }
+    hub.release_vram();
 
+    // 阶段 C：独占显存运行 Candle LaMa 擦除并落盘 clean.png 与 timing.json
+    let inpainter = hub.get_inpainter(&registry)?;
+    for page in pages {
+        let case_dir = out_dir.join(&page.stem);
         let t2 = Instant::now();
-        let mock_items: Vec<RegionItem> = regions
-            .iter()
-            .enumerate()
-            .map(|(i, r)| RegionItem {
-                id: format!("r{i}"),
-                page_id: stem.to_string(),
-                sort_order: i as i64,
-                panel_index: r.panel_index.map(|v| v as i64),
-                bbox_x: r.bbox[0] as f64,
-                bbox_y: r.bbox[1] as f64,
-                bbox_w: r.bbox[2] as f64,
-                bbox_h: r.bbox[3] as f64,
-                polygon_json: r.polygon.as_ref().and_then(|poly| serde_json::to_string(poly).ok()),
-                in_bubble: r.in_bubble,
-                is_sfx: r.is_sfx,
-                source_text: String::new(),
-                translated_text: String::new(),
-                font_family: None,
-                font_size: None,
-                writing_mode: "vertical".into(),
-                text_color: "#000000".into(),
-                stroke_color: None,
-                bg_color: None,
-                stroke_width: 0.0,
-                rotation: 0.0,
-                line_height: 1.25,
-                letter_spacing: 0.0,
-                text_align: "center".into(),
-                style_json: "{}".into(),
-                inpaint_mode: "auto".into(),
-                translation_locked: false,
-                inpaint_locked: false,
-                region_locked: false,
-                manual_edited: false,
-                updated_at: String::new(),
-            })
-            .collect();
-        let refs: Vec<&RegionItem> = mock_items.iter().filter(|r| !r.is_sfx).collect();
-        let mask = build_region_mask(raw.width, raw.height, &refs, None, 5);
-        let clean: ImageBuffer = hub.get_inpainter(&registry)?.inpaint(&raw, &mask)?;
+        let clean = inpainter.inpaint(&page.raw, &page.mask)?;
         let lama_ms = t2.elapsed().as_millis();
-
-        let _ = InpaintStrategy::Lama;
         if let Some(img) = RgbImage::from_raw(clean.width, clean.height, clean.rgb) {
             img.save(case_dir.join("clean.png"))?;
         }
-        fs::write(
-            case_dir.join("timing.json"),
-            serde_json::to_string_pretty(&json!({
-                "det_ms": det_ms,
-                "ocr_ms": ocr_ms,
-                "lama_ms": lama_ms,
-                "total_ms": det_ms + ocr_ms + lama_ms
-            }))?,
-        )?;
-        println!("[{stem}] regions={} det={}ms ocr={}ms lama={}ms", regions.len(), det_ms, ocr_ms, lama_ms);
+        fs::write(case_dir.join("timing.json"), serde_json::to_string_pretty(&json!({
+            "det_ms": page.det_ms, "ocr_ms": page.ocr_ms, "lama_ms": lama_ms,
+            "total_ms": page.det_ms + page.ocr_ms + lama_ms
+        }))?)?;
+        println!("[{}] regions={} det={}ms ocr={}ms lama={}ms", page.stem, page.regions.len(), page.det_ms, page.ocr_ms, lama_ms);
     }
     hub.release_vram();
     Ok(())
+}
+
+fn build_mask_for_page(stem: &str, raw: &ImageBuffer, regions: &[DetectedRegion]) -> MaskBuffer {
+    let items: Vec<RegionItem> = regions.iter().enumerate().map(|(i, r)| RegionItem {
+        id: format!("r{i}"), page_id: stem.to_string(), sort_order: i as i64,
+        panel_index: r.panel_index.map(|v| v as i64),
+        bbox_x: r.bbox[0] as f64, bbox_y: r.bbox[1] as f64, bbox_w: r.bbox[2] as f64, bbox_h: r.bbox[3] as f64,
+        polygon_json: r.polygon.as_ref().and_then(|poly| serde_json::to_string(poly).ok()),
+        in_bubble: r.in_bubble, is_sfx: r.is_sfx, source_text: String::new(), translated_text: String::new(),
+        font_family: None, font_size: None, writing_mode: "vertical".into(), text_color: "#000000".into(),
+        stroke_color: None, bg_color: None, stroke_width: 0.0, rotation: 0.0, line_height: 1.25,
+        letter_spacing: 0.0, text_align: "center".into(), style_json: "{}".into(), inpaint_mode: "auto".into(),
+        translation_locked: false, inpaint_locked: false, region_locked: false, manual_edited: false,
+        updated_at: String::new(),
+    }).collect();
+    let refs: Vec<&RegionItem> = items.iter().filter(|r| !r.is_sfx).collect();
+    build_region_mask(raw.width, raw.height, &refs, None, 5)
 }

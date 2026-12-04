@@ -33,6 +33,7 @@ tools/model-bench/output/
 tools/model-bench/golden/
 tools/model-bench/golden_raw/
 tools/model-bench/rust_out/
+tools/model-bench/output/
 tools/model-bench/.venv/
 tools/model-bench/__pycache__/
 
