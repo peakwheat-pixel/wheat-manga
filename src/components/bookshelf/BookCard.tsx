@@ -1,4 +1,4 @@
-import { BookOpen, FolderSearch, Sparkles, Trash2 } from 'lucide-react';
+import { BookOpen, Download, FolderSearch, Sparkles, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -14,6 +14,7 @@ interface BookCardProps {
   onOpenReader: (bookId: string) => void;
   onUpdateOptions: (bookId: string, languageHint: LanguageHint, sfxPolicy: SfxPolicy) => void;
   onRevealSource: (bookId: string) => void;
+  onExportBook: (book: BookSummary) => void;
   onRequestDelete: (book: BookSummary) => void;
 }
 
@@ -32,6 +33,7 @@ export function BookCard({
   onOpenReader,
   onUpdateOptions,
   onRevealSource,
+  onExportBook,
   onRequestDelete,
 }: BookCardProps) {
   const coverSrc = nmBookCoverUrl(book.id);
@@ -104,6 +106,14 @@ export function BookCard({
             </Button>
           </div>
           <div className="flex gap-1">
+            <Button
+              size="icon"
+              variant="ghost"
+              title="所见即所得导出 (ZIP / PDF)"
+              onClick={() => onExportBook(book)}
+            >
+              <Download className="h-4 w-4" />
+            </Button>
             <Button
               size="icon"
               variant="ghost"

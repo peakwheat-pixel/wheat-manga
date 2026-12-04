@@ -204,3 +204,4 @@ export interface PipelineRunSummary {
 }
 
 export * from './types_workbench';
+export * from './types_export';

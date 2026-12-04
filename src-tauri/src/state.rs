@@ -6,6 +6,7 @@ use tokio::sync::Mutex;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::registry::ModelPluginInfo;
 use crate::db::DbManager;
+use crate::export::ExportManager;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -14,4 +15,5 @@ pub struct AppState {
     pub engine_hub: Arc<EngineHub>,
     pub pipeline_cancel: Arc<AtomicBool>,
     pub pipeline_lock: Arc<Mutex<()>>,
+    pub export_manager: Arc<ExportManager>,
 }

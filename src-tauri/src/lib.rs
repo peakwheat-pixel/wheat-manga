@@ -2,6 +2,7 @@ pub mod ai;
 pub mod commands;
 pub mod db;
 pub mod error;
+pub mod export;
 pub mod media;
 pub mod pipeline;
 pub mod security;
@@ -22,6 +23,8 @@ mod tests_phase2_fixes;
 mod tests_phase3_audit;
 #[cfg(test)]
 mod tests_phase3_workbench;
+#[cfg(test)]
+mod tests_phase4_export;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -82,6 +85,7 @@ pub fn run() {
         engine_hub: engine_hub.clone(),
         pipeline_cancel: Arc::new(AtomicBool::new(false)),
         pipeline_lock: pipeline_lock.clone(),
+        export_manager: Arc::new(export::ExportManager::new()),
     };
 
     if let Err(e) = tauri::Builder::default()
@@ -162,6 +166,12 @@ pub fn run() {
             commands::workbench::create_issue_marker,
             commands::workbench::update_issue_marker,
             commands::workbench::delete_issue_marker,
+            commands::export::begin_export_session,
+            commands::export::append_export_page,
+            commands::export::finalize_export_session,
+            commands::export::cancel_export_session,
+            commands::export::save_http_plugin_secret,
+            commands::export::delete_http_plugin_secret,
         ])
         .run(tauri::generate_context!())
     {

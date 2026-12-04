@@ -1,0 +1,167 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { save } from '@tauri-apps/plugin-dialog';
+import { Download } from 'lucide-react';
+import { Button } from '@/components/ui/Button';
+import { Select } from '@/components/ui/Input';
+import { rasterizePageToBytes } from '@/lib/pageRasterizer';
+import { api } from '@/lib/tauri';
+import type { BookSummary, ExportFormat, ExportImageFormat, FontItem } from '@/lib/types';
+
+interface ExportBookModalProps {
+  open: boolean;
+  book: BookSummary | null;
+  onClose: () => void;
+  onNotify: (kind: 'info' | 'error', text: string) => void;
+}
+
+/** 原生 <dialog> 所见即所得导出弹窗（遵循 modern-web-guidance: dialog） */
+export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookModalProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('zip');
+  const [imageFormat, setImageFormat] = useState<ExportImageFormat>('webp');
+  const [includeText, setIncludeText] = useState(true);
+  const [upscaleEnabled, setUpscaleEnabled] = useState(false);
+  const [hasUpscaler, setHasUpscaler] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
+  const cancelFlagRef = useRef(false);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open && !dlg.open) {
+      dlg.showModal();
+      void api.scanModels().then((list) => {
+        setHasUpscaler(list.some((m) => m.task === 'upscale' && m.weights_ready));
+      }).catch(() => undefined);
+    } else if (!open && dlg.open) {
+      dlg.close();
+    }
+  }, [open]);
+
+  const handleClose = () => {
+    const dlg = dialogRef.current;
+    if (dlg) dlg.returnValue = '';
+    if (!exporting) onClose();
+  };
+
+  const runExport = async () => {
+    if (!book || exporting) return;
+    const ext = exportFormat === 'pdf' ? 'pdf' : 'zip';
+    const picked = await save({
+      title: `导出 ${book.title}`,
+      defaultPath: `${book.title}.${ext}`,
+      filters: [{ name: exportFormat === 'pdf' ? '双层可检索 PDF' : 'ZIP 压缩包', extensions: [ext] }],
+    });
+    if (!picked) return;
+
+    setExporting(true);
+    cancelFlagRef.current = false;
+    let sessionId: string | null = null;
+    try {
+      setProgress('准备页面与字体...');
+      const [pages, fonts] = await Promise.all([api.listBookPages(book.id), api.listFonts()]);
+      if (pages.length === 0) throw new Error('当前书籍没有任何可导出页面');
+
+      sessionId = await api.beginExportSession({
+        book_id: book.id,
+        export_format: exportFormat,
+        image_format: imageFormat,
+        output_path: picked,
+        upscale_enabled: upscaleEnabled && hasUpscaler,
+      });
+
+      for (let i = 0; i < pages.length; i += 1) {
+        if (cancelFlagRef.current) throw new Error('导出已取消');
+        const p = pages[i];
+        setProgress(`正在光栅化并打包第 ${i + 1} / ${pages.length} 页...`);
+        const regions = await api.listPageRegions(p.id);
+        const { bytes, width, height } = await rasterizePageToBytes(
+          p, regions, fonts as FontItem[], imageFormat, includeText,
+        );
+        await api.appendExportPage(sessionId, i, p.id, width, height, bytes);
+      }
+
+      setProgress(exportFormat === 'pdf' ? '正在生成双层可检索 PDF...' : '正在封装 ZIP...');
+      const res = await api.finalizeExportSession(sessionId);
+      sessionId = null;
+      onNotify('info', `导出完成（${res.page_count} 页，${(res.total_bytes / 1024 / 1024).toFixed(2)} MB）：${res.output_path}`);
+      onClose();
+    } catch (err) {
+      if (sessionId) await api.cancelExportSession(sessionId).catch(() => undefined);
+      onNotify('error', String(err));
+    } finally {
+      setExporting(false);
+      setProgress(null);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      onCancel={(e) => { if (exporting) e.preventDefault(); }}
+      onClose={handleClose}
+      className="m-auto w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-[var(--ink)] shadow-xl"
+    >
+      <h1 id={titleId} className="text-base font-semibold text-[var(--ink)]">
+        所见即所得导出 · {book?.title ?? ''}
+      </h1>
+      <p className="mt-1 text-xs text-[var(--ink-muted)]">
+        复用工作台排版与外置字体光栅化成品，严格通过二进制通道传输（零 Base64）。
+      </p>
+
+      <div className="mt-4 space-y-3 text-xs">
+        <label className="block space-y-1">
+          <span className="font-medium text-[var(--ink-secondary)]">导出文件格式</span>
+          <Select disabled={exporting} value={exportFormat} onChange={(e) => setExportFormat(e.target.value as ExportFormat)}>
+            <option value="zip">单图打包 ZIP 归档（适合阅读器/分发）</option>
+            <option value="pdf">双层可检索 PDF（含透明中文检索层）</option>
+          </Select>
+        </label>
+
+        <label className="block space-y-1">
+          <span className="font-medium text-[var(--ink-secondary)]">图像编码质量</span>
+          <Select disabled={exporting} value={imageFormat} onChange={(e) => setImageFormat(e.target.value as ExportImageFormat)}>
+            <option value="webp">WebP（q=90，高画质小体积推荐）</option>
+            <option value="jpeg">JPEG（q=92，高兼容高质量）</option>
+            <option value="png">PNG（无损像素归档）</option>
+          </Select>
+        </label>
+
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" disabled={exporting} checked={includeText} onChange={(e) => setIncludeText(e.target.checked)} />
+          <span>叠加译文排版层（关闭则仅导出纯净擦除底图）</span>
+        </label>
+
+        <label className={`flex items-center gap-2 ${hasUpscaler ? 'cursor-pointer' : 'opacity-50'}`}>
+          <input type="checkbox" disabled={exporting || !hasUpscaler} checked={upscaleEnabled && hasUpscaler} onChange={(e) => setUpscaleEnabled(e.target.checked)} />
+          <span>启用超分模型放大（{hasUpscaler ? '已检测到可用超分插件' : '未检测到就绪超分插件，需放入 models/upscale/'}）</span>
+        </label>
+
+        {progress && (
+          <div className="rounded-md border border-blue-200 bg-[var(--accent-soft)] px-3 py-2 text-[var(--accent)]">
+            {progress}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-5 flex justify-end gap-2">
+        {exporting ? (
+          <Button type="button" variant="danger" onClick={() => { cancelFlagRef.current = true; }}>
+            中止导出
+          </Button>
+        ) : (
+          <Button type="button" variant="outline" autoFocus onClick={onClose}>
+            取消
+          </Button>
+        )}
+        <Button type="button" variant="primary" disabled={exporting || !book} onClick={() => void runExport()}>
+          <Download className="h-3.5 w-3.5" />
+          选择路径并导出
+        </Button>
+      </div>
+    </dialog>
+  );
+}

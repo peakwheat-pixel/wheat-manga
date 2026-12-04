@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Library, Search } from 'lucide-react';
 import { BookCard } from '@/components/bookshelf/BookCard';
 import { ImportMenu } from '@/components/bookshelf/ImportMenu';
+import { ExportBookModal } from '@/components/export/ExportBookModal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input } from '@/components/ui/Input';
 import { api } from '@/lib/tauri';
@@ -27,6 +28,7 @@ export function BookshelfPage({
   const [languageHint, setLanguageHint] = useState<LanguageHint>('auto');
   const [sfxPolicy, setSfxPolicy] = useState<SfxPolicy>('skip');
   const [deletingBook, setDeletingBook] = useState<BookSummary | null>(null);
+  const [exportingBook, setExportingBook] = useState<BookSummary | null>(null);
 
   useEffect(() => {
     api.getSettingsMap()
@@ -146,6 +148,7 @@ export function BookshelfPage({
               onOpenReader={onOpenReader}
               onUpdateOptions={handleUpdateOptions}
               onRevealSource={handleRevealSource}
+              onExportBook={setExportingBook}
               onRequestDelete={setDeletingBook}
             />
           ))}
@@ -165,6 +168,13 @@ export function BookshelfPage({
         destructive
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingBook(null)}
+      />
+
+      <ExportBookModal
+        open={exportingBook !== null}
+        book={exportingBook}
+        onClose={() => setExportingBook(null)}
+        onNotify={onNotify}
       />
     </div>
   );

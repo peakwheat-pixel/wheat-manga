@@ -1,5 +1,6 @@
 import {
   BookText,
+  Download,
   Lock,
   MapPin,
   Merge,
@@ -43,6 +44,7 @@ interface WorkbenchToolbarProps {
   onRetryFailed: () => void;
   onCancel: () => void;
   onOpenGlossary: () => void;
+  onOpenExport: () => void;
   onReleaseVram: () => void;
 }
 
@@ -52,7 +54,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
     hasActivePage, pageLocked, running, toolMode, canUndo, canRedo, selectedCount,
     onToolModeChange, onUndo, onRedo, onMergeSelected, onTogglePageLock,
     onTemplateChange, onProviderChange, onRunBook, onRunPage, onRetryFailed,
-    onCancel, onOpenGlossary, onReleaseVram,
+    onCancel, onOpenGlossary, onOpenExport, onReleaseVram,
   } = props;
 
   return (
@@ -98,6 +100,10 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           <Button size="sm" variant="outline" onClick={onOpenGlossary}>
             <BookText className="h-3.5 w-3.5" />
             术语表
+          </Button>
+          <Button size="sm" variant="outline" onClick={onOpenExport}>
+            <Download className="h-3.5 w-3.5" />
+            导出
           </Button>
           <Button size="sm" variant="ghost" onClick={onReleaseVram}>
             <Trash2 className="h-3.5 w-3.5" />

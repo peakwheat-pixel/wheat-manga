@@ -11,6 +11,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('bookshelf');
   const [books, setBooks] = useState<BookSummary[]>([]);
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
+  const [workbenchTargetPage, setWorkbenchTargetPage] = useState<{ bookId: string; pageIndex: number; seq: number } | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [toast, setToast] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
@@ -46,6 +47,12 @@ export default function App() {
     setActiveTab('reader');
   };
 
+  const openWorkbenchAtPage = (bookId: string, pageIndex: number) => {
+    setSelectedBookId(bookId);
+    setWorkbenchTargetPage({ bookId, pageIndex, seq: Date.now() });
+    setActiveTab('workbench');
+  };
+
   return (
     <AppShell
       activeTab={activeTab}
@@ -67,6 +74,7 @@ export default function App() {
         <WorkbenchPage
           books={books}
           selectedBookId={selectedBookId}
+          targetPage={workbenchTargetPage}
           onSelectBook={setSelectedBookId}
           onNotify={notify}
         />
@@ -76,6 +84,7 @@ export default function App() {
           books={books}
           selectedBookId={selectedBookId}
           onSelectBook={setSelectedBookId}
+          onOpenWorkbenchAtPage={openWorkbenchAtPage}
           onNotify={notify}
         />
       )}

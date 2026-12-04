@@ -148,8 +148,25 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
           detector: String(settingsMap['model.active.detector'] ?? ''),
           ocr: String(settingsMap['model.active.ocr'] ?? ''),
           inpaint: String(settingsMap['model.active.inpaint'] ?? ''),
+          upscale: String(settingsMap['model.active.upscale'] ?? ''),
         }}
         onSelectActiveModel={(task, id) => void handleSetSetting(`model.active.${task}`, id)}
+        onSaveHttpSecret={async (mid, tok) => {
+          try {
+            await api.saveHttpPluginSecret(mid, tok);
+            onNotify('info', `已保存插件 ${mid} 的凭据到 Windows 凭据管理器`);
+          } catch (err) {
+            onNotify('error', String(err));
+          }
+        }}
+        onDeleteHttpSecret={async (mid) => {
+          try {
+            await api.deleteHttpPluginSecret(mid);
+            onNotify('info', `已清除插件 ${mid} 的凭据`);
+          } catch (err) {
+            onNotify('error', String(err));
+          }
+        }}
         onRefresh={async () => {
           try {
             setModels(await api.scanModels());

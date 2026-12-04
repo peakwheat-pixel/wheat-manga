@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Layers, Lock } from 'lucide-react';
+import { ExportBookModal } from '@/components/export/ExportBookModal';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -18,6 +19,7 @@ import { cn } from '@/lib/utils';
 interface WorkbenchPageProps {
   books: BookSummary[];
   selectedBookId: string | null;
+  targetPage?: { bookId: string; pageIndex: number; seq: number } | null;
   onSelectBook: (bookId: string) => void;
   onNotify: (kind: 'info' | 'error', text: string) => void;
 }
@@ -25,12 +27,20 @@ interface WorkbenchPageProps {
 export function WorkbenchPage({
   books,
   selectedBookId,
+  targetPage,
   onSelectBook,
   onNotify,
 }: WorkbenchPageProps) {
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const st = useWorkbenchState(selectedBookId, onNotify);
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
+
+  useEffect(() => {
+    if (!targetPage || targetPage.bookId !== selectedBookId || st.pages.length === 0) return;
+    const idx = Math.min(Math.max(targetPage.pageIndex, 0), st.pages.length - 1);
+    st.setActivePageIdx(idx);
+  }, [targetPage?.seq, selectedBookId, st.pages.length]);
 
   if (!activeBook) {
     return (
@@ -107,6 +117,7 @@ export function WorkbenchPage({
         onRetryFailed={() => void st.runPipeline(() => api.retryFailedPages(activeBook.id, st.templateId || undefined, st.providerId || undefined))}
         onCancel={() => void api.cancelPipeline()}
         onOpenGlossary={() => setGlossaryOpen(true)}
+        onOpenExport={() => setExportOpen(true)}
         onReleaseVram={async () => {
           try { await api.releaseVram(); onNotify('info', '已释放视觉模型显存缓存'); } catch (err) { onNotify('error', String(err)); }
         }}
@@ -258,6 +269,13 @@ export function WorkbenchPage({
         bookId={activeBook.id}
         providerId={st.providerId || undefined}
         onClose={() => setGlossaryOpen(false)}
+        onNotify={onNotify}
+      />
+
+      <ExportBookModal
+        open={exportOpen}
+        book={activeBook}
+        onClose={() => setExportOpen(false)}
         onNotify={onNotify}
       />
     </div>

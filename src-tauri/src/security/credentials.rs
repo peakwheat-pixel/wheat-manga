@@ -12,6 +12,10 @@ pub fn provider_account(provider_id: &str) -> String {
     format!("provider:{provider_id}")
 }
 
+pub fn http_plugin_account(model_id: &str) -> String {
+    format!("http_plugin:{model_id}")
+}
+
 /// 写入 API Key 到系统凭据管理器（严禁落入 SQLite 或 JSON）
 pub fn set_secret(account: &str, secret: &str) -> AppResult<()> {
     let trimmed = secret.trim();

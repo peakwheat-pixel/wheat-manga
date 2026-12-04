@@ -107,12 +107,25 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         return invalid_info(expected_task, manifest.id, model_dir, format!("目录分类 ({expected_task}) 与 task ({}) 不一致", manifest.task));
     }
 
-    let mut weights_ready = !manifest.files.is_empty();
+    let is_http_plugin = manifest.backend == "http_plugin";
+    let mut weights_ready = is_http_plugin || !manifest.files.is_empty();
     let mut total_bytes: u64 = 0;
     let mut issues = Vec::new();
     let mut sha_checked = false;
     let mut sha_all_ok = true;
-    if manifest.files.is_empty() {
+    if is_http_plugin {
+        let ep_ok = manifest
+            .defaults
+            .as_ref()
+            .and_then(|d| d.get("endpoint"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .is_some_and(|s| s.starts_with("http://") || s.starts_with("https://"));
+        if !ep_ok {
+            weights_ready = false;
+            issues.push("http_plugin 插件必须在 defaults.endpoint 声明 http(s):// 服务地址".to_string());
+        }
+    } else if manifest.files.is_empty() {
         issues.push("model.json 未声明任何权重文件 (files 为空)".to_string());
     }
 

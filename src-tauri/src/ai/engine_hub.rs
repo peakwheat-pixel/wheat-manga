@@ -3,10 +3,12 @@ use std::time::{Duration, Instant};
 
 use crate::ai::detector_rfdetr::RfDetrDetector;
 use crate::ai::detector_rtdetr::RtDetrDetector;
+use crate::ai::http_plugin::{HttpInpaintPlugin, HttpUpscalePlugin};
 use crate::ai::inpaint_lama::CandleLamaInpainter;
 use crate::ai::ocr_hayai::HayaiOcr;
 use crate::ai::registry::ModelPluginInfo;
-use crate::ai::traits::{DetectorEngine, InpaintEngine, OcrEngine};
+use crate::ai::traits::{DetectorEngine, InpaintEngine, OcrEngine, UpscaleEngine};
+use crate::ai::upscale_ort::OrtUpscaler;
 use crate::error::{AppError, AppResult};
 
 struct CachedSlot<T: ?Sized> {
@@ -22,6 +24,7 @@ pub struct EngineHub {
     detector: Mutex<Option<CachedSlot<dyn DetectorEngine>>>,
     ocr: Mutex<Option<CachedSlot<dyn OcrEngine>>>,
     inpainter: Mutex<Option<CachedSlot<dyn InpaintEngine>>>,
+    upscaler: Mutex<Option<CachedSlot<dyn UpscaleEngine>>>,
     last_activity: Mutex<Option<Instant>>,
 }
 
@@ -106,6 +109,7 @@ impl EngineHub {
             detector: Mutex::new(None),
             ocr: Mutex::new(None),
             inpainter: Mutex::new(None),
+            upscaler: Mutex::new(None),
             last_activity: Mutex::new(None),
         }
     }
@@ -126,6 +130,7 @@ impl EngineHub {
         // 检测器、OCR 与 LaMa 严格分时互斥独占显存，防止多引擎叠加突破 16GB 共存预算
         clear_slot(&self.ocr);
         clear_slot(&self.inpainter);
+        clear_slot(&self.upscaler);
         self.touch_activity();
         // 默认自动路由仅启用已全项对拍达标的 rfdetr_seg；rtdetr_v2 仅在显式指定 preferred_id 时加载
         let info = select_ready_plugin(registry, "detector", preferred_id, "检测", |m| match m.arch.as_str() {
@@ -152,6 +157,7 @@ impl EngineHub {
     ) -> AppResult<Arc<dyn OcrEngine>> {
         clear_slot(&self.detector);
         clear_slot(&self.inpainter);
+        clear_slot(&self.upscaler);
         self.touch_activity();
         let info = select_ready_plugin(registry, "ocr", preferred_id, " OCR ", |m| match m.arch.as_str() {
             "hayai_v2_7" => Some(0),
@@ -176,6 +182,7 @@ impl EngineHub {
     ) -> AppResult<Arc<dyn InpaintEngine>> {
         clear_slot(&self.detector);
         clear_slot(&self.ocr);
+        clear_slot(&self.upscaler);
         self.touch_activity();
         let info = select_ready_plugin(registry, "inpaint", preferred_id, "擦除", |m| {
             (m.backend == "candle" && m.arch.contains("lama")).then_some(0)
@@ -183,8 +190,30 @@ impl EngineHub {
         get_or_load_by_id(&self.inpainter, &info.id, "LaMa 缓存锁异常", || {
             match (info.backend.as_str(), info.arch.as_str()) {
                 ("candle", a) if a.contains("lama") => Ok(Arc::new(CandleLamaInpainter::load_from_plugin(info)?)),
+                ("http_plugin", _) => Ok(Arc::new(HttpInpaintPlugin::from_plugin(info)?)),
                 (b, a) => Err(AppError::Validation(format!("暂不支持擦除后端/架构 `{b}/{a}`"))),
             }
+        })
+    }
+
+    pub fn get_upscaler_with_pref(
+        &self,
+        registry: &[ModelPluginInfo],
+        preferred_id: Option<&str>,
+    ) -> AppResult<Arc<dyn UpscaleEngine>> {
+        clear_slot(&self.detector);
+        clear_slot(&self.ocr);
+        clear_slot(&self.inpainter);
+        self.touch_activity();
+        let info = select_ready_plugin(registry, "upscale", preferred_id, "超分", |m| match m.backend.as_str() {
+            "ort" => Some(0),
+            "http_plugin" => Some(1),
+            _ => None,
+        })?;
+        get_or_load_by_id(&self.upscaler, &info.id, "超分缓存锁异常", || match info.backend.as_str() {
+            "ort" => Ok(Arc::new(OrtUpscaler::load_from_plugin(info)?)),
+            "http_plugin" => Ok(Arc::new(HttpUpscalePlugin::from_plugin(info)?)),
+            b => Err(AppError::Validation(format!("暂不支持超分后端 `{b}`"))),
         })
     }
 
@@ -196,7 +225,8 @@ impl EngineHub {
         }
         let has_loaded = lock_unpoison(&self.detector).is_some()
             || lock_unpoison(&self.ocr).is_some()
-            || lock_unpoison(&self.inpainter).is_some();
+            || lock_unpoison(&self.inpainter).is_some()
+            || lock_unpoison(&self.upscaler).is_some();
         if has_loaded {
             self.release_vram();
             return true;
@@ -209,6 +239,7 @@ impl EngineHub {
         self.release_detector();
         *lock_unpoison(&self.ocr) = None;
         *lock_unpoison(&self.inpainter) = None;
+        *lock_unpoison(&self.upscaler) = None;
         *lock_unpoison(&self.last_activity) = None;
     }
 

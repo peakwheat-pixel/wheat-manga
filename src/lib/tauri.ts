@@ -2,9 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
   BackupEntry,
+  BeginExportInput,
   BookSummary,
   CreateIssueMarkerInput,
   CreateRegionInput,
+  ExportResult,
   FontItem,
   GlossaryTermItem,
   IssueMarkerItem,
@@ -192,4 +194,32 @@ export const api = {
   updateIssueMarker: (input: UpdateIssueMarkerInput) =>
     invoke<IssueMarkerItem>('update_issue_marker', { input }),
   deleteIssueMarker: (id: string) => invoke<void>('delete_issue_marker', { id }),
+
+  beginExportSession: (input: BeginExportInput) =>
+    invoke<string>('begin_export_session', { input }),
+  appendExportPage: (
+    sessionId: string,
+    pageIndex: number,
+    pageId: string,
+    width: number,
+    height: number,
+    bytes: Uint8Array,
+  ) =>
+    invoke<void>('append_export_page', bytes, {
+      headers: {
+        'x-export-session': sessionId,
+        'x-page-index': String(pageIndex),
+        'x-page-id': pageId,
+        'x-width': String(width),
+        'x-height': String(height),
+      },
+    }),
+  finalizeExportSession: (sessionId: string) =>
+    invoke<ExportResult>('finalize_export_session', { sessionId }),
+  cancelExportSession: (sessionId: string) =>
+    invoke<void>('cancel_export_session', { sessionId }),
+  saveHttpPluginSecret: (modelId: string, apiKey: string) =>
+    invoke<void>('save_http_plugin_secret', { modelId, apiKey }),
+  deleteHttpPluginSecret: (modelId: string) =>
+    invoke<void>('delete_http_plugin_secret', { modelId }),
 };
