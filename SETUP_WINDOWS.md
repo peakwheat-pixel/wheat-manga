@@ -39,7 +39,7 @@
 | **OCR（阶段 2 起跑）** | `hayai-ocr-v2.5-nova-onnx` | [Hugging Face (v2.5 ONNX)](https://huggingface.co/bixii/hayai-ocr-v2.5-nova-onnx) / [Kemolate OCR](https://huggingface.co/azeranex/kemolate-ocr) | `models/ocr/hayai-v2.5-onnx/` | 现成 ONNX，先跑通 Rust 链路 |
 | **OCR（最终主力）** | `Hayai OCR v2.7 Supernova` | [Hugging Face (v2.7)](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | `models/ocr/hayai-v2.7-onnx/` | 导出 ONNX 并过对拍后替换 |
 | **擦除（方案 B）** | `lama-manga.safetensors` | [mayocream/lama-manga](https://huggingface.co/mayocream/lama-manga/blob/main/lama-manga.safetensors) | `models/inpaint/lama-manga/` | Rust `candle` 原生动态加载，默认全走 LaMa |
-| **翻译（外接 API）** | `Qwen 3.5-9B` / `Gemma 4 12B` | [Qwen 3.5 官方博客](https://qwen.ai/blog?id=qwen3.5) | 由外部 Ollama 管理 | 均支持原生多模态 VLM 看图纠错 |
+| **翻译（外接 API）** | `Qwen 3.5-9B` / `Gemma 4 12B` | [Qwen 3.5 官方博客](https://qwen.ai/blog?id=qwen3.5) | 由外部 Ollama 管理 | 均支持原生多模态 VLM 看图纠错（开启后随翻译请求发送页面缩放预览缩略图；云端预设默认关闭，按需手动开启） |
 
 ## 4. 常见排坑速查
 - **路径过长报错**：在管理员 PowerShell 开启 Windows 长路径支持（`LongPathsEnabled = 1`）。

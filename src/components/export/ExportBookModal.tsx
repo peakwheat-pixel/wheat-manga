@@ -26,6 +26,14 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const cancelFlagRef = useRef(false);
+  const sessionIdRef = useRef<string | null>(null);
+
+  // 封装阶段不再受页面循环里的取消标记约束，必须立即通知后端，由其在提交点拦下
+  const requestCancel = () => {
+    cancelFlagRef.current = true;
+    const sid = sessionIdRef.current;
+    if (sid) void api.cancelExportSession(sid).catch(() => undefined);
+  };
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -73,6 +81,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         upscale_enabled: upscaleActive,
         include_text: includeText,
       });
+      sessionIdRef.current = sessionId;
 
       const rasterFormat: ExportImageFormat = upscaleActive ? 'png' : imageFormat;
       const whiteBg = exportFormat === 'pdf' || imageFormat === 'jpeg';
@@ -95,12 +104,15 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       setProgress(exportFormat === 'pdf' ? '正在生成双层可检索 PDF...' : '正在封装 ZIP...');
       const res = await api.finalizeExportSession(sessionId);
       sessionId = null;
+      sessionIdRef.current = null;
       onNotify('info', `导出完成（${res.page_count} 页，${(res.total_bytes / 1024 / 1024).toFixed(2)} MB）：${res.output_path}`);
       onClose();
     } catch (err) {
       if (sessionId) await api.cancelExportSession(sessionId).catch(() => undefined);
-      onNotify('error', String(err));
+      if (cancelFlagRef.current) onNotify('info', '导出已取消');
+      else onNotify('error', String(err));
     } finally {
+      sessionIdRef.current = null;
       setExporting(false);
       setProgress(null);
     }
@@ -163,7 +175,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
 
       <div className="mt-5 flex justify-end gap-2">
         {exporting ? (
-          <Button type="button" variant="danger" onClick={() => { cancelFlagRef.current = true; }}>
+          <Button type="button" variant="danger" onClick={requestCancel}>
             中止导出
           </Button>
         ) : (

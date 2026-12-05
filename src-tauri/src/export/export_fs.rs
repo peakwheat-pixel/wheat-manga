@@ -101,26 +101,52 @@ fn matches_protected_source(
     target_key: &str,
     target_id: Option<(u64, u64)>,
 ) -> AppResult<bool> {
-    if src.exists() {
-        let canon = fs::canonicalize(src)
-            .map_err(|e| AppError::Validation(format!("解析书架原件路径失败（已阻止导出以防误覆盖）: {e}")))?;
-        if norm_key(&canon) == target_key {
-            return Ok(true);
+    // `try_exists` 区分「确实不存在」与「无权确认」：后者一律阻止导出（Fail-Closed）
+    match src.try_exists() {
+        Ok(false) => return Ok(norm_key(src) == target_key),
+        Err(e) => {
+            return Err(AppError::Validation(format!(
+                "无法确认书架原件 {} 是否存在（已阻止导出以防误覆盖）: {e}",
+                src.display()
+            )));
         }
-        if target_id.is_some() && file_identity(&canon) == target_id {
-            return Ok(true);
-        }
-        return Ok(false);
+        Ok(true) => {}
     }
-    Ok(norm_key(src) == target_key)
+    let canon = fs::canonicalize(src)
+        .map_err(|e| AppError::Validation(format!("解析书架原件路径失败（已阻止导出以防误覆盖）: {e}")))?;
+    if norm_key(&canon) == target_key {
+        return Ok(true);
+    }
+    // 目标不是既有文件时不可能别名到任何原件；否则两侧物理身份都必须可读且不同才放行
+    let Some(tgt) = target_id else {
+        return Ok(false);
+    };
+    let src_id = file_identity(&canon).ok_or_else(|| {
+        AppError::Validation(format!(
+            "无法读取书架原件 {} 的物理身份（已阻止导出以防误覆盖）",
+            canon.display()
+        ))
+    })?;
+    Ok(src_id == tgt)
 }
 
-/// 全库原件与数据目录覆盖防护（Fail-Closed：查询或路径解析失败一律阻止写入，支持文件身份防别名/硬链接）
+/// 全库原件与数据目录覆盖防护（Fail-Closed：查询、路径解析或文件身份读取失败一律阻止写入，支持身份防别名/硬链接）
 pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppResult<PathBuf> {
     let canon_target = canonical_with_filename(output_path)?;
     let target_key = norm_key(&canon_target);
-    let target_id = if canon_target.is_file() {
-        file_identity(&canon_target)
+    let target_exists = canon_target
+        .try_exists()
+        .map_err(|e| AppError::Validation(format!("无法确认导出目标是否已存在（已拒绝覆盖）: {e}")))?;
+    let target_id = if target_exists {
+        if !canon_target.is_file() {
+            return Err(AppError::Validation("导出目标已存在且不是普通文件（已拒绝覆盖）".to_string()));
+        }
+        Some(file_identity(&canon_target).ok_or_else(|| {
+            AppError::Validation(format!(
+                "无法读取导出目标 {} 的物理身份（已拒绝覆盖）",
+                canon_target.display()
+            ))
+        })?)
     } else {
         None
     };

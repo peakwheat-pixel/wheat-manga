@@ -12,12 +12,16 @@ export interface BeginExportInput {
 
 export interface PdfTextRun {
   text: string;
+  /** 行 / 列首个字符的锚点，归一化到源位图尺寸 */
   x: number;
   y: number;
+  /** 源位图像素 */
   font_size: number;
   rotation: number;
   vertical: boolean;
   step_y: number;
+  /** 与 text 各字符一一对应的步进（源位图像素，含字间距） */
+  advances: number[];
 }
 
 export interface ExportResult {

@@ -15,5 +15,7 @@ pub mod repo_settings;
 pub mod repo_workbench;
 pub mod repo_workbench_sync;
 pub mod schema;
+pub mod swap_tail;
 
 pub use pool::DbManager;
+pub use swap_tail::SwapTail;

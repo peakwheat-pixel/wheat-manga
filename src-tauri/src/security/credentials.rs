@@ -105,7 +105,41 @@ pub fn sanitize_remote_error(raw: &str, secrets: &[&str]) -> String {
     s.chars().take(160).collect()
 }
 
-/// 构造安全 HTTP 错误摘要：绝不原文拼接远端错误正文，仅提取受控安全错误码
+/// 应用认可的远端错误码（OpenAI 兼容端点常见取值）。只有命中此表的代码才会被回显到界面
+/// 或写入页面错误；其余远端自定义值一律丢弃——它们可以携带漫画原文等任意内容
+const KNOWN_REMOTE_ERROR_CODES: &[&str] = &[
+    "invalid_api_key",
+    "invalid_request_error",
+    "authentication_error",
+    "permission_error",
+    "not_found_error",
+    "not_found",
+    "rate_limit_exceeded",
+    "insufficient_quota",
+    "quota_exceeded",
+    "billing_error",
+    "billing_not_active",
+    "model_not_found",
+    "context_length_exceeded",
+    "content_policy_violation",
+    "content_filter",
+    "request_too_large",
+    "timeout_error",
+    "overloaded_error",
+    "server_error",
+    "api_error",
+    "internal_error",
+    "internal_server_error",
+    "service_unavailable",
+];
+
+fn known_error_code<'a>(value: &'a str, secrets: &[&str]) -> Option<&'a str> {
+    let matched = KNOWN_REMOTE_ERROR_CODES.iter().copied().find(|known| *known == value)?;
+    let leaks_secret = secrets.iter().any(|s| !s.trim().is_empty() && matched.contains(s.trim()));
+    (!leaks_secret).then_some(matched)
+}
+
+/// 构造安全 HTTP 错误摘要：绝不原文拼接远端错误正文，远端错误码仅在命中应用白名单时回显
 pub fn safe_http_error_summary(prefix: &str, status: reqwest::StatusCode, raw_body: &str, secrets: &[&str]) -> String {
     let code_opt = serde_json::from_str::<serde_json::Value>(raw_body)
         .ok()
@@ -115,12 +149,7 @@ pub fn safe_http_error_summary(prefix: &str, status: reqwest::StatusCode, raw_bo
                 .or_else(|| v.get("code"))
                 .and_then(|c| c.as_str())
                 .map(str::trim)
-                .filter(|c| {
-                    !c.is_empty()
-                        && c.len() <= 48
-                        && c.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                        && !secrets.iter().any(|s| !s.trim().is_empty() && c.contains(s.trim()))
-                })
+                .and_then(|c| known_error_code(c, secrets))
                 .map(str::to_string)
         });
     match code_opt {

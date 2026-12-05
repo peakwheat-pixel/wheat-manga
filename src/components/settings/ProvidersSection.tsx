@@ -16,6 +16,10 @@ interface ProvidersSectionProps {
   onDeleteSecret: (providerId: string) => Promise<void>;
 }
 
+/** 开启「VLM 看图」的实际行为，供手动开启前知情 */
+const VLM_SEND_NOTE =
+  '「VLM 看图」开启后，翻译时会把当前页缩放后的预览图（长边不超过 1024px 的 JPEG）随请求发送给该翻译端点；云端端点默认关闭，请按需手动开启。';
+
 export function ProvidersSection({
   providers,
   activeProviderId,
@@ -85,7 +89,7 @@ export function ProvidersSection({
             <Input type="password" value={newForm.api_key} onChange={(e) => setNewForm((s) => ({ ...s, api_key: e.target.value }))} placeholder="API Key (可选)" />
           </div>
           <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer">
+            <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={VLM_SEND_NOTE}>
               <input type="checkbox" checked={newForm.vlm_enabled} onChange={(e) => setNewForm((s) => ({ ...s, vlm_enabled: e.target.checked }))} />
               启用 VLM 看图纠错
             </label>
@@ -97,7 +101,9 @@ export function ProvidersSection({
         </div>
       )}
 
-      <div className="mt-4 space-y-3">
+      <p className="mt-4 text-[11px] leading-relaxed text-[var(--ink-muted)]">{VLM_SEND_NOTE}</p>
+
+      <div className="mt-2 space-y-3">
         {providers.map((p) => {
           const baseUrl = draftUrls[p.provider_id] ?? p.base_url;
           const model = draftModels[p.provider_id] ?? p.model;
@@ -115,7 +121,7 @@ export function ProvidersSection({
                     <KeyRound className="h-3 w-3" />
                     {p.has_secret ? '凭据已存入' : '未设置 Key'}
                   </Badge>
-                  <label className="flex items-center gap-1 text-xs text-[var(--ink-muted)] cursor-pointer">
+                  <label className="flex items-center gap-1 text-xs text-[var(--ink-muted)] cursor-pointer" title={VLM_SEND_NOTE}>
                     <input
                       type="checkbox"
                       checked={vlm}

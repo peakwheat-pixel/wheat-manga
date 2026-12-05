@@ -167,6 +167,7 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
         )?;
     }
 
+    // 看图纠错默认值：本地回环端点（Ollama）默认开启；云端端点默认关闭，仅用户手动开启时才随请求发送页面缩放预览图
     let default_providers = serde_json::json!([
         {
             "provider_id": "ollama-local",
@@ -187,7 +188,7 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
             "name": "云端 OpenAI 兼容 API",
             "base_url": "https://api.openai.com/v1",
             "model": "gpt-4o-mini",
-            "vlm_enabled": true
+            "vlm_enabled": false
         }
     ]);
 

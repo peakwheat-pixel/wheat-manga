@@ -32,6 +32,16 @@ mod tests_final_audit_r5;
 #[cfg(test)]
 mod tests_final_audit_r5_pipe;
 #[cfg(test)]
+mod tests_final_audit_r6;
+#[cfg(test)]
+mod tests_final_audit_r6_pdf;
+#[cfg(test)]
+mod tests_final_audit_r6_text;
+#[cfg(test)]
+mod tests_final_audit_r6_font;
+#[cfg(test)]
+mod tests_final_audit_r6_vlm;
+#[cfg(test)]
 mod tests_phase4_export;
 #[cfg(test)]
 mod tests_phase4_fixes;

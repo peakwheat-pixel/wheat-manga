@@ -2,8 +2,13 @@ pub mod archive;
 pub mod export_fs;
 pub mod pdf_builder;
 pub mod pdf_font;
+pub mod pdf_text;
+pub mod pdf_writer;
 pub mod session;
+pub mod session_state;
+pub mod types;
 
 pub use export_fs::cleanup_stale_export_dirs;
-pub use pdf_builder::PdfTextRun;
-pub use session::{BeginExportInput, ExportManager, ExportResult};
+pub use pdf_text::PdfTextRun;
+pub use session::{BeginExportInput, ExportManager};
+pub use types::ExportResult;

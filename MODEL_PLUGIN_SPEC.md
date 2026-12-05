@@ -123,3 +123,4 @@ pub trait UpscaleEngine: Send + Sync {
   - **日/韩 OCR（`ort`）**：相对原版 PyTorch 的字符错误率（CER）差值 <= 0.5%；导出 FP16 时必须保留输入/输出与 LayerNorm 为 FP32。
   - **动态 LaMa 擦除（`candle`）**：相对原版 PyTorch 的 PSNR >= 35 dB、SSIM >= 0.97，并输出掩膜边缘 4x 放大并排对比图供人工肉眼抽查。
 - **对齐铁律**：Rust 侧图像 Resize 插值算法（双线性/双三次）与像素归一化公式必须与原版预处理逐像素一致。
+- **独立参考铁律**：检测参考必须由独立 PyTorch 实现生成；ONNX Runtime 自比对、掩膜缺失或为空、尺寸不一致的用例一律判失败，不得降级放行（详见 `tools/model-bench/README.md`）。

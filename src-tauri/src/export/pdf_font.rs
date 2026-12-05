@@ -1,6 +1,3 @@
-use std::fs::File;
-use std::io::{BufWriter, Write};
-
 use image::codecs::jpeg::JpegEncoder;
 use image::RgbImage;
 
@@ -113,6 +110,7 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         t[18..20].copy_from_slice(&1000_u16.to_be_bytes());
         t[40..42].copy_from_slice(&1000_i16.to_be_bytes());
         t[42..44].copy_from_slice(&880_i16.to_be_bytes());
+        t[46..48].copy_from_slice(&8_u16.to_be_bytes());
         t
     };
     let hhea = {
@@ -121,6 +119,7 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         t[4..6].copy_from_slice(&880_i16.to_be_bytes());
         t[6..8].copy_from_slice(&(-120_i16).to_be_bytes());
         t[10..12].copy_from_slice(&1000_u16.to_be_bytes());
+        t[18..20].copy_from_slice(&1_u16.to_be_bytes());
         t[34..36].copy_from_slice(&1_u16.to_be_bytes());
         t
     };
@@ -128,6 +127,9 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         let mut t = vec![0_u8; 32];
         t[0..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
         t[4..6].copy_from_slice(&n_glyphs.to_be_bytes());
+        // OpenType maxp v1.0：maxZones 只能为 1 或 2；无轮廓、无指令字形其余峰值保持 0
+        t[14..16].copy_from_slice(&2_u16.to_be_bytes());
+        t[24..26].copy_from_slice(&64_u16.to_be_bytes());
         t
     };
     let hmtx = {
@@ -137,7 +139,10 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         t.resize(4 + (n_glyphs as usize - 1) * 2, 0);
         t
     };
-    let loca = vec![0_u8; (n_glyphs as usize + 1) * 2];
+    // 所有字形均为空轮廓（起止偏移相同）；末项指向 glyf 末尾，短格式以 2 字节为单位
+    let mut loca = vec![0_u8; (n_glyphs as usize + 1) * 2];
+    let loca_end = loca.len() - 2;
+    loca[loca_end..].copy_from_slice(&2_u16.to_be_bytes());
     let glyf = vec![0_u8; 4];
     let cmap = {
         let mut t = Vec::new();
@@ -163,7 +168,30 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         t[78..82].copy_from_slice(&0x001E_0001_u32.to_be_bytes());
         t
     };
-    let name = vec![0_u8, 0, 0, 0, 0, 6];
+    // Windows 平台 (3, 1, en-US) 的 UTF-16BE 最小名称记录：族名 / 全名 / PostScript 名
+    let name = {
+        let strings = [(1_u16, "NM Searchable CJK"), (4, "NM Searchable CJK"), (6, "NMSearchableCJK")];
+        let mut t = vec![0_u8; 6 + 12 * strings.len()];
+        let storage_offset = t.len() as u16;
+        t[2..4].copy_from_slice(&(strings.len() as u16).to_be_bytes());
+        t[4..6].copy_from_slice(&storage_offset.to_be_bytes());
+        for (idx, (name_id, text)) in strings.iter().enumerate() {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let rec = 6 + idx * 12;
+            // 规范：offset 相对字符串存储区起始（即 stringOffset 处），而非相对表起始
+            let offset = t.len() as u16 - storage_offset;
+            t[rec..rec + 2].copy_from_slice(&3_u16.to_be_bytes());
+            t[rec + 2..rec + 4].copy_from_slice(&1_u16.to_be_bytes());
+            t[rec + 4..rec + 6].copy_from_slice(&0x0409_u16.to_be_bytes());
+            t[rec + 6..rec + 8].copy_from_slice(&name_id.to_be_bytes());
+            t[rec + 8..rec + 10].copy_from_slice(&((units.len() * 2) as u16).to_be_bytes());
+            t[rec + 10..rec + 12].copy_from_slice(&offset.to_be_bytes());
+            for unit in units {
+                t.extend_from_slice(&unit.to_be_bytes());
+            }
+        }
+        t
+    };
     let post = {
         let mut t = vec![0_u8; 32];
         t[0..4].copy_from_slice(&0x0003_0000_u32.to_be_bytes());
@@ -202,64 +230,4 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
     let adj = 0xB1B0_AFBA_u32.wrapping_sub(table_checksum(&font));
     font[head_offset + 8..head_offset + 12].copy_from_slice(&adj.to_be_bytes());
     font
-}
-
-/// 逐对象直写 PDF 1.5 文件的轻量流式写入器（避免全卷图像驻留内存）
-pub(crate) struct PdfStreamWriter {
-    out: BufWriter<File>,
-    pos: u64,
-    offsets: Vec<u64>,
-}
-
-impl PdfStreamWriter {
-    pub fn create(file: File) -> AppResult<Self> {
-        let mut out = BufWriter::new(file);
-        let hdr = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n";
-        out.write_all(hdr)?;
-        Ok(Self { out, pos: hdr.len() as u64, offsets: vec![0] })
-    }
-
-    pub fn alloc_id(&mut self) -> u32 {
-        let id = self.offsets.len() as u32;
-        self.offsets.push(0);
-        id
-    }
-
-    fn write_raw(&mut self, bytes: &[u8]) -> AppResult<()> {
-        self.out.write_all(bytes)?;
-        self.pos += bytes.len() as u64;
-        Ok(())
-    }
-
-    pub fn write_obj(&mut self, id: u32, body: &str) -> AppResult<()> {
-        self.offsets[id as usize] = self.pos;
-        let head = format!("{id} 0 obj\n{body}\nendobj\n");
-        self.write_raw(head.as_bytes())
-    }
-
-    pub fn write_stream(&mut self, id: u32, dict_fields: &str, data: &[u8]) -> AppResult<()> {
-        self.offsets[id as usize] = self.pos;
-        let prefix = if dict_fields.trim().is_empty() {
-            format!("{id} 0 obj\n<< /Length {} >>\nstream\n", data.len())
-        } else {
-            format!("{id} 0 obj\n<< {dict_fields} /Length {} >>\nstream\n", data.len())
-        };
-        self.write_raw(prefix.as_bytes())?;
-        self.write_raw(data)?;
-        self.write_raw(b"\nendstream\nendobj\n")
-    }
-
-    pub fn finish(mut self, catalog_id: u32) -> AppResult<()> {
-        let xref_pos = self.pos;
-        let size = self.offsets.len();
-        let mut xref = format!("xref\n0 {size}\n0000000000 65535 f \n");
-        for off in self.offsets.iter().skip(1) {
-            xref.push_str(&format!("{off:010} 00000 n \n"));
-        }
-        self.write_raw(xref.as_bytes())?;
-        let trailer = format!("trailer\n<< /Size {size} /Root {catalog_id} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n");
-        self.write_raw(trailer.as_bytes())?;
-        self.out.flush()?;
-        Ok(())
-    }
 }

@@ -29,6 +29,8 @@ pub struct LlmEndpointConfig {
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
+    /// 开启后把页面缩放后的预览图（长边不超过 1024px 的 JPEG）随翻译请求发给该端点。
+    /// 内置预设中云端端点默认关闭，仅用户手动开启时才发送
     pub vlm_enabled: bool,
     pub timeout_secs: u64,
 }

@@ -1,6 +1,6 @@
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, RgbImage};
@@ -9,22 +9,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::ai::traits::ImageBuffer;
-use crate::db::models_pipeline::RegionItem;
-use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::export::export_fs::commit_export_file;
-use crate::export::pdf_builder::{build_searchable_pdf_to_file, PdfPageSource, PdfTextRun};
-use crate::export::session::{ExportResult, ExportSession};
-
-pub(crate) struct StoredExportPage {
-    pub(crate) page_index: usize,
-    pub(crate) page_id: String,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) file_path: PathBuf,
-    pub(crate) regions: Vec<RegionItem>,
-    pub(crate) text_runs: Option<Vec<PdfTextRun>>,
-}
+use crate::export::pdf_builder::{build_searchable_pdf_to_file, PdfPageSource};
+use crate::export::types::{FinalizeJob, StagedExport};
 
 pub(crate) fn encode_image_bytes(buf: &ImageBuffer, fmt: &str) -> AppResult<Vec<u8>> {
     let rgb = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
@@ -44,54 +31,54 @@ pub(crate) fn encode_image_bytes(buf: &ImageBuffer, fmt: &str) -> AppResult<Vec<
     Ok(out)
 }
 
-pub(crate) fn finalize_inner(db: &DbManager, sess: &ExportSession) -> AppResult<ExportResult> {
-    if sess.pages.is_empty() {
+fn tmp_sibling(output_path: &Path, kind: &str) -> PathBuf {
+    output_path.with_extension(format!("{kind}.tmp.{}", Uuid::new_v4()))
+}
+
+fn stage_pdf(job: &FinalizeJob) -> AppResult<StagedExport> {
+    let pdf_pages: Vec<PdfPageSource> = job
+        .pages
+        .iter()
+        .map(|p| PdfPageSource {
+            page_id: p.page_id.clone(),
+            source_width: p.source_width,
+            source_height: p.source_height,
+            image_path: Some(p.file_path.clone()),
+            image_bytes: Vec::new(),
+            regions: p.regions.clone(),
+            text_runs: p.text_runs.clone(),
+        })
+        .collect();
+    // 先建暂存句柄再写文件：写出失败时由 Drop 清理半成品
+    let staged = StagedExport::new(tmp_sibling(&job.output_path, "pdf"), job.output_path.clone(), job.pages.len());
+    build_searchable_pdf_to_file(&pdf_pages, staged.tmp_path(), job.include_text)?;
+    Ok(staged)
+}
+
+fn stage_zip(job: &FinalizeJob) -> AppResult<StagedExport> {
+    let staged = StagedExport::new(tmp_sibling(&job.output_path, "zip"), job.output_path.clone(), job.pages.len());
+    let file = File::create(staged.tmp_path())?;
+    let mut zip = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (idx, p) in job.pages.iter().enumerate() {
+        let ext = p.file_path.extension().and_then(|s| s.to_str()).unwrap_or("png");
+        zip.start_file(format!("{:04}.{ext}", idx + 1), opts)?;
+        let mut src_file = File::open(&p.file_path)?;
+        std::io::copy(&mut src_file, &mut zip)?;
+    }
+    zip.finish()?;
+    Ok(staged)
+}
+
+/// 把会话页面写成成品临时文件（PDF / ZIP），全程不触碰目标路径。
+/// 提交由调用方在确认会话未被取消后进行
+pub(crate) fn stage_export_output(job: &FinalizeJob) -> AppResult<StagedExport> {
+    if job.pages.is_empty() {
         return Err(AppError::Validation("导出会话内没有任何页面".to_string()));
     }
-    if sess.export_format == "pdf" {
-        let mut pdf_pages = Vec::with_capacity(sess.pages.len());
-        for p in &sess.pages {
-            pdf_pages.push(PdfPageSource {
-                page_id: p.page_id.clone(),
-                width: p.width,
-                height: p.height,
-                image_path: Some(p.file_path.clone()),
-                image_bytes: Vec::new(),
-                regions: p.regions.clone(),
-                text_runs: p.text_runs.clone(),
-            });
-        }
-        let tmp_pdf = sess.output_path.with_extension(format!("pdf.tmp.{}", Uuid::new_v4()));
-        if let Err(err) = build_searchable_pdf_to_file(&pdf_pages, &tmp_pdf, sess.include_text) {
-            let _ = fs::remove_file(&tmp_pdf);
-            return Err(err);
-        }
-        commit_export_file(db, &tmp_pdf, &sess.output_path)?;
+    if job.export_format == "pdf" {
+        stage_pdf(job)
     } else {
-        let tmp_zip = sess.output_path.with_extension(format!("zip.tmp.{}", Uuid::new_v4()));
-        let write_res = (|| -> AppResult<()> {
-            let file = File::create(&tmp_zip)?;
-            let mut zip = ZipWriter::new(file);
-            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-            for (idx, p) in sess.pages.iter().enumerate() {
-                let ext = p.file_path.extension().and_then(|s| s.to_str()).unwrap_or("png");
-                zip.start_file(format!("{:04}.{ext}", idx + 1), opts)?;
-                let mut src_file = File::open(&p.file_path)?;
-                std::io::copy(&mut src_file, &mut zip)?;
-            }
-            zip.finish()?;
-            Ok(())
-        })();
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_zip);
-            return Err(err);
-        }
-        commit_export_file(db, &tmp_zip, &sess.output_path)?;
+        stage_zip(job)
     }
-    let meta = fs::metadata(&sess.output_path)?;
-    Ok(ExportResult {
-        output_path: sess.output_path.to_string_lossy().to_string(),
-        page_count: sess.pages.len(),
-        total_bytes: meta.len(),
-    })
 }

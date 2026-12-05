@@ -233,6 +233,7 @@ def main() -> None:
     p.add_argument("--out-dir", default="tools/model-bench/golden")
     p.add_argument("--detector", choices=("rfdetr-seg-2xl", "rtdetr-v2"), default="rfdetr-seg-2xl")
     p.add_argument("--rfdetr-pt-loader", help="可选 module:fn，返回独立 PyTorch RF-DETR 检测函数 (img)->dets")
+    p.add_argument("--allow-cross-check-ref", action="store_true", help="未提供 PyTorch 检测加载器时退回 ONNX Runtime 自比对（仅调试，不是独立参考）")
     p.add_argument("--detect-only", action="store_true")
     args = p.parse_args()
     in_dir, rust_dir, out_dir = pathlib.Path(args.in_dir), pathlib.Path(args.rust_dir), pathlib.Path(args.out_dir)
@@ -245,9 +246,12 @@ def main() -> None:
         import importlib
         mod_name, fn_name = args.rfdetr_pt_loader.split(":", 1)
         det_backend, detect_fn = "pytorch", getattr(importlib.import_module(mod_name), fn_name)(dev)
-    else:
+    elif args.allow_cross_check_ref:
         det_sess = ort.InferenceSession(str(DEFAULT_MODELS / "detector/rfdetr-seg-2xl/rfdetr-seg-2xlarge.onnx"), providers=["CPUExecutionProvider"])
         det_backend, detect_fn = "onnx_cpu_cross_check", (lambda im: _tiled_detect(im, 1152, lambda tile: _rfdetr_tile(det_sess, tile)))
+    else:
+        p.error("rfdetr-seg-2xl 需要独立的 PyTorch 参考实现：请用 --rfdetr-pt-loader module:fn 提供；"
+                "--allow-cross-check-ref 仅退回 ONNX Runtime 自比对，不能作为验收依据")
 
     if not args.detect_only:
         ocr_model = AutoModel.from_pretrained(HAYAI_REPO, trust_remote_code=True).eval().float().to(dev)

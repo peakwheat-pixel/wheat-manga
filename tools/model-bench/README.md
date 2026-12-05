@@ -13,6 +13,9 @@
 - **检测（`ort`）**：单页框数一致率 ≥ 98%，匹配框平均 IoU ≥ 0.95；
 - **日/韩 OCR（`ort`）**：全测试集字符加权 CER 差值 `dataset_cer_diff`（`total_edits / total_ref_chars`）≤ 0.5%（单页同步记录字符加权 `cer_diff` 与框均值 `cer_box_mean`）；
 - **动态 LaMa 擦除（`candle`）**：在掩膜外扩 8px 区域内计算 `psnr_mask >= 35 dB`、`ssim_mask >= 0.97`，且严格要求掩膜外未修改像素 `outside_changed_px == 0`（整图 `psnr`/`ssim` 仅作辅助展示，避免被未修改背景稀释），并输出掩膜边缘 4x 放大并排对比图 `edge_compare_*.png`。
+- **门禁 Fail-Closed（不得静默跳过）**：
+  - 检测参考必须由独立的 PyTorch 实现生成，参考数据的 `timing.json` 须标记 `detector_reference_backend = "pytorch"`。用 ONNX Runtime 跑同一份 ONNX 的交叉自比对（`onnx_cpu_cross_check`）缺省判为不通过，仅本地调试可加 `--allow-cross-check-ref` 放行（报告记录该开关，不能作为验收依据）；生成参考数据时以 `gen_pytorch_ref.py --rfdetr-pt-loader module:fn` 提供独立检测实现。
+  - 擦除门禁要求 Rust 侧输出有效的 `mask.png`：掩膜缺失、为空，或掩膜 / `clean.png` 与参考尺寸不一致的用例直接判失败并在 `inpaint_note` 写明原因，不再缩放后比较，也不以整图指标代替掩膜区指标。
 
 ## 3. 运行方式
 1. 使用开发期 Rust 对拍工具导出推理结果（`regions.json`、`clean.png`、`timing.json`）：

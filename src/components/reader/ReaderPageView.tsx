@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { ReaderPageSurface } from '@/components/reader/ReaderPageSurface';
 import { getDoubleSpreadIndices } from '@/lib/readerLayout';
 import type { FontItem, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
@@ -21,7 +22,13 @@ interface ReaderPageViewProps {
 
 const EMPTY_REGIONS: RegionItem[] = [];
 const EMPTY_ISSUES: IssueMarkerItem[] = [];
+const SCROLL_SAVE_DEBOUNCE_MS = 300;
 type StripAnchor = { kind: 'saved' } | { kind: 'jump'; pageIndex: number };
+
+/** 会滚动容器的按键 */
+const STRIP_SCROLL_KEYS = new Set([
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' ',
+]);
 
 export function ReaderPageView(props: ReaderPageViewProps) {
   const {
@@ -31,7 +38,6 @@ export function ReaderPageView(props: ReaderPageViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoredForBookRef = useRef<string | null>(null);
   const targetAnchorRef = useRef<StripAnchor | null>(null);
-  const restoringUntilRef = useRef(0);
   const userScrolledRef = useRef(false);
   const lastJumpSeqRef = useRef<number | null>(null);
   const debounceRef = useRef<number | null>(null);
@@ -68,10 +74,45 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     };
   }, [state.book_id, state.layout_mode, onScrollMemory]);
 
+  // 书签锚点只在用户尚未接管时有效。接管与否只认真实滚动输入，不能靠 scroll 事件推断：
+  // 慢图加载后的校准同样会触发 scroll 事件，据此判定会把正在阅读的用户拉回书签位置
+  const markUserTookOver = useCallback(() => {
+    userScrolledRef.current = true;
+    targetAnchorRef.current = null;
+  }, []);
+
+  /** 滚动位置对应的可见页：取第一个已有 40% 高度越过视口顶部的页面 */
+  const visibleIndexAt = useCallback(
+    (el: HTMLDivElement, y: number) => {
+      for (const child of el.querySelectorAll<HTMLElement>('[data-page-idx]')) {
+        if (child.offsetTop + child.offsetHeight * 0.4 >= y) {
+          return Number(child.dataset.pageIdx ?? pageIdx);
+        }
+      }
+      return pageIdx;
+    },
+    [pageIdx],
+  );
+
+  const scheduleScrollSave = useCallback(
+    (y: number, idxOverride?: number) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      pendingScrollRef.current = { y, idx: idxOverride ?? visibleIndexAt(el, y) };
+      if (debounceRef.current) window.clearTimeout(debounceRef.current);
+      debounceRef.current = window.setTimeout(() => {
+        debounceRef.current = null;
+        const cur = pendingScrollRef.current;
+        pendingScrollRef.current = null;
+        if (cur) onScrollMemory(cur.y, cur.idx);
+      }, SCROLL_SAVE_DEBOUNCE_MS);
+    },
+    [onScrollMemory, visibleIndexAt],
+  );
+
   const applyAnchorPosition = useCallback((anchor: StripAnchor) => {
     const box = scrollRef.current;
     if (!box) return;
-    restoringUntilRef.current = Date.now() + 250;
     if (anchor.kind === 'jump') {
       const target = box.querySelector<HTMLElement>(`[data-page-idx="${anchor.pageIndex}"]`);
       if (target) box.scrollTop = target.offsetTop;
@@ -118,40 +159,42 @@ export function ReaderPageView(props: ReaderPageViewProps) {
   }, [jumpTarget, state.layout_mode, cancelPendingScrollSave, applyAnchorPosition]);
 
   const handleImageLayout = useCallback(() => {
+    const box = scrollRef.current;
     const anchor = targetAnchorRef.current;
-    if (!userScrolledRef.current && anchor) {
-      applyAnchorPosition(anchor);
-      if (anchor.kind === 'jump') {
-        const box = scrollRef.current;
-        const target = box?.querySelector<HTMLElement>(`[data-page-idx="${anchor.pageIndex}"]`);
-        if (target) onScrollMemory(target.offsetTop, anchor.pageIndex);
+    if (!box || userScrolledRef.current || !anchor) return;
+    applyAnchorPosition(anchor);
+    // 页面高度随图片陆续布局而变化，校准后的实际位置可能与书签记录不同：
+    // 按实际值回写，下次恢复才不会落到别处
+    if (anchor.kind === 'jump') {
+      if (box.querySelector(`[data-page-idx="${anchor.pageIndex}"]`)) {
+        scheduleScrollSave(box.scrollTop, anchor.pageIndex);
       }
+    } else {
+      scheduleScrollSave(box.scrollTop);
     }
-  }, [applyAnchorPosition, onScrollMemory]);
+  }, [applyAnchorPosition, scheduleScrollSave]);
 
-  const handleStripScroll = () => {
+  const handleStripScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el || state.layout_mode !== 'strip') return;
-    if (Date.now() < restoringUntilRef.current) return;
-    userScrolledRef.current = true;
-    targetAnchorRef.current = null;
-    const y = el.scrollTop;
-    let visIdx = pageIdx;
-    const children = el.querySelectorAll<HTMLElement>('[data-page-idx]');
-    for (const child of children) {
-      if (child.offsetTop + child.offsetHeight * 0.4 >= y) {
-        visIdx = Number(child.dataset.pageIdx ?? pageIdx);
-        break;
-      }
+    // 未接管时的 scroll 来自恢复、校准或图片布局位移，位置由校准流程负责回写
+    if (!userScrolledRef.current) return;
+    scheduleScrollSave(el.scrollTop);
+  }, [state.layout_mode, scheduleScrollSave]);
+
+  const handleStripPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // 只有按在滚动条上（target 即容器自身且位于其客户区之外）才算滚动意图，点内容区不算
+    if (e.target !== e.currentTarget) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (e.clientX >= rect.left + el.clientWidth || e.clientY >= rect.top + el.clientHeight) {
+      markUserTookOver();
     }
-    pendingScrollRef.current = { y, idx: visIdx };
-    if (debounceRef.current) window.clearTimeout(debounceRef.current);
-    debounceRef.current = window.setTimeout(() => {
-      debounceRef.current = null;
-      const cur = pendingScrollRef.current;
-      pendingScrollRef.current = null;
-      if (cur) onScrollMemory(cur.y, cur.idx);
-    }, 300);
+  };
+
+  const handleStripKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (STRIP_SCROLL_KEYS.has(e.key)) markUserTookOver();
   };
 
   if (pages.length === 0) {
@@ -164,7 +207,15 @@ export function ReaderPageView(props: ReaderPageViewProps) {
 
   if (state.layout_mode === 'strip') {
     return (
-      <div ref={scrollRef} onScroll={handleStripScroll} className="flex-1 overflow-y-auto rounded-xl bg-slate-950 p-4">
+      <div
+        ref={scrollRef}
+        onScroll={handleStripScroll}
+        onWheel={markUserTookOver}
+        onTouchStart={markUserTookOver}
+        onPointerDown={handleStripPointerDown}
+        onKeyDown={handleStripKeyDown}
+        className="flex-1 overflow-y-auto rounded-xl bg-slate-950 p-4"
+      >
         <div className="mx-auto flex max-w-3xl flex-col items-center gap-2">
           {pages.map((p) => (
             <ReaderPageSurface

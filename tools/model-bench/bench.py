@@ -57,10 +57,13 @@ def _ssim_region(la: np.ndarray, lb: np.ndarray, roi: np.ndarray | None = None, 
 def compute_inpaint_metrics(
     img_ref: Image.Image, img_rust: Image.Image, mask_img: Image.Image | None, dilate_px: int = 8
 ) -> dict[str, Any]:
-    ref_rgb = img_ref.convert("RGB")
-    rust_rgb = img_rust.convert("RGB")
+    """掩膜区 PSNR / SSIM 与掩膜外像素改动数。缺少掩膜或尺寸不一致时无法评估，直接报错而不降级：
+    任何「估一个数继续比」的回退都会让擦除门禁形同虚设"""
+    if mask_img is None:
+        raise ValueError("缺少 mask.png，无法评估擦除门禁")
+    ref_rgb, rust_rgb = img_ref.convert("RGB"), img_rust.convert("RGB")
     if ref_rgb.size != rust_rgb.size:
-        rust_rgb = rust_rgb.resize(ref_rgb.size, Image.Resampling.BILINEAR)
+        raise ValueError(f"擦除结果尺寸 {rust_rgb.size} 与参考 {ref_rgb.size} 不一致")
     a = np.asarray(ref_rgb, dtype=np.float64)
     b = np.asarray(rust_rgb, dtype=np.float64)
     la, lb = _luma(a), _luma(b)
@@ -69,20 +72,16 @@ def compute_inpaint_metrics(
     psnr_full = 99.0 if mse_full < 1e-9 else 10.0 * math.log10((255.0 ** 2) / mse_full)
     ssim_full = _ssim_region(la, lb, None)
 
-    if mask_img is None:
-        return {"psnr": round(psnr_full, 2), "ssim": round(ssim_full, 4), "psnr_mask": round(psnr_full, 2), "ssim_mask": round(ssim_full, 4), "outside_changed_px": 0}
-
     m_pil = mask_img.convert("L")
     if m_pil.size != ref_rgb.size:
-        m_pil = m_pil.resize(ref_rgb.size, Image.Resampling.NEAREST)
+        raise ValueError(f"掩膜尺寸 {m_pil.size} 与参考图像 {ref_rgb.size} 不一致")
     m_raw = np.asarray(m_pil) > 127
     ksize = dilate_px * 2 + 1
     m_dil = np.asarray(m_pil.filter(ImageFilter.MaxFilter(ksize))) > 127
+    if not np.any(m_dil):
+        raise ValueError("mask.png 为空掩膜，该用例未实际检验擦除质量")
 
     outside_changed = int(np.sum(np.any(np.abs(a[~m_raw] - b[~m_raw]) > 0.5, axis=1))) if np.any(~m_raw) else 0
-    if not np.any(m_dil):
-        return {"psnr": round(psnr_full, 2), "ssim": round(ssim_full, 4), "psnr_mask": 99.0, "ssim_mask": 1.0, "outside_changed_px": outside_changed}
-
     mse_mask = float(np.mean((a[m_dil] - b[m_dil]) ** 2))
     psnr_mask = 99.0 if mse_mask < 1e-9 else 10.0 * math.log10((255.0 ** 2) / mse_mask)
     ssim_mask = _ssim_region(la, lb, m_dil)
@@ -113,7 +112,11 @@ def _load_timing(case_dir: pathlib.Path) -> dict[str, Any]:
 
 
 def evaluate_case(
-    ref_case: pathlib.Path, rust_case: pathlib.Path, out_dir: pathlib.Path, require_clean: bool = True
+    ref_case: pathlib.Path,
+    rust_case: pathlib.Path,
+    out_dir: pathlib.Path,
+    require_clean: bool = True,
+    allow_cross_check_ref: bool = False,
 ) -> dict[str, Any]:
     ref_reg = json.loads((ref_case / "ref_regions.json").read_text(encoding="utf-8"))
     rust_reg = json.loads((rust_case / "regions.json").read_text(encoding="utf-8"))
@@ -138,29 +141,51 @@ def evaluate_case(
     rust_has_clean = (rust_case / "clean.png").is_file()
     has_clean = ref_has_clean and rust_has_clean
     inp = {"psnr": 0.0, "ssim": 0.0, "psnr_mask": 0.0, "ssim_mask": 0.0, "outside_changed_px": 0}
+    inpaint_ok, inpaint_note = False, ""
     if has_clean:
-        img_ref, img_rust = Image.open(ref_case / "ref_clean.png"), Image.open(rust_case / "clean.png")
-        msk = Image.open(rust_case / "mask.png") if (rust_case / "mask.png").is_file() else None
-        inp = compute_inpaint_metrics(img_ref, img_rust, msk, dilate_px=8)
-        if ref_reg:
-            save_edge_compare(img_ref, img_rust, ref_reg[0]["bbox"], out_dir / f"edge_compare_{ref_case.name}.png")
+        try:
+            img_ref, img_rust = Image.open(ref_case / "ref_clean.png"), Image.open(rust_case / "clean.png")
+            msk = Image.open(rust_case / "mask.png") if (rust_case / "mask.png").is_file() else None
+            inp = compute_inpaint_metrics(img_ref, img_rust, msk, dilate_px=8)
+        except (OSError, ValueError) as exc:
+            inpaint_note = str(exc)
+        else:
+            inpaint_ok = inp["psnr_mask"] >= 35.0 and inp["ssim_mask"] >= 0.97 and inp["outside_changed_px"] == 0
+            if not inpaint_ok:
+                inpaint_note = f"掩膜区指标未达标 (psnr_mask={inp['psnr_mask']}, ssim_mask={inp['ssim_mask']}, outside_changed_px={inp['outside_changed_px']})"
+            if ref_reg:
+                save_edge_compare(img_ref, img_rust, ref_reg[0]["bbox"], out_dir / f"edge_compare_{ref_case.name}.png")
+    elif require_clean and not has_clean:
+        inpaint_note = "Rust 侧缺少擦除结果 clean.png" if ref_has_clean else "参考数据缺少 ref_clean.png"
+
+    # 检测参考必须是独立的 PyTorch 实现；ONNX Runtime 跑同一份 ONNX 只能算自比对，缺省不予验收
+    t_rust, t_ref = _load_timing(rust_case), _load_timing(ref_case)
+    ref_backend = t_ref.get("detector_reference_backend")
+    independent_ref_ok = ref_backend == "pytorch" or allow_cross_check_ref
+    reference_note = "" if independent_ref_ok else (
+        f"检测参考不是独立的 PyTorch 实现（detector_reference_backend={ref_backend!r}），"
+        "需重新生成参考数据，或仅调试时加 --allow-cross-check-ref"
+    )
 
     mean_iou = sum(ious) / max(len(ious), 1) if ious else 1.0
     char_cer = (total_edits / total_chars) if total_chars > 0 else 0.0
     box_cer_mean = sum(box_cers) / max(len(box_cers), 1) if box_cers else 0.0
-    t_rust, t_ref = _load_timing(rust_case), _load_timing(ref_case)
-    inpaint_ok = (
-        (not require_clean or (ref_has_clean and rust_has_clean))
+    passed = (
+        independent_ref_ok
+        and count_match_rate >= 0.98
+        and mean_iou >= 0.95
+        and (not require_clean or (ref_has_clean and rust_has_clean))
         and ((not ref_has_clean) or rust_has_clean)
-        and ((not has_clean) or (inp["psnr_mask"] >= 35.0 and inp["ssim_mask"] >= 0.97 and inp["outside_changed_px"] == 0))
+        and ((not has_clean) or inpaint_ok)
     )
-    passed = count_match_rate >= 0.98 and mean_iou >= 0.95 and inpaint_ok
     return {
         "case": ref_case.name, "ref_count": ref_n, "rust_count": rust_n,
         "count_match_rate": round(count_match_rate, 4), "mean_iou": round(mean_iou, 4),
         "cer_diff": round(char_cer, 4), "cer_box_mean": round(box_cer_mean, 4),
         "ocr_edits": total_edits, "ocr_chars": total_chars,
-        **inp, "rust_ms": t_rust.get("total_ms"), "ref_ms": t_ref.get("total_ms"), "passed": passed,
+        **inp, "rust_ms": t_rust.get("total_ms"), "ref_ms": t_ref.get("total_ms"),
+        "detector_reference_backend": ref_backend, "independent_detector_reference": ref_backend == "pytorch",
+        "inpaint_ok": inpaint_ok, "inpaint_note": inpaint_note, "reference_note": reference_note, "passed": passed,
     }
 
 
@@ -170,7 +195,8 @@ def main() -> None:
     parser.add_argument("--rust-dir", required=True)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--min-cases", type=int, default=15)
-    parser.add_argument("--allow-missing-clean", action="store_true")
+    parser.add_argument("--allow-missing-clean", action="store_true", help="参考数据未生成擦除底图时放行（仅做检测 / OCR 对拍）")
+    parser.add_argument("--allow-cross-check-ref", action="store_true", help="放行非 PyTorch 的检测参考（如 ONNX Runtime 自比对）；仅供本地调试，不能作为验收依据")
     args = parser.parse_args()
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -188,7 +214,11 @@ def main() -> None:
                 "missing_rust_output": True,
             })
             continue
-        cases.append(evaluate_case(rc, rust_case, out_dir, require_clean=not args.allow_missing_clean))
+        cases.append(evaluate_case(
+            rc, rust_case, out_dir,
+            require_clean=not args.allow_missing_clean,
+            allow_cross_check_ref=args.allow_cross_check_ref,
+        ))
     tot_edits = sum(c["ocr_edits"] for c in cases)
     tot_chars = sum(c["ocr_chars"] for c in cases)
     dataset_cer = round((tot_edits / tot_chars) if tot_chars > 0 else 0.0, 6)
@@ -203,6 +233,8 @@ def main() -> None:
         "total_ref_chars": tot_chars,
         "min_psnr_mask": min_psnr_m,
         "min_ssim_mask": min_ssim_m,
+        "missing_clean_allowed": args.allow_missing_clean,
+        "cross_check_ref_allowed": args.allow_cross_check_ref,
         "cases": cases,
     }
     (out_dir / "bench_report.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

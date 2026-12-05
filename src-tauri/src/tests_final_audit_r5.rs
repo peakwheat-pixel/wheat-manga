@@ -20,7 +20,7 @@ use crate::db::models_workbench::{CreateRegionInput, UpdateRegionInput};
 use crate::db::repo_books::list_pages;
 use crate::db::repo_workbench::{create_region, update_region};
 use crate::error::AppResult;
-use crate::export::pdf_builder::PdfTextRun;
+use crate::export::pdf_text::PdfTextRun;
 use crate::export::{BeginExportInput, ExportManager};
 use crate::media::importer::{import_archive, import_folder, import_pdf};
 use crate::media::reader::read_page_raw;
@@ -251,6 +251,7 @@ fn test_r5_p1_03_pdf_composite_rejection_and_p1_04_05_font_tounicode_extract() {
     }).unwrap();
     mgr.set_page_text(&db, &sid, 0, pages[0].id.clone(), vec![PdfTextRun {
         text: "你好世界東京ABC-123𠮷😀".into(), x: 0.1, y: 0.2, font_size: 16.0, rotation: 0.0, vertical: false, step_y: 20.0,
+        advances: vec![20.0; 15],
     }]).unwrap();
     update_region(&db, UpdateRegionInput {
         id: r.id, bbox_x: 0.1, bbox_y: 0.1, bbox_w: 0.8, bbox_h: 0.8, in_bubble: true, is_sfx: false,

@@ -9,6 +9,7 @@ use zip::ZipArchive;
 use crate::db::backup::{create_backup, validate_backup_filename};
 use crate::db::models::RestoreBackupResult;
 use crate::db::pool::DbManager;
+use crate::db::SwapTail;
 use crate::error::{AppError, AppResult};
 
 const REQUIRED_PROBES: [(&str, &str); 8] = [
@@ -112,6 +113,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> AppResult<()> {
 }
 
 enum CacheSwapOutcome {
+    /// 新缓存已就位、旧缓存移至 `old_cache` 暂存；由调用方在确认新库可用后再删除
     Swapped,
     PreservedOriginal(String),
     RollbackFailed(String),
@@ -139,10 +141,25 @@ fn swap_clean_cache(clean_dir: &Path, next_cache: &Path, old_cache: &Path) -> Ca
             "数据库已恢复，但擦除底图缓存切换失败（已回滚保留原缓存）: {err}"
         ));
     }
-    if had_old {
-        let _ = fs::remove_dir_all(old_cache);
-    }
     CacheSwapOutcome::Swapped
+}
+
+/// 已就位的新缓存与旧库的共同提交尾：新库启动成功才删除旧缓存，旧库还原后把旧缓存换回
+fn cache_swap_tail(clean_dir: &Path, next_cache: &Path, old_cache: &Path, had_old: bool) -> SwapTail {
+    let (commit_old, rollback_clean, rollback_old, rollback_next) =
+        (old_cache.to_path_buf(), clean_dir.to_path_buf(), old_cache.to_path_buf(), next_cache.to_path_buf());
+    SwapTail::new(
+        move || {
+            let _ = fs::remove_dir_all(&commit_old);
+        },
+        move || {
+            let _ = fs::remove_dir_all(&rollback_clean);
+            let _ = fs::remove_dir_all(&rollback_next);
+            if had_old && rollback_old.is_dir() {
+                let _ = fs::rename(&rollback_old, &rollback_clean);
+            }
+        },
+    )
 }
 
 fn rollback_sqlite_files(renamed: &[(std::path::PathBuf, std::path::PathBuf)], db_file: &Path) {
@@ -212,9 +229,11 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<RestoreBackup
 
         let _ = create_backup(db, false, "pre-restore")?;
 
+        let had_old_cache = paths.clean_cache_dir.is_dir();
         let mut cache_restored = true;
         let mut warning = None;
-        db.replace_database(|p| {
+        // 库文件与缓存同属一次排他切换：缓存只在此处把旧代移到暂存目录，提交/回滚交给二级提交尾
+        db.replace_database_with_tail(|p| {
             let mut renamed: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
             for suffix in ["", "-wal", "-shm"] {
                 let target = Path::new(&format!("{}{}", p.db_file.display(), suffix)).to_path_buf();
@@ -234,9 +253,12 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<RestoreBackup
                 rollback_sqlite_files(&renamed, &p.db_file);
                 return Err(AppError::Io(copy_err));
             }
+            let mut tail = SwapTail::none();
             if has_staged_cache {
                 match swap_clean_cache(&p.clean_cache_dir, &next_cache, &old_cache) {
-                    CacheSwapOutcome::Swapped => {}
+                    CacheSwapOutcome::Swapped => {
+                        tail = cache_swap_tail(&p.clean_cache_dir, &next_cache, &old_cache, had_old_cache);
+                    }
                     CacheSwapOutcome::PreservedOriginal(msg) => {
                         cache_restored = false;
                         warning = Some(msg);
@@ -247,7 +269,7 @@ pub fn restore_backup(db: &DbManager, filename: &str) -> AppResult<RestoreBackup
                     }
                 }
             }
-            Ok(())
+            Ok(tail)
         })?;
 
         Ok(RestoreBackupResult { db_restored: true, cache_restored, warning })

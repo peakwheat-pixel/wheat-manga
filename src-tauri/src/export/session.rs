@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::ai::traits::{ImageBuffer, UpscaleEngine};
@@ -11,9 +11,11 @@ use crate::db::repo_books::{get_book_summary, list_pages};
 use crate::db::repo_regions::list_page_regions;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::export::archive::{encode_image_bytes, finalize_inner, StoredExportPage};
+use crate::export::archive::{encode_image_bytes, stage_export_output};
 use crate::export::export_fs::validate_export_output_path;
-use crate::export::pdf_builder::PdfTextRun;
+use crate::export::pdf_text::PdfTextRun;
+use crate::export::session_state::{ExportSession, InFlightGuard, SessionEntry};
+use crate::export::types::{ExportResult, FinalizeJob, StagedExport, StoredExportPage};
 
 const MAX_EXPORT_PAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -30,48 +32,6 @@ pub struct BeginExportInput {
     pub upscale_enabled: bool,
     #[serde(default = "default_true")]
     pub include_text: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ExportResult {
-    pub output_path: String,
-    pub page_count: usize,
-    pub total_bytes: u64,
-}
-
-pub(crate) struct ExportSession {
-    pub(crate) book_id: String,
-    pub(crate) export_format: String,
-    pub(crate) image_format: String,
-    pub(crate) output_path: PathBuf,
-    pub(crate) tmp_dir: PathBuf,
-    pub(crate) upscale_enabled: bool,
-    pub(crate) include_text: bool,
-    pub(crate) cancelled: bool,
-    pub(crate) finalizing: bool,
-    pub(crate) in_flight_appends: usize,
-    pub(crate) pages: Vec<StoredExportPage>,
-    pending_text: HashMap<usize, (String, Vec<PdfTextRun>)>,
-}
-
-impl Drop for ExportSession {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.tmp_dir);
-    }
-}
-
-type SessionEntry = Arc<(Mutex<ExportSession>, Condvar)>;
-
-struct InFlightGuard<'a> {
-    entry: &'a SessionEntry,
-}
-
-impl Drop for InFlightGuard<'_> {
-    fn drop(&mut self) {
-        let mut g = self.entry.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.in_flight_appends = g.in_flight_appends.saturating_sub(1);
-        self.entry.1.notify_all();
-    }
 }
 
 pub struct ExportManager {
@@ -118,6 +78,7 @@ impl ExportManager {
             include_text: input.include_text,
             cancelled: false,
             finalizing: false,
+            finalized: false,
             in_flight_appends: 0,
             pages: Vec::new(),
             pending_text: HashMap::new(),
@@ -138,7 +99,7 @@ impl ExportManager {
         Ok(g.upscale_enabled)
     }
 
-    fn get_session_entry(&self, session_id: &str) -> AppResult<SessionEntry> {
+    pub(crate) fn get_session_entry(&self, session_id: &str) -> AppResult<SessionEntry> {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -199,16 +160,15 @@ impl ExportManager {
             return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{book_id}`")));
         }
 
-        let (final_w, final_h, final_bytes) = if let Some(up) = upscaler {
+        let final_bytes = if let Some(up) = upscaler {
             let dyn_img = image::load_from_memory(&bytes)
                 .map_err(|e| AppError::Validation(format!("解码待超分导出页失败: {e}")))?;
             let rgb = dyn_img.to_rgb8();
             let buf = ImageBuffer { width: rgb.width(), height: rgb.height(), rgb: rgb.into_raw() };
             let out_buf = up.upscale(&buf, 0)?;
-            let enc = encode_image_bytes(&out_buf, &img_format)?;
-            (out_buf.width, out_buf.height, enc)
+            encode_image_bytes(&out_buf, &img_format)?
         } else {
-            (width, height, bytes)
+            bytes
         };
 
         let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -235,8 +195,9 @@ impl ExportManager {
         let entry_page = StoredExportPage {
             page_index,
             page_id,
-            width: final_w,
-            height: final_h,
+            // 记录排版快照所在的源位图尺寸：超分只改变落盘像素数，不改变页面与文本层的坐标系
+            source_width: width,
+            source_height: height,
             file_path,
             regions: regions_snapshot,
             text_runs,
@@ -249,17 +210,31 @@ impl ExportManager {
         Ok(())
     }
 
+    /// 封装会话：写出成品并提交。会话在全程保留在会话表中，
+    /// 用户在封装期间发起的取消才能在提交点被看到；结束后才移出会话表
     pub fn finalize_session(&self, db: &DbManager, session_id: &str) -> AppResult<ExportResult> {
-        let entry = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session_id)
-            .ok_or_else(|| AppError::NotFound("导出会话不存在或已结束".to_string()))?;
+        let entry = self.get_session_entry(session_id)?;
+        let result = self.finalize_entry(db, &entry);
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+        result
+    }
 
+    fn finalize_entry(&self, db: &DbManager, entry: &SessionEntry) -> AppResult<ExportResult> {
+        let job = self.begin_finalize(entry)?;
+        validate_export_output_path(db, &job.output_path)?;
+        // 写出成品可能耗时数分钟，期间不持有会话锁，取消请求才不会被阻塞到提交之后
+        let staged = stage_export_output(&job)?;
+        self.commit_staged(db, entry, staged)
+    }
+
+    /// 置封装标记、等待在途追加结束，然后取出页面快照
+    pub(crate) fn begin_finalize(&self, entry: &SessionEntry) -> AppResult<FinalizeJob> {
         let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
         if g.cancelled {
             return Err(AppError::NotFound("导出会话已取消".to_string()));
+        }
+        if g.finalizing {
+            return Err(AppError::Validation("导出会话已在封装中".to_string()));
         }
         g.finalizing = true;
         g = entry
@@ -269,18 +244,44 @@ impl ExportManager {
         if g.cancelled {
             return Err(AppError::NotFound("导出会话已取消".to_string()));
         }
-        validate_export_output_path(db, &g.output_path)?;
+        // 页面可能乱序追加，成品必须按页码升序
         g.pages.sort_by_key(|p| p.page_index);
-        finalize_inner(db, &g)
+        Ok(FinalizeJob {
+            export_format: g.export_format.clone(),
+            include_text: g.include_text,
+            output_path: g.output_path.clone(),
+            pages: std::mem::take(&mut g.pages),
+        })
     }
 
+    /// 提交点：持会话锁复核取消标记后提交成品，使「取消」与「提交」严格有序。
+    /// 持锁期间到达的取消会等待提交完成，随后看到 `finalized` 而不生效，导出以成功回执结束
+    pub(crate) fn commit_staged(&self, db: &DbManager, entry: &SessionEntry, staged: StagedExport) -> AppResult<ExportResult> {
+        let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.cancelled {
+            return Err(AppError::NotFound("导出会话已取消".to_string()));
+        }
+        let result = staged.commit(db);
+        g.finalized = true;
+        result
+    }
+
+    /// 请求取消：标记后立即移出会话表，此后该会话 id 不可再用。
+    /// 已提交完成的会话不受影响；正在封装的会话会在提交点看到标记并丢弃暂存成品
     pub fn cancel_session(&self, session_id: &str) {
-        if let Some(entry) = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id) {
+        let Some(entry) = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(session_id).cloned() else {
+            return;
+        };
+        {
             let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+            if g.finalized {
+                return;
+            }
             g.cancelled = true;
             g.pages.clear();
             g.pending_text.clear();
-            entry.1.notify_all();
         }
+        entry.1.notify_all();
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
     }
 }

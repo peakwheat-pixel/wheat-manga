@@ -8,6 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::db::paths::AppPaths;
 use crate::db::schema::init_schema_and_seeds;
+use crate::db::swap_tail::SwapTail;
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug)]
@@ -193,11 +194,24 @@ impl DbManager {
             .map_err(|e| AppError::Channel(format!("接收异步写回执失败: {e}")))?
     }
 
-    /// 整库恢复专用：获取排他写锁，等待所有活跃读连接与写任务结束后再原子替换数据库
+    /// 整库恢复专用（不含缓存等附属资源）：仅替换数据库文件
     pub fn replace_database<F>(&self, swap_fn: F) -> AppResult<()>
     where
         F: FnOnce(&AppPaths) -> AppResult<()>,
     {
+        self.replace_database_with_tail(|p| swap_fn(p).map(|_| SwapTail::none()))
+    }
+
+    /// 整库恢复专用：获取排他写锁，等待所有活跃读连接与写任务结束后再原子替换数据库。
+    /// 与导入落库、导出提交共用 `source_commit_lock`（锁序 source_commit_lock -> inner），
+    /// 防止恢复切换到引用目标文件的新库时，导出仍按旧库的来源名单完成覆盖。
+    /// `swap_fn` 在排他区内准备新文件并返回二级提交尾：新库启动成功才 commit 附属资源，
+    /// 启动失败则先从 .rollback 还原旧库文件，再执行 rollback，保证库与缓存同成同败
+    pub fn replace_database_with_tail<F>(&self, swap_fn: F) -> AppResult<()>
+    where
+        F: FnOnce(&AppPaths) -> AppResult<SwapTail>,
+    {
+        let _source_guard = self.lock_source_commit();
         let mut guard = self
             .inner
             .write()
@@ -213,11 +227,13 @@ impl DbManager {
         match Self::start_inner(&self.paths.db_file) {
             Ok(new_inner) => {
                 *guard = Some(new_inner);
+                drop(guard);
+                let committed = swap_res.map(|tail| tail.commit());
                 for suffix in ["", "-wal", "-shm"] {
                     let rb = Path::new(&format!("{}{}.rollback", self.paths.db_file.display(), suffix)).to_path_buf();
                     let _ = std::fs::remove_file(rb);
                 }
-                swap_res
+                committed
             }
             Err(start_err) => {
                 // 新库无法打开时自动从 .rollback 还原旧库并重开连接池，防止 DbManager 永久卡在恢复态
@@ -232,12 +248,22 @@ impl DbManager {
                         }
                     }
                 }
+                // 旧库文件确认还原后才把附属资源换回；还原失败则原样保留现场交由人工恢复
+                let swap_err = match swap_res {
+                    Ok(tail) => {
+                        if rolled_back {
+                            tail.rollback();
+                        }
+                        None
+                    }
+                    Err(e) => Some(e),
+                };
                 if rolled_back {
                     if let Ok(restored_old) = Self::start_inner(&self.paths.db_file) {
                         *guard = Some(restored_old);
                     }
                 }
-                Err(swap_res.err().unwrap_or(start_err))
+                Err(swap_err.unwrap_or(start_err))
             }
         }
     }
