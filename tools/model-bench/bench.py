@@ -1,6 +1,7 @@
 """开发期模型对拍量化评估脚本：对比 PyTorch 参考输出与 Rust 推理结果并执行强阈值验收。"""
 
 import argparse
+import hashlib
 import json
 import math
 import pathlib
@@ -88,8 +89,8 @@ def compute_inpaint_metrics(
     return {
         "psnr": round(psnr_full, 2),
         "ssim": round(ssim_full, 4),
-        "psnr_mask": round(psnr_mask, 2),
-        "ssim_mask": round(ssim_mask, 4),
+        "psnr_mask": psnr_mask,
+        "ssim_mask": ssim_mask,
         "outside_changed_px": outside_changed,
     }
 
@@ -121,12 +122,16 @@ def evaluate_case(
     ref_reg = json.loads((ref_case / "ref_regions.json").read_text(encoding="utf-8"))
     rust_reg = json.loads((rust_case / "regions.json").read_text(encoding="utf-8"))
     ious, box_cers, total_edits, total_chars = [], [], 0, 0
-    for rr in ref_reg:
-        best_iou, best_txt = 0.0, ""
-        for ru in rust_reg:
-            v = box_iou(rr["bbox"], ru["bbox"])
-            if v > best_iou:
-                best_iou, best_txt = v, ru.get("source_text", "")
+    # 同一个预测框只能命中一个参考框，按重叠率从高到低分配。
+    edges = sorted(((box_iou(rr["bbox"], ru["bbox"]), i, j)
+                    for i, rr in enumerate(ref_reg) for j, ru in enumerate(rust_reg)), reverse=True)
+    matches, used = {}, set()
+    for score, i, j in edges:
+        if score > 0 and i not in matches and j not in used:
+            matches[i] = (score, rust_reg[j].get("source_text", ""))
+            used.add(j)
+    for i, rr in enumerate(ref_reg):
+        best_iou, best_txt = matches.get(i, (0.0, ""))
         ious.append(best_iou)
         gt = rr.get("source_text", "")
         if gt:
@@ -170,8 +175,15 @@ def evaluate_case(
     mean_iou = sum(ious) / max(len(ious), 1) if ious else 1.0
     char_cer = (total_edits / total_chars) if total_chars > 0 else 0.0
     box_cer_mean = sum(box_cers) / max(len(box_cers), 1) if box_cers else 0.0
+    mask_path = rust_case / "mask.png"
+    mask_hash = hashlib.sha256(mask_path.read_bytes()).hexdigest() if mask_path.is_file() else None
+    complete = bool(t_ref.get("complete") and t_rust.get("complete")
+                    and t_ref.get("source_sha256") and t_ref["source_sha256"] == t_rust.get("source_sha256")
+                    and mask_hash and t_ref.get("mask_sha256") == t_rust.get("mask_sha256") == mask_hash
+                    and all(isinstance(t.get(k), (int, float)) and t[k] >= 0
+                            for t in (t_ref, t_rust) for k in ("det_ms", "ocr_ms", "lama_ms", "total_ms")))
     passed = (
-        independent_ref_ok
+        independent_ref_ok and (complete or not require_clean)
         and count_match_rate >= 0.98
         and mean_iou >= 0.95
         and (not require_clean or (ref_has_clean and rust_has_clean))
@@ -179,7 +191,7 @@ def evaluate_case(
         and ((not has_clean) or inpaint_ok)
     )
     return {
-        "case": ref_case.name, "ref_count": ref_n, "rust_count": rust_n,
+        "case": ref_case.name, "complete": complete, "ref_count": ref_n, "rust_count": rust_n,
         "count_match_rate": round(count_match_rate, 4), "mean_iou": round(mean_iou, 4),
         "cer_diff": round(char_cer, 4), "cer_box_mean": round(box_cer_mean, 4),
         "ocr_edits": total_edits, "ocr_chars": total_chars,
@@ -221,12 +233,22 @@ def main() -> None:
         ))
     tot_edits = sum(c["ocr_edits"] for c in cases)
     tot_chars = sum(c["ocr_chars"] for c in cases)
-    dataset_cer = round((tot_edits / tot_chars) if tot_chars > 0 else 0.0, 6)
+    dataset_cer = tot_edits / tot_chars if tot_chars else None
     min_psnr_m = min((c["psnr_mask"] for c in cases if c["psnr_mask"] > 0), default=0.0)
     min_ssim_m = min((c["ssim_mask"] for c in cases if c["ssim_mask"] > 0), default=0.0)
-    all_ok = len(cases) >= args.min_cases and all(c["passed"] for c in cases) and dataset_cer <= 0.005
+    languages = {}
+    for lang in ("ja", "ko"):
+        rows = [c for c in cases if c["case"].startswith("kr_") == (lang == "ko")]
+        chars = sum(c["ocr_chars"] for c in rows)
+        edits = sum(c["ocr_edits"] for c in rows)
+        languages[lang] = {"chars": chars, "edits": edits, "cer": edits / chars if chars else None,
+                           "agreement": max(0, 1 - edits / chars) if chars else None}
+    debug = args.allow_missing_clean or args.allow_cross_check_ref or args.min_cases < 15
+    checks_ok = len(cases) >= args.min_cases and all(c["passed"] for c in cases)
+    all_ok = (not debug and checks_ok and all(v["chars"] for v in languages.values())
+              and dataset_cer is not None and dataset_cer <= 0.005)
     payload = {
-        "all_passed": all_ok,
+        "all_passed": all_ok, "debug": debug, "checks_passed": checks_ok, "languages": languages,
         "case_count": len(cases),
         "dataset_cer_diff": dataset_cer,
         "total_ocr_edits": tot_edits,
@@ -239,6 +261,8 @@ def main() -> None:
     }
     (out_dir / "bench_report.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+    if not (checks_ok if debug else all_ok):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

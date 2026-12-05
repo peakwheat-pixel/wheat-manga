@@ -42,6 +42,16 @@ mod tests_final_audit_r6_font;
 #[cfg(test)]
 mod tests_final_audit_r6_vlm;
 #[cfg(test)]
+mod tests_final_audit_r7;
+#[cfg(test)]
+mod tests_final_audit_r7_lock;
+#[cfg(test)]
+mod tests_final_audit_r7_wb;
+#[cfg(test)]
+mod tests_final_audit_r7_conc;
+#[cfg(test)]
+mod tests_final_audit_r7_misc;
+#[cfg(test)]
 mod tests_phase4_export;
 #[cfg(test)]
 mod tests_phase4_fixes;
@@ -86,6 +96,11 @@ pub fn run() {
         Ok(p) => p,
         Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法初始化数据目录: {e}")),
     };
+    // 同一数据根仅允许一个写入实例，锁随进程退出释放。
+    let _instance = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(paths.root.join(".instance.lock"))
+        .unwrap_or_else(|e| fatal_exit("启动失败", format!("无法打开数据目录锁：{e}")));
+    _instance.try_lock().unwrap_or_else(|e| fatal_exit("启动失败", format!("数据目录正在使用或无法加锁：{e}")));
     let models_dir = paths.models_dir.clone();
     let db = match DbManager::open(paths) {
         Ok(d) => Arc::new(d),
@@ -94,7 +109,7 @@ pub fn run() {
     if let Err(e) = recover_interrupted_pages(&db) {
         eprintln!("[startup] 恢复上次中断残留页面状态失败: {e}");
     }
-    export::cleanup_stale_export_dirs();
+    export::cleanup_stale_export_dirs(&db.paths().root);
 
     let model_registry = Arc::new(RwLock::new(Vec::new()));
     let reg_bg = model_registry.clone();

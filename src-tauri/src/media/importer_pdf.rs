@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::db::models::BookSummary;
 use crate::db::pool::DbManager;
-use crate::db::repo_books::{insert_imported_book, NewBookInput, NewPageInput};
+use crate::db::repo_books::{insert_scanned_book, NewBookInput, NewPageInput};
 use crate::error::{AppError, AppResult};
 use crate::media::importer::{normalize_path_str, webtoon_flag};
 use crate::media::pdf_raster::extract_pdf_page_raster;
@@ -17,6 +17,8 @@ pub fn import_pdf(
     language_hint: String,
     sfx_policy: String,
 ) -> AppResult<BookSummary> {
+    let _source_guard = db.lock_source_commit();
+    db.paths().check_import_source(pdf_path)?;
     if !pdf_path.is_file() {
         return Err(AppError::Validation("所选 PDF 文件不存在".to_string()));
     }
@@ -48,7 +50,7 @@ pub fn import_pdf(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "未命名 PDF".to_string());
 
-    insert_imported_book(
+    insert_scanned_book(
         db,
         NewBookInput {
             id: Uuid::new_v4().to_string(),

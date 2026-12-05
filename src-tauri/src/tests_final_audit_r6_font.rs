@@ -97,7 +97,14 @@ fn validate_sfnt(ttf: &[u8]) -> u16 {
         .map(|i| if loca_long { be32(ttf, loca + i * 4) as usize } else { be16(ttf, loca + i * 2) as usize * unit })
         .collect();
     assert!(offsets.windows(2).all(|w| w[0] <= w[1]), "loca 偏移须单调不减");
-    assert_eq!(offsets[num_glyphs as usize], table(b"glyf").1, "loca 末项须等于 glyf 长度");
+    let (glyf, glyf_len) = table(b"glyf");
+    for span in offsets.windows(2) {
+        assert!(span[1] - span[0] >= 14, "每个检索字形需要有效轮廓");
+        let start = glyf + span[0];
+        assert_eq!(i16(ttf, start), 1);
+        assert_eq!(be16(ttf, start + 10), 3);
+    }
+    assert_eq!(offsets[num_glyphs as usize], glyf_len, "loca 末项须等于 glyf 长度");
 
     let (os2, os2_len) = table(b"OS/2");
     let expected = match be16(ttf, os2) {

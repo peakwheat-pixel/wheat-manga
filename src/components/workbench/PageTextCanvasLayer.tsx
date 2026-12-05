@@ -27,7 +27,7 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
   const safeH = Math.max(1, pageH);
   const rawDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
   const maxScale = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, safeW * safeH));
-  const renderScale = Math.max(1, Math.min(rawDpr, maxScale));
+  const renderScale = Math.min(rawDpr, maxScale, 16384 / Math.max(safeW, safeH));
 
   useEffect(() => {
     if (!visible || regions.length === 0) return;
@@ -45,7 +45,7 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+    ctx.setTransform(canvas.width / safeW, 0, 0, canvas.height / safeH, 0, 0);
     ctx.clearRect(0, 0, safeW, safeH);
     if (!visible || regions.length === 0) return;
     drawPageRegionsOnCanvas(ctx, regions, safeW, safeH, fonts);

@@ -44,20 +44,12 @@ pub fn delete_secret(account: &str) -> AppResult<()> {
     }
 }
 
-/// 仅检测凭据是否存在，绝不将明文回传给前端
-pub fn has_secret(account: &str) -> bool {
-    entry_for(account)
-        .and_then(|entry| entry.get_password().map_err(|e| AppError::Keyring(e.to_string())))
-        .map(|val| !val.is_empty())
-        .unwrap_or(false)
-}
-
-/// 仅供 Rust 后台翻译/插件请求读取凭据，严禁向前端或日志输出明文
-pub fn get_secret(account: &str) -> Option<String> {
-    entry_for(account)
-        .ok()
-        .and_then(|entry| entry.get_password().ok())
-        .filter(|val| !val.trim().is_empty())
+pub(super) fn read_record(account: &str) -> AppResult<Option<String>> {
+    match entry_for(account)?.get_password() {
+        Ok(s) => Ok(Some(s)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(AppError::Keyring(e.to_string())),
+    }
 }
 
 fn mask_token_prefix(input: &str, prefix: &str) -> String {

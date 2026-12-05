@@ -191,6 +191,9 @@ fn verify_full_page_coverage(ctm: Matrix, page_box: [f64; 4], image_size: (i64, 
         }
     };
     let edge_tol = 0.5_f64.max(ctm.magnitude() * 1e-3);
+    if ix0 < llx - edge_tol || iy0 < lly - edge_tol || ix1 > urx + edge_tol || iy1 > ury + edge_tol {
+        return Err(reject(page_num, "的位图超出页面边界，直接抽取会暴露被裁切的内容"));
+    }
     if ix0 > llx + edge_tol || iy0 > lly + edge_tol || ix1 < urx - edge_tol || iy1 < ury - edge_tol {
         let overlap = (ix1.min(urx) - ix0.max(llx)).max(0.0) * (iy1.min(ury) - iy0.max(lly)).max(0.0);
         let ratio = overlap / (page_w * page_h) * 100.0;
@@ -261,6 +264,7 @@ pub fn verify_page_is_single_full_page_image(
             "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "sh" | "BI" | "ID" | "EI" => {
                 return Err(reject(page_num, format!("包含矢量绘制或内联图像合成操作（{}）", op.operator)));
             }
+            "gs" | "BDC" => return Err(reject(page_num, "包含外部图形状态或条件内容，无法确认整页等价")),
             "W" | "W*" => return Err(reject(page_num, "包含剪裁路径（W n），无法确认整页等价")),
             _ => {}
         }

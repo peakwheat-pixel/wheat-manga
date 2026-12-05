@@ -3,7 +3,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
-use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::ai::traits::{ImageBuffer, UpscaleEngine};
@@ -15,24 +14,9 @@ use crate::export::archive::{encode_image_bytes, stage_export_output};
 use crate::export::export_fs::validate_export_output_path;
 use crate::export::pdf_text::PdfTextRun;
 use crate::export::session_state::{ExportSession, InFlightGuard, SessionEntry};
-use crate::export::types::{ExportResult, FinalizeJob, StagedExport, StoredExportPage};
+use crate::export::types::{BeginExportInput, ExportResult, FinalizeJob, StagedExport, StoredExportPage};
 
 const MAX_EXPORT_PAGE_BYTES: usize = 64 * 1024 * 1024;
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct BeginExportInput {
-    pub book_id: String,
-    pub export_format: String,
-    pub image_format: String,
-    pub output_path: String,
-    pub upscale_enabled: bool,
-    #[serde(default = "default_true")]
-    pub include_text: bool,
-}
 
 pub struct ExportManager {
     sessions: Mutex<HashMap<String, SessionEntry>>,
@@ -49,7 +33,18 @@ impl ExportManager {
         Self { sessions: Mutex::new(HashMap::new()) }
     }
 
+    /// 仅供测试：不带导出锁开始会话。界面入口必须走 [`Self::begin_with_lease`]
+    #[cfg(test)]
     pub fn begin_session(&self, db: &DbManager, input: BeginExportInput) -> AppResult<String> {
+        self.begin_inner(db, input, None)
+    }
+
+    /// 界面入口：调用方必须已持有导出锁（与流水线、精修写入互斥），锁随会话生存
+    pub(crate) fn begin_with_lease(&self, db: &DbManager, input: BeginExportInput, lease: crate::state::ExportLease) -> AppResult<String> {
+        self.begin_inner(db, input, Some(lease))
+    }
+
+    fn begin_inner(&self, db: &DbManager, input: BeginExportInput, lease: Option<crate::state::ExportLease>) -> AppResult<String> {
         if !matches!(input.export_format.as_str(), "zip" | "pdf") {
             return Err(AppError::Validation(format!("不支持的导出格式: {}", input.export_format)));
         }
@@ -66,9 +61,15 @@ impl ExportManager {
         let output_path = validate_export_output_path(db, PathBuf::from(out_trim).as_path())?;
 
         let sid = Uuid::new_v4().to_string();
-        let tmp_dir = std::env::temp_dir().join(format!("nmv2-export-{sid}"));
-        fs::create_dir_all(&tmp_dir)?;
+        let root = db.paths().root.canonicalize()?;
+        let staging = root.join("export-staging");
+        fs::create_dir_all(&staging)?;
+        if staging.canonicalize()? != staging { return Err(AppError::Validation("导出暂存目录不可重定向".into())); }
+        let tmp_dir = staging.join(format!("nmv2-export-{sid}"));
+        fs::create_dir(&tmp_dir)?;
+        fs::write(tmp_dir.join(".owner"), &sid)?;
         let session = ExportSession {
+            _lease: lease,
             book_id: input.book_id,
             export_format: input.export_format,
             image_format: input.image_format,
@@ -214,17 +215,15 @@ impl ExportManager {
     /// 用户在封装期间发起的取消才能在提交点被看到；结束后才移出会话表
     pub fn finalize_session(&self, db: &DbManager, session_id: &str) -> AppResult<ExportResult> {
         let entry = self.get_session_entry(session_id)?;
-        let result = self.finalize_entry(db, &entry);
+        // 只有成功取得封装权的调用负责移除会话。
+        let job = self.begin_finalize(&entry)?;
+        let result = (|| {
+            validate_export_output_path(db, &job.output_path)?;
+            let staged = stage_export_output(&job)?;
+            self.commit_staged(db, &entry, staged)
+        })();
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
         result
-    }
-
-    fn finalize_entry(&self, db: &DbManager, entry: &SessionEntry) -> AppResult<ExportResult> {
-        let job = self.begin_finalize(entry)?;
-        validate_export_output_path(db, &job.output_path)?;
-        // 写出成品可能耗时数分钟，期间不持有会话锁，取消请求才不会被阻塞到提交之后
-        let staged = stage_export_output(&job)?;
-        self.commit_staged(db, entry, staged)
     }
 
     /// 置封装标记、等待在途追加结束，然后取出页面快照

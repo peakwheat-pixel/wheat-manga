@@ -84,7 +84,14 @@ pub trait DetectorEngine: Send + Sync {
 }
 
 pub trait OcrEngine: Send + Sync {
+    /// 整批识别；单框失败以空字符串占位，供不关心逐框结果的旧调用使用
     fn recognize_batch(&self, crops: &[ImageBuffer], lang: &str) -> Result<Vec<String>>;
+
+    /// 逐框返回识别结果，让上层区分「真为空白」与「单框识别异常」；默认适配 recognize_batch。
+    /// 返回空白文本的框由流水线按失败处理：保留原像素并写入 ocr_failed，不得擦除
+    fn recognize_batch_checked(&self, crops: &[ImageBuffer], lang: &str) -> Result<Vec<Result<String, String>>> {
+        Ok(self.recognize_batch(crops, lang)?.into_iter().map(Ok).collect())
+    }
 }
 
 pub trait InpaintEngine: Send + Sync {
@@ -95,6 +102,10 @@ pub trait UpscaleEngine: Send + Sync {
     fn upscale(&self, rgb: &ImageBuffer, scale: u8) -> Result<ImageBuffer>;
 }
 ```
+
+### OCR 引擎：Hayai OCR v2.7（`arch = "hayai_v2_7"`）
+- 插件目录含 `vision` / `decoder` / `tokenizer` 三个文件；`input.max_patches`（默认 384）、`input.min_patches`（默认 64）、`defaults.max_new_tokens`（默认 256）与 `defaults.text_rope_offset`（默认 64）可按 `model.json` 覆盖。
+- 当前由 `tools/model-bench/export_hayai_v27.py` 导出的 ONNX 是**单样本图**（vision 包装器把批维写死为 1，`grid` 为单图的 `[2]`），适配器逐框推理；要做批处理必须先让导出图带批维，并用真实模型与 PyTorch 参考对拍通过后再启用。
 
 ### ONNX 超分与 `http_plugin` 扩展协议（阶段 4）
 - **ONNX 超分 (`task="upscale", backend="ort"`)**：输入张量 NCHW `[1, 3, H, W]` 值域 `[0, 1]`（FP32）；可选 `input.pad_multiple`（1..64）用于自动边缘复制补边并按实际缩放比例裁回；`defaults.scale` 范围 2..4，分块（512px / 32px 重叠）按首块实际输出倍率分配画布，防止裁切。

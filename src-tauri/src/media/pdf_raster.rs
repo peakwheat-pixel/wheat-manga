@@ -92,7 +92,7 @@ fn decode_raw_pixel_stream(
             }
             RgbImage::from_raw(w, h, buf)
         }
-        _ => {
+        "DeviceRGB" => {
             if raw.len() < px_count * 3 {
                 return Err(AppError::Pdf(format!(
                     "PDF 第 {page_num} 页图像流 ({cs}) 长度不足或为不支持的压缩格式，请转为图片或 CBZ 后导入"
@@ -100,6 +100,7 @@ fn decode_raw_pixel_stream(
             }
             RgbImage::from_raw(w, h, raw[..px_count * 3].to_vec())
         }
+        _ => return Err(AppError::Validation("不支持直接抽取该 PDF 色彩空间".into())),
     }
     .ok_or_else(|| AppError::Pdf(format!("构建 PDF 第 {page_num} 页 RGB 图像失败")))?;
     Ok(DynamicImage::ImageRgb8(rgb))
@@ -118,12 +119,17 @@ fn page_images(doc: &Document, page_id: ObjectId, page_num: u32) -> AppResult<Ve
             if dict.get(b"Subtype").map_err(pdf_err)?.as_name().map_err(pdf_err)? != b"Image" {
                 continue;
             }
+            for key in ["Decode", "SMask", "Mask", "ImageMask", "OC", "Alternates", "SMaskInData"] {
+                if dict.has(key.as_bytes()) {
+                    return Err(AppError::Validation(format!("PDF 第 {page_num} 页包含暂不支持的图像属性 /{key}，请先转为图片")));
+                }
+            }
             images.push(PdfImage {
                 id,
                 width: dict.get(b"Width").map_err(pdf_err)?.as_i64().map_err(pdf_err)?,
                 height: dict.get(b"Height").map_err(pdf_err)?.as_i64().map_err(pdf_err)?,
                 color_space: match dict.get(b"ColorSpace") {
-                    Ok(Object::Array(items)) => Some(String::from_utf8_lossy(items[0].as_name().map_err(pdf_err)?).to_string()),
+                    Ok(Object::Array(items)) => Some(String::from_utf8_lossy(items.first().ok_or_else(|| AppError::Validation("PDF 色彩空间为空".into()))?.as_name().map_err(pdf_err)?).to_string()),
                     Ok(Object::Name(name)) => Some(String::from_utf8_lossy(name).to_string()),
                     _ => None,
                 },
@@ -163,6 +169,9 @@ pub fn extract_pdf_page_raster(
         )));
     }
     let img = &images[0];
+    if img.width <= 0 || img.height <= 0 || img.width.saturating_mul(img.height) > 128_000_000 {
+        return Err(AppError::Validation("PDF 位图尺寸无效或超过解码上限".into()));
+    }
     let draw_rotation = verify_page_is_single_full_page_image(doc, page_id, page_num, img.id, (img.width, img.height))?;
 
     // /Rotate 是页面显示时的顺时针角度，内容流绘制旋转是逆时针角度；两者折算为对原始像素的顺时针旋转总量
@@ -175,6 +184,9 @@ pub fn extract_pdf_page_raster(
     if let Some(mime) = mime_from_magic(img.content) {
         let decoded = image::load_from_memory(img.content)
             .map_err(|e| AppError::Pdf(format!("解码校验 PDF 第 {page_num} 页图像失败: {e}")))?;
+        if i64::from(decoded.width()) != img.width || i64::from(decoded.height()) != img.height {
+            return Err(AppError::Validation("PDF 声明尺寸与实际位图不一致".into()));
+        }
         if rot == 0 {
             return Ok((img.content.to_vec(), mime, decoded.width(), decoded.height()));
         }

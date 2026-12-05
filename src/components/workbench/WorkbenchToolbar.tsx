@@ -101,7 +101,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             <BookText className="h-3.5 w-3.5" />
             术语表
           </Button>
-          <Button size="sm" variant="outline" onClick={onOpenExport}>
+          <Button size="sm" variant="outline" disabled={running} onClick={onOpenExport}>
             <Download className="h-3.5 w-3.5" />
             导出
           </Button>

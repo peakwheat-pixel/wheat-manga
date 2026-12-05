@@ -161,3 +161,73 @@ fn test_r6_p1_05_vertical_step_advances_fallback_and_legacy_snapshot() {
     assert!(legacy.advances.is_empty(), "缺少 advances 的旧快照应可反序列化");
     let _ = fs::remove_dir_all(root);
 }
+
+/// 完全落在页面外的字不进入文本层，也不被钳到页边；部分越界的字保持真实位置
+#[test]
+fn test_r7_p2_f_off_page_glyphs_are_dropped_instead_of_clamped() {
+    // 100px 页面宽 75pt，每字步进 20px = 15pt：前 5 个字恰好排满页宽，后 2 个字完全在页外
+    let (root, doc) = export(
+        (100, 100),
+        (100, 100),
+        vec![run("一二三四五六七", 0.0, 0.2, 16.0, false, 20.0, &[20f32; 7])],
+    );
+    let (glyphs, _, _) = text_layer(&doc);
+    assert_eq!(glyphs.iter().map(|g| g.0).collect::<String>(), "一二三四五");
+    assert_close(glyphs[4].1, 60.0, "第 5 字保持真实位置");
+    let _ = fs::remove_dir_all(root);
+
+    // 倒置文字的基线起点可以略低于页面下沿而字身仍在页内：不得被钳到页边；再低就完全在页外
+    let upside_down = |text: &str, below: f32| PdfTextRun {
+        text: text.into(), x: 0.5, y: (75.0 + below) / 75.0, font_size: 16.0, rotation: 180.0, vertical: false,
+        step_y: 20.0, advances: vec![20.0],
+    };
+    let (root, doc) = export((100, 100), (100, 100), vec![upside_down("甲", 1.6), upside_down("乙", 5.0)]);
+    let (glyphs, _, _) = text_layer(&doc);
+    assert_eq!(glyphs.iter().map(|g| g.0).collect::<String>(), "甲");
+    assert_close(glyphs[0].2, -1.6, "部分越界的字保持真实位置");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 开发期真实阅读器门禁。只在显式运行该测试时调用 Python，不进入应用。
+/// 文件名即用例名，期望文本见 `tools/check_pdf_search.py`
+#[test]
+#[ignore = "需要开发环境安装 pymupdf 和 pypdfium2"]
+fn pdf_search_reader_gate() {
+    let evenly = |text: &str, px: f32| vec![px; text.chars().count()];
+    // (用例名, 源位图尺寸, 排版快照)。期望文本必须落在页面之内：完全在页外的字不进入文本层
+    let cases: Vec<(&str, (u32, u32), Vec<PdfTextRun>)> = vec![
+        ("mixed-horizontal", (200, 200), vec![run("中A𠮷", 0.1, 0.5, 16.0, false, 16.0, &[16., 10., 16.])]),
+        ("vertical", (200, 200), vec![run("日本語縦書き", 0.5, 0.1, 14.0, true, 16.0, &evenly("日本語縦書き", 16.0))]),
+        ("rotated", (200, 200), vec![PdfTextRun {
+            text: "旋转译文ABC".into(), x: 0.2, y: 0.6, font_size: 14.0, rotation: 30.0, vertical: false,
+            step_y: 16.0, advances: evenly("旋转译文ABC", 14.0),
+        }]),
+        ("long", (400, 200), vec![
+            run("这是一段较长的中文译文，用来确认逐字定位之后仍然可以整段检索。", 0.05, 0.2, 9.0, false, 12.0, &evenly("这是一段较长的中文译文，用来确认逐字定位之后仍然可以整段检索。", 9.0)),
+            run("第二行含扩展汉字𠮷与表情😀", 0.05, 0.45, 9.0, false, 12.0, &evenly("第二行含扩展汉字𠮷与表情😀", 9.0)),
+        ]),
+        // 文字延伸出页面：只有页内的字进入文本层，检索不得命中画面之外的内容
+        ("overflow", (100, 100), vec![run("页内一二三四五六", 0.0, 0.2, 16.0, false, 20.0, &[20f32; 8])]),
+    ];
+    let mut samples = Vec::new();
+    let mut roots = Vec::new();
+    for (name, source, runs) in cases {
+        let (root, _) = export(source, (source.0 * 2, source.1 * 2), runs);
+        let pdf = root.join(format!("{name}.pdf"));
+        fs::rename(root.join("out.pdf"), &pdf).unwrap();
+        roots.push(root);
+        samples.push(pdf);
+    }
+    let status = std::process::Command::new("python").arg("-B")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/check_pdf_search.py"))
+        .args(&samples).output().unwrap();
+    assert!(
+        status.status.success(),
+        "阅读器未能检索全部用例，样本保留在 {:?}\n{}",
+        roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>(),
+        String::from_utf8_lossy(&status.stderr)
+    );
+    for root in roots {
+        fs::remove_dir_all(root).unwrap();
+    }
+}

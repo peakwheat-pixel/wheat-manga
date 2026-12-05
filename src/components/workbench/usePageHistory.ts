@@ -1,17 +1,22 @@
 import { useCallback, useRef, useState } from 'react';
 import type { RegionItem } from '@/lib/types';
 
+export interface Snapshot {
+  regions: RegionItem[];
+  links: { id: string; region_id: string | null }[];
+}
+
 interface PageHistoryEntry {
-  past: RegionItem[][];
-  future: RegionItem[][];
+  past: Snapshot[];
+  future: Snapshot[];
 }
 
 const MAX_HISTORY_STEPS = 50;
 
-function cloneRegions(list: RegionItem[]): RegionItem[] {
+function cloneRegions(list: Snapshot): Snapshot {
   return typeof structuredClone === 'function'
     ? structuredClone(list)
-    : (JSON.parse(JSON.stringify(list)) as RegionItem[]);
+    : (JSON.parse(JSON.stringify(list)) as Snapshot);
 }
 
 /** 按 pageId 隔离的页面级 Undo / Redo 历史栈：支持 peek/commit 两阶段防止写入失败丢历史 */
@@ -20,7 +25,7 @@ export function usePageHistory() {
   const [, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
 
-  const pushHistory = useCallback((pageId: string, prevRegions: RegionItem[]) => {
+  const pushHistory = useCallback((pageId: string, prevRegions: Snapshot) => {
     const entry = mapRef.current.get(pageId) ?? { past: [], future: [] };
     entry.past.push(cloneRegions(prevRegions));
     if (entry.past.length > MAX_HISTORY_STEPS) entry.past.shift();
@@ -29,13 +34,13 @@ export function usePageHistory() {
     bump();
   }, [bump]);
 
-  const peekUndo = useCallback((pageId: string): RegionItem[] | null => {
+  const peekUndo = useCallback((pageId: string): Snapshot | null => {
     const entry = mapRef.current.get(pageId);
     if (!entry || entry.past.length === 0) return null;
     return cloneRegions(entry.past[entry.past.length - 1]);
   }, []);
 
-  const commitUndo = useCallback((pageId: string, currentRegions: RegionItem[]) => {
+  const commitUndo = useCallback((pageId: string, currentRegions: Snapshot) => {
     const entry = mapRef.current.get(pageId);
     if (!entry || entry.past.length === 0) return;
     entry.past.pop();
@@ -43,13 +48,13 @@ export function usePageHistory() {
     bump();
   }, [bump]);
 
-  const peekRedo = useCallback((pageId: string): RegionItem[] | null => {
+  const peekRedo = useCallback((pageId: string): Snapshot | null => {
     const entry = mapRef.current.get(pageId);
     if (!entry || entry.future.length === 0) return null;
     return cloneRegions(entry.future[entry.future.length - 1]);
   }, []);
 
-  const commitRedo = useCallback((pageId: string, currentRegions: RegionItem[]) => {
+  const commitRedo = useCallback((pageId: string, currentRegions: Snapshot) => {
     const entry = mapRef.current.get(pageId);
     if (!entry || entry.future.length === 0) return;
     entry.future.pop();

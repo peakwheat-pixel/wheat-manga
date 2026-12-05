@@ -170,7 +170,7 @@ fn test_r5_p1_01_http200_malformed_json_and_p1_02_incomplete_schema_restore() {
     let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: Some("SECRET_KEY_200_LEAK".into()), vlm_enabled: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
-    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, llm_cfg: &llm_cfg, template: &tpl, glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
+    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
     let err = rt.block_on(run_single_page(&db, &page, &[], &pcfg)).unwrap_err();
     assert!(!err.to_string().contains("SECRET_KEY_200_LEAK"));
     let p_row = list_pages(&db, &book.id).unwrap().pop().unwrap();
@@ -249,9 +249,10 @@ fn test_r5_p1_03_pdf_composite_rejection_and_p1_04_05_font_tounicode_extract() {
         book_id: book.id, export_format: "pdf".into(), image_format: "png".into(),
         output_path: out_pdf.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap();
+    // 页面只有 32px（24pt）宽：步进要让全部字符落在页内，完全在页外的字不会进入文本层
     mgr.set_page_text(&db, &sid, 0, pages[0].id.clone(), vec![PdfTextRun {
         text: "你好世界東京ABC-123𠮷😀".into(), x: 0.1, y: 0.2, font_size: 16.0, rotation: 0.0, vertical: false, step_y: 20.0,
-        advances: vec![20.0; 15],
+        advances: vec![1.4; 15],
     }]).unwrap();
     update_region(&db, UpdateRegionInput {
         id: r.id, bbox_x: 0.1, bbox_y: 0.1, bbox_w: 0.8, bbox_h: 0.8, in_bubble: true, is_sfx: false,

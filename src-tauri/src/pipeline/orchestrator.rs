@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use reqwest::Client;
 use tauri::{AppHandle, Emitter};
 
 use crate::ai::engine_hub::EngineHub;
@@ -14,7 +13,7 @@ use crate::db::models_pipeline::{PipelineProgressEvent, PipelineRunSummary};
 use crate::db::repo_regions::list_page_regions;
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
-use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig};
+use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
 pub use crate::pipeline::region_ops::{
     re_inpaint_single_region, resolve_active_models, resolve_inpaint_strategy, resolve_llm_config,
     resolve_template, retranslate_single_region,
@@ -100,32 +99,27 @@ pub async fn run_book_pages(
 ) -> AppResult<PipelineRunSummary> {
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let tid_r = params.template_id.map(str::to_string);
-    let pid_r = params.provider_id.map(str::to_string);
-    let (book, all_pages, llm_cfg, template, glossary, strategy, (act_det, act_ocr, act_inp)) =
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp)) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
             let all_pages = repo_books::list_pages(&db_r, &bid_r)?;
-            let llm_cfg = resolve_llm_config(&db_r, pid_r.as_deref())?;
-            let template = resolve_template(&db_r, tid_r.as_deref())?;
             let raw_glossary = repo_glossary::list_glossary_terms(&db_r, Some(&bid_r))?;
             let strategy = resolve_inpaint_strategy(&db_r)?;
             let act = resolve_active_models(&db_r);
-            Ok((book, all_pages, llm_cfg, template, filter_confirmed_glossary(&raw_glossary), strategy, act))
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
     let (pages, pre_skipped) = select_target_pages(&all_pages, params.only_page_id, params.retry_failed_only);
-    let client = Client::new();
+    let client = crate::security::endpoint::client()?;
 
     let cfg = PageRunConfig {
         book: &book,
         registry,
         hub,
         client: &client,
-        llm_cfg: &llm_cfg,
-        template: &template,
+        translation: TranslationSource::Stored { provider_id: params.provider_id, template_id: params.template_id },
         glossary: &glossary,
         strategy,
         retry_only_failed_branch: params.retry_failed_only,
@@ -158,7 +152,7 @@ pub async fn run_book_pages(
             continue;
         }
         let is_contiguous = last_page_idx == Some(page.page_index - 1);
-        if (params.retry_failed_only || params.only_page_id.is_some()) && (window.is_empty() || !is_contiguous) {
+        if !is_contiguous || window.is_empty() {
             let db_w = db.clone();
             let ap = all_pages.clone();
             let pid_w = page.id.clone();

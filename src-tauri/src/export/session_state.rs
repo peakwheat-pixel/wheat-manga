@@ -8,6 +8,7 @@ use crate::export::pdf_text::PdfTextRun;
 use crate::export::types::StoredExportPage;
 
 pub(crate) struct ExportSession {
+    pub(crate) _lease: Option<crate::state::ExportLease>,
     pub(crate) book_id: String,
     pub(crate) export_format: String,
     pub(crate) image_format: String,

@@ -13,7 +13,7 @@ use crate::db::models::{
 use crate::db::{repo_settings, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::media::{fonts, reveal};
-use crate::security::credentials;
+use crate::security::{credentials, endpoint};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -51,10 +51,7 @@ pub(crate) fn validate_provider_input(input: &SaveProviderInput) -> AppResult<()
     {
         return Err(AppError::Validation("provider_id 仅允许 1-64 位字母、数字、-、_".to_string()));
     }
-    let url = input.base_url.trim();
-    if url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(AppError::Validation("Base URL 不能为空且必须以 http:// 或 https:// 开头".to_string()));
-    }
+    endpoint::canonical(&input.base_url)?;
     if input.name.trim().is_empty() || input.model.trim().is_empty() {
         return Err(AppError::Validation("供应商名称与模型名不能为空".to_string()));
     }
@@ -107,7 +104,9 @@ pub fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> {
 
 #[tauri::command]
 pub fn get_settings_map(state: State<'_, AppState>) -> AppResult<HashMap<String, serde_json::Value>> {
-    repo_settings::get_all_settings(&state.db)
+    let mut settings = repo_settings::get_all_settings(&state.db)?;
+    settings.remove("translation.providers");
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -127,14 +126,15 @@ pub fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<ProviderConfi
     Ok(stored
         .into_iter()
         .map(|p| {
-            let acc = credentials::provider_account(&p.provider_id);
+            let url = endpoint::canonical(&p.base_url).unwrap_or_default();
+            let auth = endpoint::provider(&p.provider_id, &url, p.vlm_enabled);
             ProviderConfig {
                 provider_id: p.provider_id,
                 name: p.name,
-                base_url: p.base_url,
+                base_url: url,
                 model: p.model,
-                vlm_enabled: p.vlm_enabled,
-                has_secret: credentials::has_secret(&acc),
+                vlm_enabled: p.vlm_enabled && auth.is_ok(),
+                has_secret: auth.ok().flatten().is_some(),
             }
         })
         .collect())
@@ -144,17 +144,13 @@ pub fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<ProviderConfi
 pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> AppResult<Vec<ProviderConfig>> {
     validate_provider_input(&input)?;
     let pid = input.provider_id.trim().to_string();
-    // 若提交了新 Key 先写入系统凭据管理器，再持久化配置，避免库成功而凭据失败的不一致
-    if let Some(ref key) = input.api_key {
-        let acc = credentials::provider_account(&pid);
-        credentials::set_secret(&acc, key)?;
-    }
-
+    let _guard = state.try_acquire_lock("保存供应商", "修改供应商")?;
+    endpoint::save(&credentials::provider_account(&pid), &input.base_url, input.vlm_enabled, input.api_key.as_deref())?;
     let mut stored = read_stored_providers(&state.db)?;
     let entry = StoredProvider {
         provider_id: pid.clone(),
         name: input.name.trim().to_string(),
-        base_url: input.base_url.trim().to_string(),
+        base_url: endpoint::canonical(&input.base_url)?,
         model: input.model.trim().to_string(),
         vlm_enabled: input.vlm_enabled,
     };
@@ -164,16 +160,19 @@ pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> Ap
         stored.push(entry);
     }
     repo_settings::set_setting(&state.db, "translation.providers".to_string(), serde_json::to_value(&stored)?)?;
+    drop(_guard);
     list_providers(state)
 }
 
 #[tauri::command]
 pub fn delete_provider(state: State<'_, AppState>, provider_id: String) -> AppResult<Vec<ProviderConfig>> {
+    let _guard = state.try_acquire_lock("删除供应商", "删除供应商")?;
     let stored = read_stored_providers(&state.db)?;
     let next: Vec<_> = stored.into_iter().filter(|p| p.provider_id != provider_id).collect();
     repo_settings::set_setting(&state.db, "translation.providers".to_string(), serde_json::to_value(&next)?)?;
     let acc = credentials::provider_account(&provider_id);
-    let _ = credentials::delete_secret(&acc);
+    credentials::delete_secret(&acc)?;
+    drop(_guard);
     list_providers(state)
 }
 
@@ -185,6 +184,7 @@ pub fn delete_provider_secret(provider_id: String) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn create_backup(state: State<'_, AppState>, include_clean_cache: bool) -> AppResult<BackupEntry> {
+    let _guard = state.try_acquire_lock("创建备份", "备份")?;
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || backup::create_backup(&db, include_clean_cache, "backup"))
         .await
@@ -197,10 +197,10 @@ pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<BackupEntry>> {
 }
 
 #[tauri::command]
-pub async fn restore_backup(state: State<'_, AppState>, filename: String) -> AppResult<RestoreBackupResult> {
+pub async fn restore_backup(state: State<'_, AppState>, filename: String, trust_sources: Option<String>) -> AppResult<RestoreBackupResult> {
     let _guard = state.try_acquire_lock("备份恢复", "恢复备份")?;
     let db = state.db.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || backup::restore_backup(&db, &filename))
+    let res = tauri::async_runtime::spawn_blocking(move || backup::restore_backup_with_trust(&db, &filename, trust_sources))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
     state.engine_hub.release_vram();
@@ -209,7 +209,7 @@ pub async fn restore_backup(state: State<'_, AppState>, filename: String) -> App
 
 #[tauri::command]
 pub fn delete_backup(state: State<'_, AppState>, filename: String) -> AppResult<()> {
-    backup::delete_backup(state.db.paths(), &filename)
+    backup::delete_backup(&state.db, &filename)
 }
 
 #[tauri::command]

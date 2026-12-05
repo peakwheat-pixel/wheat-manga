@@ -3,8 +3,8 @@ use tauri::State;
 use crate::db::models::PageItem;
 use crate::db::models_pipeline::RegionItem;
 use crate::db::models_workbench::{
-    CreateIssueMarkerInput, CreateRegionInput, IssueMarkerItem, MergeRegionsInput,
-    UpdateIssueMarkerInput, UpdateRegionInput,
+    CreateIssueMarkerInput, CreateRegionInput, IssueMarkerItem, MergeRegionsInput, UpdateIssueMarkerInput,
+    UpdateRegionInput,
 };
 use crate::db::{repo_issues, repo_workbench, repo_workbench_sync};
 use crate::error::AppResult;
@@ -37,10 +37,7 @@ pub fn delete_regions(
 }
 
 #[tauri::command]
-pub fn merge_regions(
-    state: State<'_, AppState>,
-    input: MergeRegionsInput,
-) -> AppResult<Vec<RegionItem>> {
+pub fn merge_regions(state: State<'_, AppState>, input: MergeRegionsInput) -> AppResult<Vec<RegionItem>> {
     let _guard = ensure_pipeline_idle(&state)?;
     repo_workbench::merge_regions(&state.db, input)
 }
@@ -51,17 +48,26 @@ pub fn sync_page_regions_snapshot(
     page_id: String,
     expected_page_updated_at: String,
     regions: Vec<RegionItem>,
+    expected_regions: Vec<RegionItem>,
+    issue_links: Vec<repo_workbench_sync::IssueLink>,
+    expected_issue_links: Vec<repo_workbench_sync::IssueLink>,
 ) -> AppResult<Vec<RegionItem>> {
     let _guard = ensure_pipeline_idle(&state)?;
-    repo_workbench_sync::sync_page_regions_snapshot(&state.db, page_id, expected_page_updated_at, regions)
+    repo_workbench_sync::sync_checked(
+        &state.db,
+        page_id,
+        expected_page_updated_at,
+        regions,
+        Some(repo_workbench_sync::SnapshotGuard {
+            expected_regions,
+            links: issue_links,
+            expected_links: expected_issue_links,
+        }),
+    )
 }
 
 #[tauri::command]
-pub fn set_page_locked(
-    state: State<'_, AppState>,
-    page_id: String,
-    locked: bool,
-) -> AppResult<PageItem> {
+pub fn set_page_locked(state: State<'_, AppState>, page_id: String, locked: bool) -> AppResult<PageItem> {
     let _guard = ensure_pipeline_idle(&state)?;
     repo_workbench_sync::set_page_locked(&state.db, page_id, locked)
 }
@@ -73,12 +79,7 @@ pub fn list_issue_markers(
     page_id: Option<String>,
     state_filter: Option<String>,
 ) -> AppResult<Vec<IssueMarkerItem>> {
-    repo_issues::list_issue_markers(
-        &state.db,
-        &book_id,
-        page_id.as_deref(),
-        state_filter.as_deref(),
-    )
+    repo_issues::list_issue_markers(&state.db, &book_id, page_id.as_deref(), state_filter.as_deref())
 }
 
 #[tauri::command]

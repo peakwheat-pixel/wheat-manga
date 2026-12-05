@@ -127,7 +127,10 @@ impl RfDetrDetector {
             let h = dets[[0, q, 3]].max(0.0);
             let x = (cx - w * 0.5).clamp(0.0, 1.0);
             let y = (cy - h * 0.5).clamp(0.0, 1.0);
-            let local_bbox = [x, y, w.min(1.0 - x), h.min(1.0 - y)];
+            let x1 = (cx + w * 0.5).clamp(0.0, 1.0);
+            let y1 = (cy + h * 0.5).clamp(0.0, 1.0);
+            if x1 <= x || y1 <= y { continue; }
+            let local_bbox = [x, y, x1 - x, y1 - y];
             let page_y = (tile_y_offset + local_bbox[1] * tile_y_scale).clamp(0.0, 1.0);
             let page_h = (local_bbox[3] * tile_y_scale).clamp(0.0, 1.0 - page_y);
             let page_bbox = [local_bbox[0], page_y, local_bbox[2], page_h];

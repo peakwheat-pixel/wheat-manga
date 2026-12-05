@@ -46,6 +46,10 @@ pub struct NewBookInput {
 /// 写入新导入书籍及其页面索引（仅写引用，绝不复制原文件；持来源提交锁防导出替换竞态）
 pub fn insert_imported_book(db: &DbManager, input: NewBookInput) -> AppResult<BookSummary> {
     let _source_guard = db.lock_source_commit();
+    insert_scanned_book(db, input)
+}
+
+pub(crate) fn insert_scanned_book(db: &DbManager, input: NewBookInput) -> AppResult<BookSummary> {
     let book_id = input.id.clone();
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
@@ -109,6 +113,7 @@ pub fn insert_imported_book(db: &DbManager, input: NewBookInput) -> AppResult<Bo
         tx.commit()?;
         Ok(())
     })?;
+    db.invalidate_source_overlap();
 
     get_book_summary(db, &book_id)?
         .ok_or_else(|| AppError::NotFound("导入后未找到书籍记录".to_string()))
@@ -232,7 +237,9 @@ pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
     if book_id.is_empty() || !book_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(AppError::Validation("非法的书籍 ID 格式".to_string()));
     }
-    let cache_dir = db.paths().clean_cache_dir.join(&book_id);
+    let _guard = db.lock_source_commit();
+    let cache_dir = db.paths().checked_book_cache(&book_id)?;
+    db.reject_referenced_target(&cache_dir)?;
     db.write(move |conn| {
         let affected = conn.execute("DELETE FROM books WHERE id = ?1", params![book_id])?;
         if affected == 0 {
@@ -243,5 +250,6 @@ pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
     if cache_dir.exists() {
         let _ = std::fs::remove_dir_all(cache_dir);
     }
+    db.invalidate_source_overlap();
     Ok(())
 }

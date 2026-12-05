@@ -15,7 +15,15 @@ pub mod repo_settings;
 pub mod repo_workbench;
 pub mod repo_workbench_sync;
 pub mod schema;
-pub mod swap_tail;
+mod source_guard;
+mod restore_validation;
+pub(crate) mod restore_swap;
 
 pub use pool::DbManager;
-pub use swap_tail::SwapTail;
+
+#[cfg(test)]
+mod backup_limit_tests;
+#[cfg(test)]
+mod safety_tests;
+#[cfg(test)]
+mod source_guard_tests;

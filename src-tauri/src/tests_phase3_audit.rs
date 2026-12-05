@@ -161,7 +161,7 @@ fn test_phase3_audit_p1_02_manual_blank_region_gets_ocr_and_translated() {
     let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let client = reqwest::Client::new();
-    let cfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &client, llm_cfg: &llm, template: &tpl, glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("mock-det"), active_ocr: Some("mock-ocr"), active_inpaint: Some("mock-inp") };
+    let cfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &client, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("mock-det"), active_ocr: Some("mock-ocr"), active_inpaint: Some("mock-inp") };
     rt.block_on(run_single_page(&db, &page, &[], &cfg)).unwrap();
 
     let blank_after = get_region(&db, &r_blank.id).unwrap().unwrap();

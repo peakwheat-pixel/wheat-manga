@@ -28,8 +28,8 @@ impl AppPaths {
             }
         }
 
-        let base_dirs = BaseDirs::new()
-            .ok_or_else(|| AppError::Validation("无法获取系统 AppData 目录".to_string()))?;
+        let base_dirs =
+            BaseDirs::new().ok_or_else(|| AppError::Validation("无法获取系统 AppData 目录".to_string()))?;
         let root = base_dirs.data_dir().join("NewMangaV2");
         Self::from_root(root, false)
     }
@@ -45,6 +45,7 @@ impl AppPaths {
             root,
             is_portable,
         };
+        super::restore_swap::check_startup(&paths)?;
         paths.ensure_dirs()?;
         Ok(paths)
     }

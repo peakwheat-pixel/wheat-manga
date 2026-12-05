@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use reqwest::Client;
 
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::glossary::filter_confirmed_glossary;
@@ -18,7 +17,6 @@ use crate::db::{repo_glossary, repo_settings, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::media::reader::read_page_raw;
 use crate::pipeline::mask_utils::{decode_rgb_image, run_page_inpaint_filtered, PageInpaintJob};
-use crate::security::credentials;
 
 pub(crate) fn match_rle_to_saved_regions(
     detected: &[DetectedRegion],
@@ -26,15 +24,12 @@ pub(crate) fn match_rle_to_saved_regions(
 ) -> HashMap<String, Vec<u8>> {
     let mut map = HashMap::new();
     for r in saved {
-        let mut best: Option<(f64, &Vec<u8>)> = None;
-        for d in detected {
-            let Some(ref rle) = d.mask_rle else { continue };
-            let dx = (d.bbox[0] as f64 - r.bbox_x).abs() + (d.bbox[1] as f64 - r.bbox_y).abs();
-            if dx < 0.015 && best.is_none_or(|(b, _)| dx < b) {
-                best = Some((dx, rle));
-            }
-        }
-        if let Some((_, rle)) = best {
+        if r.manual_edited || r.inpaint_locked || r.region_locked || r.translation_locked { continue; }
+        let bbox = [r.bbox_x as f32, r.bbox_y as f32, r.bbox_w as f32, r.bbox_h as f32];
+        let mut matches = detected.iter().filter(|d| d.bbox == bbox && d.is_sfx == r.is_sfx);
+        let Some(first) = matches.next() else { continue };
+        if matches.next().is_some() { continue; }
+        if let Some(rle) = &first.mask_rle {
             map.insert(r.id.clone(), rle.clone());
         }
     }
@@ -63,12 +58,13 @@ pub fn resolve_llm_config(db: &DbManager, provider_id: Option<&str>) -> AppResul
         .and_then(|v| v.as_u64())
         .unwrap_or(120)
         .clamp(15, 600);
-    let acc = credentials::provider_account(&target_id);
+    let vlm_enabled = found.get("vlm_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let api_key = crate::security::endpoint::provider(&target_id, &base_url, vlm_enabled)?;
     Ok(LlmEndpointConfig {
         base_url,
         model: found.get("model").and_then(|v| v.as_str()).unwrap_or("qwen3.5:9b").to_string(),
-        api_key: credentials::get_secret(&acc),
-        vlm_enabled: found.get("vlm_enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+        api_key,
+        vlm_enabled,
         timeout_secs,
     })
 }
@@ -116,10 +112,13 @@ pub async fn re_inpaint_single_region(
 
     let rid_owned = region_id.to_string();
     let db_c = db.clone();
-    let (target, book_id, existing_clean, has_other_unpainted, all_regions, raw, act_inp) =
+    let (target, book_id, existing_clean, partial, all_regions, raw, act_inp) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let target = get_region(&db_c, &rid_owned)?
                 .ok_or_else(|| AppError::NotFound("未找到目标气泡".to_string()))?;
+            if super::retry::flag(&target, "ocr_failed") {
+                return Err(AppError::Validation("请先补识别或手动修正原文，再执行单框擦除".into()));
+            }
             if target.inpaint_locked {
                 return Err(AppError::Validation("该气泡已锁定擦除（inpaint_locked），请先解锁".to_string()));
             }
@@ -138,10 +137,10 @@ pub async fn re_inpaint_single_region(
                 .as_deref()
                 .and_then(|rel| db_c.paths().resolve_clean_image(rel))
                 .is_some_and(|abs| abs.is_file());
-            let has_other_unpainted = !clean_exists && all_regions.len() > 1 && old_inp_status != "done";
+            let partial = (all_regions.len() > 1, !clean_exists && old_inp_status == "done");
             let raw = decode_rgb_image(&read_page_raw(&db_c, &target.page_id)?.bytes)?;
             let (_, _, act_inp) = resolve_active_models(&db_c);
-            Ok((target, book_id, existing_clean, has_other_unpainted, all_regions, raw, act_inp))
+            Ok((target, book_id, existing_clean, partial, all_regions, raw, act_inp))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -174,10 +173,14 @@ pub async fn re_inpaint_single_region(
     .map_err(|e| AppError::Channel(e.to_string()))??;
     hub.touch_activity();
 
+    super::retry::set_flags(db, vec![target.id.clone()], &["inpaint_pending"], false).await?;
     let db_w = db.clone();
     let pid_w = target.page_id;
     tokio::task::spawn_blocking(move || {
-        if has_other_unpainted {
+        if partial == (true, true) {
+            crate::db::repo_regions::update_page_inpaint_result(&db_w, pid_w,
+                crate::db::repo_regions::BranchState::Failed, Some(rel), Some("擦除失败：原底图缺失，请重试整页擦除".into()))
+        } else if partial.0 {
             update_page_clean_path_only(&db_w, pid_w, rel)
         } else {
             update_page_inpaint_done(&db_w, pid_w, rel)
@@ -220,7 +223,7 @@ pub async fn retranslate_single_region(
     .await
     .map_err(|e| AppError::Channel(e.to_string()))??;
 
-    let client = Client::new();
+    let client = crate::security::endpoint::client()?;
     let input = vec![TranslateBubbleInput { id: target.id.clone(), index: 0, source_text: target.source_text.clone() }];
     let parsed = translate_page_bubbles(&client, &cfg, &template, &glossary, &[], &input, None).await?;
     let translated = parsed

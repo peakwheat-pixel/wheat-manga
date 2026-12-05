@@ -140,6 +140,7 @@ pub fn build_searchable_pdf_to_file(pages: &[PdfPageSource], dest_file: &Path, i
         .map(|p| include_text.then(|| compile_page_text(p.text_runs.as_deref(), &p.regions, &mut catalog)))
         .collect();
 
+    if catalog.overflowed() { return Err(AppError::Validation("检索字符种类超过 65000，请分卷导出".into())); }
     let mut w = PdfStreamWriter::create(File::create(dest_file)?)?;
     let catalog_id = w.alloc_id();
     let pages_id = w.alloc_id();

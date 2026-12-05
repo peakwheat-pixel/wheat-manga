@@ -1,6 +1,5 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::OnceLock;
 
 use ort::environment::Environment;
 use ort::session::Session;
@@ -9,9 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, AppResult};
 
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
-static RUNTIME_CUDA: OnceLock<RwLock<RuntimeCudaStatus>> = OnceLock::new();
-static CUDA_PROBED: AtomicBool = AtomicBool::new(false);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeCudaStatus {
     pub compiled: bool,
@@ -21,6 +17,7 @@ pub struct RuntimeCudaStatus {
     pub last_error: Option<String>,
 }
 
+#[cfg(not(feature = "cuda"))]
 fn default_cuda_status() -> RuntimeCudaStatus {
     let compiled = cfg!(feature = "cuda");
     RuntimeCudaStatus {
@@ -36,71 +33,66 @@ fn default_cuda_status() -> RuntimeCudaStatus {
     }
 }
 
-fn status_lock() -> &'static RwLock<RuntimeCudaStatus> {
-    RUNTIME_CUDA.get_or_init(|| RwLock::new(default_cuda_status()))
+#[cfg(any(feature = "cuda", test))]
+#[derive(Default)]
+struct GpuHealth {
+    // 每条模型路径保留最近一次加载结果，避免后加载的 decoder 掩盖 vision 回退。
+    ort: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
+    candle_error: Option<String>,
 }
 
-pub fn record_ort_cuda_state(ready: bool, err: Option<String>) {
-    CUDA_PROBED.store(true, Ordering::Relaxed);
-    let mut g = status_lock().write().unwrap_or_else(|e| e.into_inner());
-    g.ort_ready = ready;
-    if let Some(e) = err {
-        g.last_error = Some(e);
+#[cfg(any(feature = "cuda", test))]
+impl GpuHealth {
+    fn report(&self, probe: (bool, bool)) -> RuntimeCudaStatus {
+        let ort_error = self.ort.values().find_map(Clone::clone);
+        let ort_ready = probe.0 && ort_error.is_none();
+        let candle_ready = probe.1 && self.candle_error.is_none();
+        let message = match (ort_ready, candle_ready) {
+            (true, true) => "CUDA 环境可用，未记录模型回退",
+            (false, true) => "ORT CUDA 探测或模型加载存在失败记录",
+            (true, false) => "Candle CUDA 探测或模型加载存在失败记录",
+            (false, false) => "ORT 和 Candle 均存在 CUDA 探测或加载失败记录",
+        };
+        RuntimeCudaStatus {
+            compiled: true, ort_ready, candle_ready, message: message.into(),
+            last_error: ort_error.or_else(|| self.candle_error.clone())
+                .or_else(|| (!probe.0 || !probe.1).then(|| "CUDA 运行时探测未通过".into())),
+        }
     }
-    refresh_cuda_message(&mut g);
 }
 
+#[cfg(feature = "cuda")]
+fn health() -> std::sync::MutexGuard<'static, GpuHealth> {
+    static HEALTH: OnceLock<std::sync::Mutex<GpuHealth>> = OnceLock::new();
+    HEALTH.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(feature = "cuda")]
 pub fn record_candle_cuda_state(ready: bool, err: Option<String>) {
-    CUDA_PROBED.store(true, Ordering::Relaxed);
-    let mut g = status_lock().write().unwrap_or_else(|e| e.into_inner());
-    g.candle_ready = ready;
-    if let Some(e) = err {
-        g.last_error = Some(e);
-    }
-    refresh_cuda_message(&mut g);
+    health().candle_error = (!ready).then(|| err.unwrap_or_else(|| "Candle CUDA 初始化失败".into()));
 }
 
-fn refresh_cuda_message(st: &mut RuntimeCudaStatus) {
-    if !st.compiled {
-        st.message = "纯 CPU 底座模式".to_string();
-        return;
-    }
-    if st.ort_ready && st.candle_ready {
-        st.message = "GPU CUDA 已就绪（cuDNN 加速）".to_string();
-    } else if !st.ort_ready && !st.candle_ready {
-        st.message = "CUDA 不可用（已回退 CPU）".to_string();
-    } else if !st.ort_ready {
-        st.message = "ORT CUDA 不可用（已部分回退 CPU）".to_string();
-    } else {
-        st.message = "Candle CUDA 不可用（已部分回退 CPU）".to_string();
-    }
-}
-
-/// 运行时实时探针：仅首次调用执行实际 GPU 探测并缓存，避免重复初始化 CUDA 阻塞主线程
 pub fn probe_runtime_cuda_status() -> RuntimeCudaStatus {
     #[cfg(not(feature = "cuda"))]
-    {
-        default_cuda_status()
-    }
+    { default_cuda_status() }
     #[cfg(feature = "cuda")]
     {
-        if CUDA_PROBED.swap(true, Ordering::AcqRel) {
-            return status_lock().read().unwrap_or_else(|e| e.into_inner()).clone();
-        }
         use ort::ep::{ExecutionProvider, CUDA};
-        let ort_ok = CUDA::is_available().unwrap_or(false);
-        let candle_ok = candle_core::Device::new_cuda(0).is_ok();
-        let mut g = status_lock().write().unwrap_or_else(|e| e.into_inner());
-        g.ort_ready = ort_ok;
-        g.candle_ready = candle_ok;
-        if (!ort_ok || !candle_ok) && g.last_error.is_none() {
-            g.last_error = Some("运行时未检测到可用的 CUDA/cuDNN 驱动或 DLL，已回退 CPU".to_string());
-        } else if ort_ok && candle_ok {
-            g.last_error = None;
-        }
-        refresh_cuda_message(&mut g);
-        g.clone()
+        static PROBE: OnceLock<(bool, bool)> = OnceLock::new();
+        let probe = PROBE.get_or_init(|| (CUDA::is_available().unwrap_or(false), candle_core::Device::new_cuda(0).is_ok()));
+        health().report(*probe)
     }
+}
+
+#[test]
+fn decoder_success_cannot_hide_vision_fallback() {
+    let mut status = GpuHealth::default();
+    status.ort.insert("vision".into(), Some("fallback".into()));
+    status.ort.insert("decoder".into(), None);
+    assert!(!status.report((true, true)).ort_ready);
+    status.ort.insert("vision".into(), None);
+    assert!(status.report((true, true)).ort_ready);
+    assert!(!status.report((true, false)).candle_ready);
 }
 
 fn shared_env() -> AppResult<&'static Environment> {
@@ -138,20 +130,20 @@ pub fn build_ort_session(model_path: &Path, cuda_mem_limit_bytes: usize) -> AppR
             Ok(mut b) => {
                 match b.commit_from_file(model_path) {
                     Ok(sess) => {
-                        record_ort_cuda_state(true, None);
+                        health().ort.insert(model_path.to_owned(), None);
                         return Ok(sess);
                     }
                     Err(e) => {
                         let msg = format!("ORT CUDA Session 创建失败，回退 CPU: {e}");
                         eprintln!("[gpu] {msg}");
-                        record_ort_cuda_state(false, Some(msg));
+                        health().ort.insert(model_path.to_owned(), Some(msg));
                     }
                 }
             }
             Err(e) => {
                 let msg = format!("ORT CUDA EP 注册失败，回退 CPU: {e}");
                 eprintln!("[gpu] {msg}");
-                record_ort_cuda_state(false, Some(msg));
+                health().ort.insert(model_path.to_owned(), Some(msg));
             }
         }
     }

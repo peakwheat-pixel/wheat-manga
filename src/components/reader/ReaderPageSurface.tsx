@@ -22,6 +22,7 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
 }: ReaderPageSurfaceProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [nat, setNat] = useState({ w: page.width || 800, h: page.height || 1200 });
+  const [nearby, setNearby] = useState(!lazyRegions);
   const [dispW, setDispW] = useState(0);
 
   useLayoutEffect(() => {
@@ -38,21 +39,29 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
     const el = wrapRef.current;
     if (!el || !onVisible) return;
     if (!lazyRegions || typeof IntersectionObserver === 'undefined') {
+      setNearby(true);
       onVisible(page.id);
       return;
     }
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          onVisible(page.id);
-          io.disconnect();
-        }
+        const visible = entries.some((e) => e.isIntersecting);
+        setNearby(visible);
+        if (visible) onVisible(page.id);
       },
       { rootMargin: '400px 0px' },
     );
     io.observe(el);
     return () => io.disconnect();
   }, [page.id, lazyRegions, onVisible]);
+
+  const layoutCallback = useRef(onImageLayout);
+  layoutCallback.current = onImageLayout;
+  const lastSize = useRef(nat);
+  useLayoutEffect(() => {
+    if (lastSize.current !== nat) layoutCallback.current?.();
+    lastSize.current = nat;
+  }, [nat]);
 
   const natW = nat.w || page.width || 800;
   const natH = nat.h || page.height || 1200;
@@ -84,12 +93,11 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
           const img = e.currentTarget;
           if (img.naturalWidth > 0 && img.naturalHeight > 0 && (img.naturalWidth !== natW || img.naturalHeight !== natH)) {
             setNat({ w: img.naturalWidth, h: img.naturalHeight });
-            onImageLayout?.();
           }
         }}
         className="block h-auto w-full select-none pointer-events-none"
       />
-      {showTranslated && scale > 0 && regions.length > 0 && (
+      {nearby && showTranslated && scale > 0 && regions.length > 0 && (
         <div
           style={{ width: natW, height: natH, transform: `scale(${scale})`, transformOrigin: '0 0' }}
           className="pointer-events-none absolute top-0 left-0"

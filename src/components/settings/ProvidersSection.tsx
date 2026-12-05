@@ -43,9 +43,17 @@ export function ProvidersSection({
     api_key: '',
   });
 
+  const clearDraft = (id: string) => {
+    for (const set of [setDraftKeys, setDraftUrls, setDraftModels]) {
+      set((cur) => { const next = { ...cur }; delete next[id]; return next; });
+    }
+    setDraftVlms((cur) => { const next = { ...cur }; delete next[id]; return next; });
+  };
+  const duplicate = providers.some((p) => p.provider_id === newForm.provider_id.trim());
+
   const handleCreate = async () => {
     const pid = newForm.provider_id.trim();
-    if (!pid || !newForm.name.trim()) return;
+    if (duplicate || !pid || !newForm.name.trim()) return;
     const ok = await onSaveProvider({
       provider_id: pid,
       name: newForm.name.trim(),
@@ -68,7 +76,7 @@ export function ProvidersSection({
             翻译 API 与 Windows 凭据管理（keyring）
           </h2>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
-            所有 API Key 均通过 Rust keyring 存入 Windows 凭据管理器，绝不写入 SQLite 或 JSON 明文。
+            API Key 由 Windows 凭据管理器保存。未绑定端点的旧凭据请重新输入，或清除后重新保存。修改地址或看图授权后，请点击保存。
           </p>
         </div>
         <Button size="sm" variant="outline" onClick={() => setAdding((v) => !v)}>
@@ -95,7 +103,8 @@ export function ProvidersSection({
             </label>
             <div className="flex gap-2">
               <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>取消</Button>
-              <Button size="sm" variant="primary" onClick={() => void handleCreate()}>添加并保存</Button>
+              {duplicate && <span role="alert">标识已存在，请改用新标识。</span>}
+              <Button size="sm" disabled={duplicate} variant="primary" onClick={() => void handleCreate()}>添加并保存</Button>
             </div>
           </div>
         </div>
@@ -162,7 +171,7 @@ export function ProvidersSection({
                         api_key: apiKey.trim() ? apiKey : null,
                       });
                       if (ok) {
-                        setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
+                        clearDraft(p.provider_id);
                       }
                     }}
                   >
@@ -172,14 +181,20 @@ export function ProvidersSection({
                 </div>
               </div>
 
+              {baseUrl.trim() !== p.base_url && <p role="status" className="mt-2 text-xs">端点已变更。请重新输入所需凭据，确认接收方后按需重新开启看图。</p>}
               <div className="mt-3 grid gap-2 md:grid-cols-3">
-                <Input value={baseUrl} onChange={(e) => setDraftUrls((prev) => ({ ...prev, [p.provider_id]: e.target.value }))} placeholder="Base URL" />
+                <Input value={baseUrl} onChange={(e) => {
+                  const nextUrl = e.target.value;
+                  setDraftUrls((prev) => ({ ...prev, [p.provider_id]: nextUrl }));
+                  setDraftVlms((prev) => ({ ...prev, [p.provider_id]: false }));
+                  setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
+                }} placeholder="Base URL" />
                 <Input value={model} onChange={(e) => setDraftModels((prev) => ({ ...prev, [p.provider_id]: e.target.value }))} placeholder="模型名" />
                 <Input
                   type="password"
                   value={apiKey}
                   onChange={(e) => setDraftKeys((prev) => ({ ...prev, [p.provider_id]: e.target.value }))}
-                  placeholder={p.has_secret ? '留空保留现有凭据，输入则更新' : '输入 API Key（本地模型可留空）'}
+                  placeholder={p.has_secret && baseUrl.trim() === p.base_url ? '留空保留现有凭据，输入则更新' : '输入 API Key（本地模型可留空）'}
                 />
               </div>
             </div>
@@ -201,7 +216,7 @@ export function ProvidersSection({
         onConfirm={async () => {
           const target = deletingPid;
           setDeletingPid(null);
-          if (target) await onDeleteProvider(target);
+          if (target) { clearDraft(target); await onDeleteProvider(target); }
         }}
         onCancel={() => setDeletingPid(null)}
       />

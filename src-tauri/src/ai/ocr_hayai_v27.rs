@@ -197,11 +197,12 @@ impl HayaiOcrV27 {
         let vis_empty = Array3::<f32>::zeros((1, 0, 512));
         let dep_empty = ArrayD::<f32>::zeros(IxDyn(&[12, 1, 0, 512]));
         let mut generated = Vec::<u32>::new();
-        for step in 1..self.max_new_tokens {
+        for step in 1..=self.max_new_tokens {
             if next_tok == EOS_TOKEN_ID || next_tok == PAD_TOKEN_ID {
                 break;
             }
             generated.push(next_tok as u32);
+            if step == self.max_new_tokens { break; }
             let tok_step = Array2::from_elem((1, 1), next_tok);
             let (sc, ss) = build_mrope_pair(self.text_rope_offset + step as f32, self.text_rope_offset + step as f32);
             let cos_s = Array3::from_shape_vec((1, 1, 32), sc.to_vec()).map_err(|e| AppError::Validation(e.to_string()))?;
@@ -238,6 +239,8 @@ impl OcrEngine for HayaiOcrV27 {
             .collect())
     }
 
+    // 导出的 ONNX 是单样本图（vision 包装器把批维写死为 1，grid 为单图的 [2]），所以只能逐框推理。
+    // 真正的批处理要先改 tools/model-bench/export_hayai_v27.py 导出带批维的图，并用真实模型对拍通过后再启用
     fn recognize_batch_checked(&self, crops: &[ImageBuffer], _lang: &str) -> AppResult<Vec<Result<String, String>>> {
         let mut results = Vec::with_capacity(crops.len());
         for (i, crop) in crops.iter().enumerate() {

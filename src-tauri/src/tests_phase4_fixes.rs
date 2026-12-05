@@ -124,9 +124,9 @@ fn test_export_dedup_drop_cleanup_path_guard_and_alpha_pdf() {
             book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
             output_path: root.join("drop.zip").to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
         }).unwrap();
-        assert!(std::env::temp_dir().join(format!("nmv2-export-{drop_sid}")).is_dir());
+        assert!(db.paths().root.join("export-staging").join(format!("nmv2-export-{drop_sid}")).is_dir());
     }
-    assert!(!std::env::temp_dir().join(format!("nmv2-export-{drop_sid}")).exists());
+    assert!(!db.paths().root.join("export-staging").join(format!("nmv2-export-{drop_sid}")).exists());
 
     // 跨书 page_id 拒绝 + 同 page_index 去重 + 含 Alpha PNG 导 PDF 合成白底
     let zip_path = root.join("dedup.zip");

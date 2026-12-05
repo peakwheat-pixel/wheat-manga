@@ -1,6 +1,7 @@
 """使用 PyTorch 原版参考实现生成黄金对拍数据（ref_regions.json / ref_clean.png / timing.json）。"""
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -26,7 +27,6 @@ DEFAULT_MODELS = pathlib.Path(os.environ.get("NEW_MANGA_MODELS_DIR") or (_APPDAT
 HAYAI_REPO = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
 RTDETR_REPO = "ogkalu/comic-text-and-bubble-detector"
 
-
 class PyFourierUnit(nn.Module):
     def __init__(self, in_c: int, out_c: int):
         super().__init__()
@@ -41,7 +41,6 @@ class PyFourierUnit(nn.Module):
         re, im = y[:, 0::2], y[:, 1::2]
         return torch.fft.irfft2(torch.complex(re.float(), im.float()), s=(h, w), norm="ortho")
 
-
 class PySpectralTransform(nn.Module):
     def __init__(self, in_c: int, out_c: int):
         super().__init__()
@@ -53,7 +52,6 @@ class PySpectralTransform(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x1 = self.conv1(x)
         return self.conv2(x1 + self.fu(x1))
-
 
 class PyFFC(nn.Module):
     def __init__(self, in_c: int, out_c: int, k: int, stride: int, pad: int, r_in: float, r_out: float):
@@ -69,7 +67,6 @@ class PyFFC(nn.Module):
             self.convg2l = nn.Conv2d(in_cg, out_cl, **kw)
         if in_cg > 0 and out_cg > 0:
             self.convg2g = PySpectralTransform(in_cg, out_cg)
-
 
 class PyFfcBnAct(nn.Module):
     def __init__(self, in_c: int, out_c: int, k: int, stride: int, pad: int, r_in: float, r_out: float):
@@ -97,7 +94,6 @@ class PyFfcBnAct(nn.Module):
             og = F.relu(self.bn_g(og))
         return ol, og
 
-
 class PyResnetBlock(nn.Module):
     def __init__(self, dim: int):
         super().__init__()
@@ -108,7 +104,6 @@ class PyResnetBlock(nn.Module):
         hl, hg = self.conv1(xl, xg)
         ol, og = self.conv2(hl, hg)
         return xl + ol, xg + og
-
 
 class PyBigLama(nn.Module):
     def __init__(self, weights_path: pathlib.Path, device: torch.device):
@@ -208,7 +203,9 @@ def _rfdetr_tile(sess, tile: Image.Image):
         if best_cls in (0, 1):
             cx, cy, bw, bh = dets[0, q]
             x, y = max(0.0, float(cx - bw * 0.5)), max(0.0, float(cy - bh * 0.5))
-            out.append((best_cls, best_sc, [x, y, min(1.0 - x, float(bw)), min(1.0 - y, float(bh))]))
+            x1, y1 = min(1.0, float(cx + bw * 0.5)), min(1.0, float(cy + bh * 0.5))
+            if x1 > x and y1 > y:
+                out.append((best_cls, best_sc, [x, y, x1 - x, y1 - y]))
     return out
 
 
@@ -263,6 +260,7 @@ def main() -> None:
         stem = img_path.stem
         case_out = out_dir / stem
         case_out.mkdir(parents=True, exist_ok=True)
+        (case_out / "timing.json").write_text('{"complete": false}', encoding="utf-8")
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
 
@@ -284,12 +282,13 @@ def main() -> None:
         ocr_ms = int((time.perf_counter() - t1) * 1000)
         (case_out / "ref_regions.json").write_text(json.dumps(ref_rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        lama_ms = 0
+        lama_ms, mask_sha = 0, None
         if not args.detect_only and (rust_dir / stem / "mask.png").is_file():
+            mask_sha = hashlib.sha256((rust_dir / stem / "mask.png").read_bytes()).hexdigest()
             t2 = time.perf_counter()
             lama.inpaint(img, Image.open(rust_dir / stem / "mask.png")).save(case_out / "ref_clean.png")
             lama_ms = int((time.perf_counter() - t2) * 1000)
-        (case_out / "timing.json").write_text(json.dumps({"detector_reference_backend": det_backend, "det_ms": det_ms, "ocr_ms": ocr_ms, "lama_ms": lama_ms, "total_ms": det_ms + ocr_ms + lama_ms}, indent=2), encoding="utf-8")
+        (case_out / "timing.json").write_text(json.dumps({"complete": mask_sha is not None, "mask_sha256": mask_sha, "source_sha256": hashlib.sha256(img_path.read_bytes()).hexdigest(), "detector_reference_backend": det_backend, "det_ms": det_ms, "ocr_ms": ocr_ms, "lama_ms": lama_ms, "total_ms": det_ms + ocr_ms + lama_ms}, indent=2), encoding="utf-8")
         print(f"[ref:{stem}] boxes={len(ref_rows)} det={det_ms}ms ocr={ocr_ms}ms lama={lama_ms}ms")
 
 

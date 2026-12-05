@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+
 
 use uuid::Uuid;
 
@@ -244,31 +244,20 @@ pub fn safe_replace_file(tmp_path: &Path, dest: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// 启动时清理上次异常退出遗留的过期导出临时目录（超过 1 小时）
-pub fn cleanup_stale_export_dirs() {
-    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+/// 仅在持有数据目录独占锁的启动阶段调用。绝不扫描系统临时目录。
+pub fn cleanup_stale_export_dirs(root: &Path) {
+    let dir = root.join("export-staging");
+    if !dir.canonicalize().is_ok_and(|p| root.canonicalize().is_ok_and(|r| p == r.join("export-staging"))) {
         return;
-    };
-    let now = SystemTime::now();
-    let max_age = Duration::from_secs(3600);
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("nmv2-export-") {
-            continue;
-        }
-        let stale = fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|mt| now.duration_since(mt).ok())
-            .is_some_and(|age| age >= max_age);
-        if stale {
-            let _ = fs::remove_dir_all(&path);
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_prefix("nmv2-export-")) else { continue };
+        if Uuid::parse_str(id).is_ok() && entry.file_type().is_ok_and(|t| t.is_dir())
+            && fs::read_to_string(path.join(".owner")).is_ok_and(|s| s == id) {
+            let _ = fs::remove_dir_all(path);
         }
     }
 }

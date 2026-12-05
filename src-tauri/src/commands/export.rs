@@ -20,7 +20,7 @@ fn read_header(req: &tauri::ipc::Request<'_>, name: &str) -> AppResult<String> {
 
 #[tauri::command]
 pub fn begin_export_session(state: State<'_, AppState>, input: BeginExportInput) -> AppResult<String> {
-    state.export_manager.begin_session(&state.db, input)
+    state.export_manager.begin_with_lease(&state.db, input, state.acquire_export()?)
 }
 
 /// 仅接受 Tauri 2 Raw 二进制 IPC 负载，严禁 JSON / Base64 回传成品图
@@ -49,12 +49,6 @@ pub async fn append_export_page(
     };
 
     let use_upscale = state.export_manager.is_upscale_enabled(&session_id)?;
-    let _pipeline_guard = if use_upscale {
-        Some(state.try_acquire_lock("超分导出", "执行超分导出")?)
-    } else {
-        None
-    };
-
     let registry = if use_upscale {
         let cur = state.model_registry.read().map(|g| g.clone()).unwrap_or_default();
         if cur.is_empty() {
@@ -74,10 +68,12 @@ pub async fn append_export_page(
         None
     };
 
+    let session = state.export_manager.get_session_entry(&session_id)?;
     let manager = state.export_manager.clone();
     let hub = state.engine_hub.clone();
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _session = session;
         let upscaler = if use_upscale {
             Some(hub.get_upscaler_with_pref(&registry, active_upscale.as_deref())?)
         } else {
@@ -136,16 +132,19 @@ fn validate_plugin_secret_args(model_id: &str, task: Option<&str>) -> AppResult<
 
 #[tauri::command]
 pub fn save_http_plugin_secret(
+    state: State<'_, AppState>,
     model_id: String,
     api_key: String,
     task: Option<String>,
 ) -> AppResult<()> {
     let (id, scoped_task) = validate_plugin_secret_args(&model_id, task.as_deref())?;
-    let account = match scoped_task {
-        Some(t) => credentials::http_plugin_account_scoped(&t, &id),
-        None => credentials::http_plugin_account(&id),
-    };
-    credentials::set_secret(&account, &api_key)
+    let task = scoped_task.ok_or_else(|| AppError::Validation("请选择插件任务".into()))?;
+    let registry = state.model_registry.read().map_err(|_| AppError::Channel("模型注册表锁异常".into()))?;
+    let mut matches = registry.iter().filter(|m| m.id == id && m.task == task && m.backend == "http_plugin");
+    let endpoint = matches.next().and_then(|m| m.defaults.as_ref()?.get("endpoint")?.as_str())
+        .ok_or_else(|| AppError::Validation("未找到 HTTP 插件端点，请重新扫描".into()))?;
+    if matches.next().is_some() { return Err(AppError::Validation("插件 ID 重复".into())); }
+    crate::security::endpoint::save(&credentials::http_plugin_account_scoped(&task, &id), endpoint, false, Some(&api_key))
 }
 
 #[tauri::command]

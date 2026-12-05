@@ -22,7 +22,19 @@
 ```powershell
 cargo run --manifest-path src-tauri/Cargo.toml --features cuda --example model_bench_export -- tools/model-bench/golden_raw tools/model-bench/rust_out ja
 ```
-2. 执行量化对拍评估与 4x 边缘放大对比图生成：
+2. 用同一批输入生成独立参考结果。默认 RF-DETR 需要提供本地 PyTorch 加载器，请将下面的 `my_loader:load` 替换为实际入口。
+
+```powershell
+python tools/model-bench/gen_pytorch_ref.py --rfdetr-pt-loader my_loader:load
+```
+
+3. 执行量化对拍评估与 4x 边缘放大对比图生成：
 ```powershell
 python tools/model-bench/bench.py --rust-dir tools/model-bench/rust_out --ref-dir tools/model-bench/golden --out-dir tools/model-bench/output
+```
+
+升级后请重新生成两侧结果。正式验收会核对原图和掩膜 SHA-256、完整运行标记和各阶段耗时，拒绝仅检测后留下的旧底图。日文与韩文（文件名前缀 `kr_`）都需要非空参考字符。检测框按 IoU 从高到低一对一匹配。正式验收失败时退出码为 1。放宽参考、擦除或最低页数的调试运行仅报告 `checks_passed`，不会设置 `all_passed=true`。
+
+```powershell
+python -m unittest discover -s tools/model-bench -p "test_*.py"
 ```

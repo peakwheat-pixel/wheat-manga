@@ -4,7 +4,7 @@
 
 ## 1. 阶段 1 前置环境（纯 CPU 秒编 UI 与书架）
 1. **Rust 工具链**：安装 [rustup-init.exe](https://rustup.rs/)（默认选 `x86_64-pc-windows-msvc`）。
-2. **Node.js LTS**：安装 [Node.js 22 LTS](https://nodejs.org/)（自带 `npm`）。
+2. **Node.js**：安装 Node.js 24（或 22.18 及以上的 22 LTS）。前端纯逻辑回归测试 `npm run test:web` 直接运行 TypeScript 源码，依赖其默认开启的类型剥离。
 3. **WebView2 Runtime**：Windows 11 已自带；Windows 10 若缺失则安装 Microsoft Edge WebView2 Evergreen。
 4. **快速自检**（打开 PowerShell）：
    ```powershell
@@ -18,6 +18,13 @@
    npm run typecheck
    cargo check --manifest-path src-tauri/Cargo.toml
    npm run tauri dev
+   ```
+6. **每次修改后必须通过**（仓库根目录执行）：
+   ```powershell
+   cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+   cargo test --manifest-path src-tauri/Cargo.toml --lib
+   npm run typecheck
+   npm run test:web
    ```
 
 ## 2. 阶段 2 前置环境（开启 RTX 5070 Ti GPU 推理）
@@ -37,7 +44,7 @@
 | **检测（主力）** | `koharu-layout-rfdetr-seg-2xl-1152-onnx` | [Hugging Face (FP32)](https://huggingface.co/ShiniShiho/koharu-layout-rfdetr-seg-2xl-1152-onnx) / [FP16 版](https://huggingface.co/Kiznavierr/koharu-layout-rfdetr-seg-2xl-1152-onnx-fp16) | `models/detector/rfdetr-seg-2xl/` | 带分镜与掩膜，主力默认 |
 | **检测（备选）** | `ogkalu RT-DETR-v2` + `CTD` | [ogkalu RT-DETR-v2](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) / [CTD](https://github.com/dmMaze/comic-text-detector) | `models/detector/rtdetr-v2/` | 按需切换对比 |
 | **OCR（阶段 2 起跑）** | `hayai-ocr-v2.5-nova-onnx` | [Hugging Face (v2.5 ONNX)](https://huggingface.co/bixii/hayai-ocr-v2.5-nova-onnx) / [Kemolate OCR](https://huggingface.co/azeranex/kemolate-ocr) | `models/ocr/hayai-v2.5-onnx/` | 现成 ONNX，先跑通 Rust 链路 |
-| **OCR（最终主力）** | `Hayai OCR v2.7 Supernova` | [Hugging Face (v2.7)](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | `models/ocr/hayai-v2.7-onnx/` | 导出 ONNX 并过对拍后替换 |
+| **OCR（最终主力）** | `Hayai OCR v2.7 Supernova` | [Hugging Face (v2.7)](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | `models/ocr/hayai-v2.7-onnx/` | 用 `tools/model-bench/export_hayai_v27.py` 导出 ONNX 并过对拍后替换；当前导出图是单样本图，适配器逐框推理，批处理需先导出带批维的图并重新对拍 |
 | **擦除（方案 B）** | `lama-manga.safetensors` | [mayocream/lama-manga](https://huggingface.co/mayocream/lama-manga/blob/main/lama-manga.safetensors) | `models/inpaint/lama-manga/` | Rust `candle` 原生动态加载，默认全走 LaMa |
 | **翻译（外接 API）** | `Qwen 3.5-9B` / `Gemma 4 12B` | [Qwen 3.5 官方博客](https://qwen.ai/blog?id=qwen3.5) | 由外部 Ollama 管理 | 均支持原生多模态 VLM 看图纠错（开启后随翻译请求发送页面缩放预览缩略图；云端预设默认关闭，按需手动开启） |
 
@@ -45,3 +52,14 @@
 - **路径过长报错**：在管理员 PowerShell 开启 Windows 长路径支持（`LongPathsEnabled = 1`）。
 - **显存与 Ollama 抢占**：在 Ollama 环境变量中设置 `OLLAMA_MAX_LOADED_MODELS=1`，避免多个大模型同时常驻把 16 GB 显存占满。
 - **自定义漫画字体**：无需安装到系统，直接把 `.ttf` / `.otf` 字体拖进 `%APPDATA%\NewMangaV2\fonts\` 即可在工作台下拉列表出现。
+
+## 5. 开发期门禁（不随应用分发）
+- **双层 PDF 真实阅读器检索门禁**：安装 `pip install pymupdf pypdfium2` 后运行，样本由测试生成并交给 `tools/check_pdf_search.py`，要求 MuPDF 与 PDFium 都能检索出全部文字且 MuPDF 无告警。
+  ```powershell
+  cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored pdf_search_reader_gate
+  ```
+- **模型对拍套件自测**：
+  ```powershell
+  python -m unittest discover -s tools/model-bench -p "test_*.py"
+  ```
+- 两项门禁默认不在 `cargo test` / `npm test` 中运行；发布前需要手动执行并保留输出。

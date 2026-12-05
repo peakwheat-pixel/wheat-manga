@@ -79,7 +79,7 @@ fn test_r5_p1_06_overlap_ocr_fail_and_branch_err_preserves_ocr_stage() {
     let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
-    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, llm_cfg: &llm_cfg, template: &tpl, glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
+    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
 
     assert!(rt.block_on(run_single_page(&db, &page, &[], &pcfg)).is_err());
     // 即使框1 膨胀 5px 且翻译分支也失败：框2 首像素(16,16)仍为原图[90,80,70]，error_stage 必须为 ocr 且持久化了 ocr_failed
@@ -145,13 +145,20 @@ fn test_r5_p1_07_two_round_missing_retry_and_legacy_done_warning() {
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
 
-    let pcfg1 = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, llm_cfg: &llm_cfg, template: &tpl, glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
+    let pcfg1 = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
     assert!(rt.block_on(run_single_page(&db, &page, &[], &pcfg1)).is_err());
     assert_eq!(inp_cnt.load(Ordering::SeqCst), 1);
 
     let p_mid = list_pages(&db, &book.id).unwrap().pop().unwrap();
     assert_eq!(p_mid.translate_status, "failed");
     assert_eq!(p_mid.inpaint_status, "done");
+    // 擦除锁保留旧机器译文时仍应按持久化的漏翻 ID 补译。
+    let missing = list_page_regions(&db, &page.id).unwrap()[1].clone();
+    assert!(missing.style_json.contains("translation_pending"));
+    db.write(move |c| {
+        c.execute("UPDATE regions SET translated_text='旧译文', inpaint_locked=1 WHERE id=?1", [missing.id])?;
+        Ok(())
+    }).unwrap();
 
     let pcfg2 = PageRunConfig { retry_only_failed_branch: true, ..pcfg1 };
     rt.block_on(run_single_page(&db, &p_mid, &[], &pcfg2)).unwrap();
@@ -159,6 +166,7 @@ fn test_r5_p1_07_two_round_missing_retry_and_legacy_done_warning() {
     let regs2 = list_page_regions(&db, &page.id).unwrap();
     assert_eq!(regs2[0].translated_text, "译文甲");
     assert_eq!(regs2[1].translated_text, "补译文乙");
+    assert!(!regs2[1].style_json.contains("translation_pending"));
 
     // 模拟旧版数据库：translate_status='done' + "漏翻" 告警 + 原文回退(r1 manual_edited=0) + 保留手工框(r0 manual_edited=1)
     let r0_id = regs2[0].id.clone();

@@ -84,7 +84,7 @@ export function RegionInspector(props: RegionInspectorProps) {
   const anyLock = region.translation_locked || region.inpaint_locked || region.region_locked;
   const patch = (fields: Partial<RegionItem>) => onUpdateRegion({ ...region, manual_edited: true, ...fields });
   const customFonts = fonts.filter((f) => f.source === 'custom');
-  const systemFonts = fonts.filter((f) => f.source === 'system').slice(0, 60);
+  const systemFonts = fonts.filter((f) => f.source === 'system');
   const commitStyle = () => {
     const fs = draftStyle.fs.trim() ? Number(draftStyle.fs) : null;
     const lh = Number(draftStyle.lh) || 1.25;
@@ -104,7 +104,7 @@ export function RegionInspector(props: RegionInspectorProps) {
     <div className="space-y-3 overflow-y-auto p-3 text-xs">
       {(pageLocked || running) && (
         <div className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-amber-800">
-          {running ? '流水线运行中，精修操作暂时禁用。' : '当前页已开启整页锁定（page_locked），精修写入已禁用，请先在顶部工具栏解锁。'}
+          {running ? '正在加载或处理，请稍候。若加载失败，请重新点击页码。' : '当前页已开启整页锁定（page_locked），精修写入已禁用，请先在顶部工具栏解锁。'}
         </div>
       )}
 

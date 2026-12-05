@@ -12,27 +12,30 @@ use crate::media::pdf_raster::extract_pdf_page_raster;
 use crate::tests_final_audit::tmp_fa;
 
 /// 单页 PDF 的构造参数：一幅 RGB 图像经内容流绘出
-struct PageSpec<'a> {
+pub(crate) struct PageSpec<'a> {
     media_box: [i64; 4],
-    ops: &'a [u8],
+    pub(crate) ops: &'a [u8],
     image_size: [i64; 2],
     /// XObject 字典里登记的资源名（内容流一律写 `/Im0 Do`）
-    resource_name: &'a str,
-    page_extra: Dictionary,
+    pub(crate) resource_name: &'a str,
+    pub(crate) page_extra: Dictionary,
+    /// 追加到图像 XObject 字典里的键（/Decode、/SMask 等）
+    image_extra: Dictionary,
     /// 用 Form XObject 顶替图像资源
     form_instead: bool,
     /// MediaBox 与 Resources 挂在 Parent 节点上，由页面继承
-    inherit_from_parent: bool,
+    pub(crate) inherit_from_parent: bool,
 }
 
 impl PageSpec<'_> {
-    fn new(media_box: [i64; 4], ops: &[u8], image_size: [i64; 2]) -> PageSpec<'_> {
+    pub(crate) fn new(media_box: [i64; 4], ops: &[u8], image_size: [i64; 2]) -> PageSpec<'_> {
         PageSpec {
             media_box,
             ops,
             image_size,
             resource_name: "Im0",
             page_extra: Dictionary::new(),
+            image_extra: Dictionary::new(),
             form_instead: false,
             inherit_from_parent: false,
         }
@@ -43,7 +46,7 @@ const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 160, 0];
 
 /// 8×8 的页面上满幅绘出一幅 8×8 图像
-fn square_page(ops: &[u8]) -> PageSpec<'_> {
+pub(crate) fn square_page(ops: &[u8]) -> PageSpec<'_> {
     PageSpec::new([0, 0, 8, 8], ops, [8, 8])
 }
 
@@ -59,7 +62,7 @@ fn rect(values: [i64; 4]) -> Object {
     values.iter().map(|v| Object::from(*v)).collect::<Vec<_>>().into()
 }
 
-fn build_pdf(path: &Path, spec: &PageSpec) -> Document {
+pub(crate) fn build_pdf(path: &Path, spec: &PageSpec) -> Document {
     let mut d = Document::with_version("1.5");
     let pages_id = d.new_object_id();
     let [w, h] = spec.image_size;
@@ -69,13 +72,14 @@ fn build_pdf(path: &Path, spec: &PageSpec) -> Document {
             b"0 g 0 0 8 8 re f".to_vec(),
         ))
     } else {
-        d.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject", "Subtype" => "Image", "Width" => w, "Height" => h,
-                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
-            },
-            sample_image(spec.image_size).into_raw(),
-        ))
+        let mut image = dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => w, "Height" => h,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+        };
+        for (key, value) in spec.image_extra.iter() {
+            image.set(key.clone(), value.clone());
+        }
+        d.add_object(Stream::new(image, sample_image(spec.image_size).into_raw()))
     };
     let mut xobjects = Dictionary::new();
     xobjects.set(spec.resource_name, xobject_id);
@@ -128,6 +132,7 @@ fn test_r6_p1_03_pdf_rejects_pages_not_equivalent_to_single_bitmap() {
     with_annot.set("Annots", vec![Object::Reference(ObjectId::from((900_u32, 0_u16)))]);
 
     let cases: Vec<(&str, PageSpec, &str)> = vec![
+        ("overscan.pdf", square_page(b"16 0 0 16 -4 -4 cm /Im0 Do"), "超出页面边界"),
         ("twice.pdf", square_page(b"q 8 0 0 8 0 0 cm /Im0 Do Q q 8 0 0 8 0 0 cm /Im0 Do Q"), "执行了 2 次图像绘制"),
         ("visible_text.pdf", square_page(b"q 8 0 0 8 0 0 cm /Im0 Do Q BT /F1 12 Tf (abc) Tj ET"), "叠加可见文字"),
         ("name.pdf", PageSpec { resource_name: "Im1", ..square_page(full) }, "未在页面 XObject 中声明"),
@@ -161,6 +166,31 @@ fn test_r6_p1_03_pdf_accepts_inherited_resources_and_matching_crop_box() {
     same_crop.set("CropBox", rect(square));
     let doc = build_pdf(&root.join("same_crop.pdf"), &PageSpec { page_extra: same_crop, ..PageSpec::new(square, full, [8, 8]) });
     assert_eq!(extract(&doc).unwrap().0, 8);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 会改变像素、抽取逻辑却不理解的图像属性一律拒绝：/Decode 翻转分量，/SMask 与 /Mask 叠加透明度，
+/// 以及空的色彩空间数组
+#[test]
+fn test_r7_p1_o_pdf_rejects_image_attributes_that_change_pixels() {
+    let (root, _paths, _db) = tmp_fa("r7-pdf-image-attrs");
+    let full: &[u8] = b"q 8 0 0 8 0 0 cm /Im0 Do Q";
+    let with = |key: &str, value: Object| {
+        let mut extra = Dictionary::new();
+        extra.set(key, value);
+        extra
+    };
+    let cases = [
+        ("decode.pdf", with("Decode", vec![1.into(), 0.into(), 1.into(), 0.into(), 1.into(), 0.into()].into()), "/Decode"),
+        ("smask.pdf", with("SMask", ObjectId::from((900_u32, 0_u16)).into()), "/SMask"),
+        ("mask.pdf", with("Mask", vec![255.into(), 0.into(), 0.into()].into()), "/Mask"),
+        ("empty_cs.pdf", with("ColorSpace", Object::Array(vec![])), "色彩空间为空"),
+    ];
+    for (name, image_extra, needle) in cases {
+        let doc = build_pdf(&root.join(name), &PageSpec { image_extra, ..square_page(full) });
+        let err = extract(&doc).err().unwrap_or_else(|| panic!("{name} 应被拒绝"));
+        assert!(err.contains(needle), "{name}: 期望含「{needle}」，实际「{err}」");
+    }
     let _ = fs::remove_dir_all(root);
 }
 

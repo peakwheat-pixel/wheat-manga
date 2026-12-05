@@ -10,10 +10,10 @@ use zip::ZipArchive;
 
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::media::pdf_raster::{extract_pdf_page_raster, mime_from_magic};
+use crate::media::pdf_raster::{extract_pdf_page_raster};
 
 const MAX_PAGE_BYTES: u64 = 128 * 1024 * 1024;
-static PDF_CACHE: Mutex<Option<(String, u64, Arc<Document>)>> = Mutex::new(None);
+static PDF_CACHE: Mutex<Option<(String, u128, Arc<Document>)>> = Mutex::new(None);
 
 pub(crate) fn read_bounded_bytes<R: Read>(reader: R, max_bytes: u64) -> AppResult<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -32,7 +32,7 @@ fn load_cached_pdf(pdf_path: &str) -> Option<Arc<Document>> {
         .ok()
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     {
         let g = PDF_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -86,7 +86,7 @@ pub fn query_book_cover_page_id(db: &DbManager, book_id: &str) -> AppResult<Stri
     db.read(|conn| {
         conn.query_row(
             "SELECT COALESCE(
-                (SELECT p.id FROM books b JOIN pages p ON p.id = b.cover_page_id
+                (SELECT p.id FROM books b JOIN pages p ON p.id = b.cover_page_id AND p.book_id = b.id
                  WHERE b.id = ?1 AND p.is_trashed = 0),
                 (SELECT id FROM pages WHERE book_id = ?1 AND is_trashed = 0 ORDER BY page_index ASC LIMIT 1)
              )",
@@ -118,28 +118,13 @@ pub fn read_page_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
     match row.source_type.as_str() {
         "folder" => {
             let full = resolve_folder_page_path(Path::new(&row.source_path), &row.rel_path)?;
-            let bytes = fs::read(&full)?;
-            Ok(MediaPayload {
-                mime: mime_from_path(&full, &bytes),
-                bytes,
-            })
+            read_image(File::open(full)?)
         }
-        "images" => {
-            let full = Path::new(&row.rel_path);
-            let bytes = fs::read(full)?;
-            Ok(MediaPayload {
-                mime: mime_from_path(full, &bytes),
-                bytes,
-            })
-        }
+        "images" => read_image(File::open(&row.rel_path)?),
         "zip" | "cbz" => {
             let mut archive = ZipArchive::new(File::open(&row.source_path)?)?;
             let entry = archive.by_name(&row.rel_path)?;
-            let bytes = read_bounded_bytes(entry, MAX_PAGE_BYTES)?;
-            Ok(MediaPayload {
-                mime: mime_from_path(Path::new(&row.rel_path), &bytes),
-                bytes,
-            })
+            read_image(entry)
         }
         "pdf" => read_pdf_page_image(&row.source_path, &row.rel_path),
         other => Err(AppError::Validation(format!("未知来源类型: {other}"))),
@@ -152,11 +137,8 @@ pub fn read_clean_or_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayloa
     if let Some(ref clean_rel) = row.clean_image_path {
         if let Some(abs_clean) = db.paths().resolve_clean_image(clean_rel) {
             if abs_clean.is_file() {
-                if let Ok(bytes) = fs::read(&abs_clean) {
-                    return Ok(MediaPayload {
-                        mime: mime_from_path(&abs_clean, &bytes),
-                        bytes,
-                    });
+                if let Ok(file) = File::open(&abs_clean) {
+                    if let Ok(payload) = read_image(file) { return Ok(payload); }
                 }
             }
         }
@@ -197,22 +179,17 @@ pub(crate) fn pdf_placeholder_svg(page_num: u32) -> MediaPayload {
     }
 }
 
-fn mime_from_path(path: &Path, bytes: &[u8]) -> &'static str {
-    if let Some(m) = mime_from_magic(bytes) {
-        return m;
+fn read_image(reader: impl Read) -> AppResult<MediaPayload> {
+    let bytes = read_bounded_bytes(reader, MAX_PAGE_BYTES)?;
+    let invalid = || AppError::Validation("来源不是支持的位图或尺寸无效".into());
+    let format = image::guess_format(&bytes).map_err(|_| invalid())?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP
+        | image::ImageFormat::Bmp | image::ImageFormat::Gif | image::ImageFormat::Avif) {
+        return Err(invalid());
     }
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("webp") => "image/webp",
-        Some("bmp") => "image/bmp",
-        Some("avif") => "image/avif",
-        Some("svg") => "image/svg+xml",
-        _ => "application/octet-stream",
+    let size = imagesize::blob_size(&bytes).map_err(|_| invalid())?;
+    if size.width == 0 || size.height == 0 || size.width.saturating_mul(size.height) > 128_000_000 {
+        return Err(invalid());
     }
+    Ok(MediaPayload { bytes, mime: format.to_mime_type() })
 }

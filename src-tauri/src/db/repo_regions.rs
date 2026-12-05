@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::db::models_pipeline::RegionItem;
 use crate::db::pool::DbManager;
 pub use crate::db::repo_page_status::{
-    mark_page_failed, update_page_branch_results, update_page_clean_path_only,
+    commit_page_translation, mark_page_failed, mark_partial_ocr_failure, update_page_branch_results, update_page_clean_path_only,
     update_page_inpaint_done, update_page_inpaint_result, update_page_mid_status,
     update_page_translate_result, BranchState,
 };
@@ -167,6 +167,25 @@ pub fn replace_unlocked_regions(
     list_page_regions(db, &pid)
 }
 
+/// OCR 写回原文时顺带清理流水线标志：`ocr_failed` 一律清除。手工框已有译文、不会再进入翻译，
+/// 其 `translation_pending` 也一并清除，否则会永久残留并让该页反复被重试选中
+const OCR_STYLE_JSON: &str = "CASE WHEN manual_edited = 1 AND trim(translated_text) <> '' THEN json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.ocr_failed', '$.translation_pending') ELSE json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.ocr_failed') END";
+const OCR_WRITE_HEAD: &str = "UPDATE regions
+     SET source_text = ?1,
+         text_color = CASE WHEN manual_edited = 1 THEN text_color ELSE ?2 END,
+         stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE ?3 END,
+         bg_color = CASE WHEN manual_edited = 1 THEN bg_color ELSE ?4 END,
+         font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE ?5 END,
+         writing_mode = CASE WHEN manual_edited = 1 THEN writing_mode ELSE ?6 END,
+         style_json = ";
+const OCR_WRITE_TAIL: &str = ",
+         updated_at = ?7
+     WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')";
+/// 组装 OCR 写回语句：三段都是本文件内的常量，不包含任何外部输入
+fn ocr_write_sql() -> String {
+    format!("{OCR_WRITE_HEAD}{OCR_STYLE_JSON}{OCR_WRITE_TAIL}")
+}
+
 pub fn update_region_ocr_color(
     db: &DbManager,
     region_id: String,
@@ -179,17 +198,7 @@ pub fn update_region_ocr_color(
 ) -> AppResult<()> {
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE regions
-             SET source_text = ?1,
-                 text_color = CASE WHEN manual_edited = 1 THEN text_color ELSE ?2 END,
-                 stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE ?3 END,
-                 bg_color = CASE WHEN manual_edited = 1 THEN bg_color ELSE ?4 END,
-                 font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE ?5 END,
-                 writing_mode = CASE WHEN manual_edited = 1 THEN writing_mode ELSE ?6 END,
-                 updated_at = ?7
-             WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')",
-            params![
+        conn.execute(&ocr_write_sql(), params![
                 source_text,
                 text_color,
                 stroke_color,
@@ -198,8 +207,7 @@ pub fn update_region_ocr_color(
                 writing_mode,
                 now,
                 region_id
-            ],
-        )?;
+            ])?;
         Ok(())
     })
 }
@@ -216,18 +224,7 @@ pub fn batch_update_region_ocr_color(
         let now = Utc::now().to_rfc3339();
         let tx = conn.transaction()?;
         {
-            let mut stmt = tx.prepare(
-                "UPDATE regions
-                 SET source_text = ?1,
-                     text_color = CASE WHEN manual_edited = 1 THEN text_color ELSE ?2 END,
-                     stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE ?3 END,
-                     bg_color = CASE WHEN manual_edited = 1 THEN bg_color ELSE ?4 END,
-                     font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE ?5 END,
-                     writing_mode = CASE WHEN manual_edited = 1 THEN writing_mode ELSE ?6 END,
-                     style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.ocr_failed'),
-                     updated_at = ?7
-                 WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')",
-            )?;
+            let mut stmt = tx.prepare(&ocr_write_sql())?;
             for (rid, src, tc, sc, bg, fs, wm) in items {
                 stmt.execute(params![src, tc, sc, bg, fs, wm, now, rid])?;
             }
@@ -247,9 +244,13 @@ pub fn update_region_translation(
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
         let sql = if force {
-            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
+            "UPDATE regions SET translated_text = ?1,
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
         } else {
-            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
+            "UPDATE regions SET translated_text = ?1,
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
         };
         conn.execute(sql, params![translated_text, now, region_id])?;
         Ok(())
@@ -268,9 +269,13 @@ pub fn batch_update_region_translations(
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
         let sql = if force {
-            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
+            "UPDATE regions SET translated_text = ?1,
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
         } else {
-            "UPDATE regions SET translated_text = ?1, updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
+            "UPDATE regions SET translated_text = ?1,
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
         };
         let tx = conn.transaction()?;
         {

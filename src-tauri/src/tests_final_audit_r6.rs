@@ -83,7 +83,7 @@ fn test_r6_p0_01_unreadable_file_identity_blocks_export() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// 新库打不开时，旧库与旧缓存都必须原样保留，新缓存与全部暂存目录清理干净
+/// 带触发器的备份应在切换前被拒绝，旧库与旧缓存都必须原样保留
 #[test]
 fn test_r6_p1_02_failed_restore_keeps_old_db_and_old_cache() {
     let (root, paths, db) = tmp_fa("r6-restore");
@@ -95,7 +95,7 @@ fn test_r6_p1_02_failed_restore_keeps_old_db_and_old_cache() {
     fs::create_dir_all(&paths.clean_cache_dir).unwrap();
     fs::write(paths.clean_cache_dir.join("old-generation.png"), b"old-cache").unwrap();
 
-    // 备份包：当前库 + 一份新缓存，但内置模板的种子插入必然失败 → 新库无法启动
+    // 备份包：当前库 + 一份新缓存，但内置模板的种子插入会失败，应在执行前拒绝
     let base = create_backup(&db, false, "base").unwrap();
     let mut src = zip::ZipArchive::new(File::open(paths.backups_dir.join(&base.filename)).unwrap()).unwrap();
     let mut sql_buf = Vec::new();
@@ -117,7 +117,7 @@ fn test_r6_p1_02_failed_restore_keeps_old_db_and_old_cache() {
     ]);
 
     let err = restore_backup(&db, "poisoned.zip").unwrap_err();
-    assert!(err.to_string().contains("audit seed failure"), "{err}");
+    assert!(err.to_string().contains("触发器"), "{err}");
     assert_eq!(list_books(&db).unwrap()[0].id, book.id, "旧库应继续服役");
     assert_eq!(list_pages(&db, &book.id).unwrap().len(), 1);
     assert!(paths.clean_cache_dir.join("old-generation.png").is_file(), "旧缓存应保留");
@@ -198,6 +198,7 @@ fn test_r6_p2_01_cancel_during_finalize_discards_staged_output() {
     mgr.append_page(&db, &sid, 0, page.id.clone(), 16, 16, img.clone(), None).unwrap();
     let entry = mgr.get_session_entry(&sid).unwrap();
     let job = mgr.begin_finalize(&entry).unwrap();
+    assert!(mgr.finalize_session(&db, &sid).is_err(), "重复封装应拒绝且保留原会话");
     assert_eq!(job.pages.len(), 1);
     assert!(mgr.get_session_entry(&sid).is_ok(), "封装期间会话必须仍在表中，取消才能找到它");
     mgr.cancel_session(&sid);

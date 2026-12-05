@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { api } from '@/lib/tauri';
 import type { IssueKind, IssueMarkerItem, PageItem, WorkbenchToolMode } from '@/lib/types';
 
@@ -12,15 +12,24 @@ export function useWorkbenchIssues(
   onNotify: (kind: 'info' | 'error', text: string) => void,
 ) {
   const [issues, setIssues] = useState<IssueMarkerItem[]>([]);
+  const [issuesLoaded, setIssuesLoaded] = useState(false);
   const [focusedIssueId, setFocusedIssueId] = useState<string | null>(null);
   const [pendingIssuePin, setPendingIssuePin] = useState<{ posX: number; posY: number; regionId?: string } | null>(null);
   const [focusPoint, setFocusPoint] = useState<{ pageId: string; x: number; y: number; seq: number } | null>(null);
 
+  const sequence = useRef(0);
   const loadIssues = useCallback(async (bid: string) => {
-    try { setIssues(await api.listIssueMarkers(bid)); } catch (err) { onNotify('error', String(err)); }
+    const seq = ++sequence.current;
+    try {
+      const rows = await api.listIssueMarkers(bid);
+      if (seq === sequence.current) { setIssues(rows); setIssuesLoaded(true); }
+    } catch (err) {
+      if (seq === sequence.current) { setIssuesLoaded(false); onNotify('error', String(err)); }
+    }
   }, [onNotify]);
 
   const resetIssuesState = useCallback(() => {
+    setIssuesLoaded(false);
     setIssues([]);
     setFocusedIssueId(null);
     setPendingIssuePin(null);
@@ -78,7 +87,7 @@ export function useWorkbenchIssues(
   };
 
   return {
-    issues, focusedIssueId, pendingIssuePin, focusPoint,
+    issues, issuesLoaded, focusedIssueId, pendingIssuePin, focusPoint,
     setPendingIssuePin, setFocusedIssueId, loadIssues, resetIssuesState,
     handleCreateIssue, handleUpdateIssue, handleDeleteIssue, handleJumpToIssue,
   };

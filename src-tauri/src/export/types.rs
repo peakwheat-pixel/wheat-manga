@@ -2,13 +2,28 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::models_pipeline::RegionItem;
 use crate::db::DbManager;
 use crate::error::AppResult;
 use crate::export::export_fs::commit_export_file;
 use crate::export::pdf_text::PdfTextRun;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BeginExportInput {
+    pub book_id: String,
+    pub export_format: String,
+    pub image_format: String,
+    pub output_path: String,
+    pub upscale_enabled: bool,
+    #[serde(default = "default_true")]
+    pub include_text: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ExportResult {

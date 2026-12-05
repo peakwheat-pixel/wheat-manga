@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
@@ -7,9 +7,7 @@ use crate::db::models::PageItem;
 use crate::db::models_pipeline::RegionItem;
 use crate::db::pool::DbManager;
 use crate::db::repo_regions::list_page_regions;
-use crate::db::repo_workbench::{
-    clamp_bbox, ensure_page_unlocked, sanitize_style_nums, validate_region_enums,
-};
+use crate::db::repo_workbench::{clamp_bbox, ensure_page_unlocked, sanitize_style_nums, validate_region_enums};
 use crate::error::{AppError, AppResult};
 
 /// 切换整页锁定状态；刻意不更新 pages.updated_at，避免触发擦除底图重载与撤销基线误失效
@@ -67,6 +65,66 @@ pub fn sync_page_regions_snapshot(
     expected_page_updated_at: String,
     regions: Vec<RegionItem>,
 ) -> AppResult<Vec<RegionItem>> {
+    sync_checked(db, page_id, expected_page_updated_at, regions, None)
+}
+
+#[derive(serde::Deserialize)]
+pub struct IssueLink {
+    pub id: String,
+    pub region_id: Option<String>,
+}
+
+pub struct SnapshotGuard {
+    pub expected_regions: Vec<RegionItem>,
+    pub expected_links: Vec<IssueLink>,
+    pub links: Vec<IssueLink>,
+}
+
+fn checked_links(rows: &[IssueLink]) -> AppResult<BTreeMap<String, Option<String>>> {
+    let links: BTreeMap<_, _> = rows.iter().map(|r| (r.id.clone(), r.region_id.clone())).collect();
+    if links.len() != rows.len() {
+        return Err(AppError::Validation("快照包含重复打点".into()));
+    }
+    Ok(links)
+}
+
+impl SnapshotGuard {
+    fn verify(&self, tx: &rusqlite::Transaction<'_>, page: &str) -> AppResult<()> {
+        let mut q = tx.prepare("SELECT id,updated_at FROM regions WHERE page_id=?1")?;
+        let actual = q
+            .query_map([page], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let expected: BTreeMap<_, _> = self
+            .expected_regions
+            .iter()
+            .map(|r| (r.id.clone(), r.updated_at.clone()))
+            .collect();
+        let mut q = tx.prepare("SELECT id,region_id FROM issue_markers WHERE page_id=?1")?;
+        let links = q
+            .query_map([page], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        if actual != expected
+            || expected.len() != self.expected_regions.len()
+            || links != checked_links(&self.expected_links)?
+            || links.keys().ne(checked_links(&self.links)?.keys())
+        {
+            return Err(AppError::Validation(
+                "气泡或问题打点已变更，请刷新后重新编辑".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn sync_checked(
+    db: &DbManager,
+    page_id: String,
+    expected_page_updated_at: String,
+    regions: Vec<RegionItem>,
+    guard: Option<SnapshotGuard>,
+) -> AppResult<Vec<RegionItem>> {
     for r in &regions {
         if r.page_id != page_id {
             return Err(AppError::Validation("快照内包含非当前页面的气泡".to_string()));
@@ -75,8 +133,9 @@ pub fn sync_page_regions_snapshot(
     }
     let pid = page_id.clone();
     db.write(move |conn| {
-        ensure_page_unlocked(conn, &page_id)?;
-        let actual_updated_at: Option<String> = conn
+        let tx=conn.transaction()?;
+        ensure_page_unlocked(&tx, &page_id)?;
+        let actual_updated_at: Option<String> = tx
             .query_row("SELECT updated_at FROM pages WHERE id = ?1", params![page_id], |r| r.get(0))
             .optional()?;
         let Some(cur_ts) = actual_updated_at else {
@@ -88,8 +147,17 @@ pub fn sync_page_regions_snapshot(
             ));
         }
 
-        let tx = conn.transaction()?;
+        if let Some(g)=&guard {g.verify(&tx,&page_id)?;}
         let keep_set: HashSet<&str> = regions.iter().map(|r| r.id.as_str()).collect();
+        if keep_set.len() != regions.len() {
+            return Err(AppError::Validation("快照含重复气泡 ID".into()));
+        }
+        for id in &keep_set {
+            let foreign: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM regions WHERE id=?1 AND page_id<>?2)",
+                params![id, page_id], |r| r.get(0))?;
+            if foreign { return Err(AppError::Validation("快照气泡属于其他页面".into())); }
+        }
         let existing_rows: Vec<(String, i64, i64, i64)> = {
             let mut stmt = tx.prepare(
                 "SELECT id, translation_locked, inpaint_locked, region_locked FROM regions WHERE page_id = ?1",
@@ -147,6 +215,14 @@ pub fn sync_page_regions_snapshot(
         for (eid, _, _, _) in existing_rows {
             if !keep_set.contains(eid.as_str()) {
                 tx.execute("DELETE FROM regions WHERE id = ?1", params![eid])?;
+            }
+        }
+        if let Some(g)=guard {
+            for link in g.links {
+                if link.region_id.as_deref().is_some_and(|id|!keep_set.contains(id)){
+                    return Err(AppError::Validation("快照打点关联不属于当前页面".into()));
+                }
+                tx.execute("UPDATE issue_markers SET region_id=?1 WHERE id=?2 AND page_id=?3",params![link.region_id,link.id,page_id])?;
             }
         }
         tx.commit()?;

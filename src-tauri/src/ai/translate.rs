@@ -159,10 +159,9 @@ pub(crate) async fn post_chat_completion<T: Serialize>(
         .await
         .map_err(|e| AppError::Channel(format!("翻译请求连接失败: {}", sanitize_remote_error(&e.without_url().to_string(), &secrets))))?;
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| AppError::Channel(format!("读取翻译响应失败: {}", sanitize_remote_error(&e.without_url().to_string(), &secrets))))?;
+    let limit = if status.is_success() { 8 * 1024 * 1024 } else { 8192 };
+    let bytes = crate::ai::http_plugin::read_bounded_bytes(resp, limit).await?;
+    let text = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
         return Err(AppError::Validation(safe_http_error_summary(
             "翻译接口返回错误",

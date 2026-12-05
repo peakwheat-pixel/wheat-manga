@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+
 use std::sync::Arc;
 
 use image::RgbImage;
@@ -41,32 +41,38 @@ pub fn run_page_inpaint_filtered<F>(
 where
     F: FnOnce() -> AppResult<Arc<dyn InpaintEngine>>,
 {
+    let blocked = |r: &RegionItem| {
+        r.inpaint_locked || (job.sfx_skip && r.is_sfx)
+            || super::retry::flag(r, "ocr_failed")
+            || skip_region_ids.is_some_and(|s| s.contains(&r.id))
+    };
     let targets: Vec<&RegionItem> = job
         .regions
         .iter()
         .filter(|r| {
-            !r.inpaint_locked
-                && !(job.sfx_skip && r.is_sfx)
+            !blocked(r)
                 && only_region_id.is_none_or(|id| r.id == id)
-                && skip_region_ids.is_none_or(|s| !s.contains(&r.id))
+
         })
         .collect();
     let locked_refs: Vec<&RegionItem> = job.regions.iter().filter(|r| r.inpaint_locked).collect();
     let protected_refs: Vec<&RegionItem> = job
         .regions
         .iter()
-        .filter(|r| r.inpaint_locked || skip_region_ids.is_some_and(|s| s.contains(&r.id)))
+        .filter(|r| blocked(r))
         .collect();
     let locked_mask = (!protected_refs.is_empty()).then(|| {
-        build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &protected_refs, job.rle_map, 5)
+        // 保护范围永远来自已保存框，不能被新检测的稀疏分割或近邻匹配缩小。
+        let bounds: Vec<_> = protected_refs.iter().map(|r| {
+            let mut saved = (**r).clone();
+            saved.polygon_json = None;
+            saved
+        }).collect();
+        let refs: Vec<_> = bounds.iter().collect();
+        build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &refs, None, 5)
     });
 
     let clean_rel = format!("cache/clean/{}/{}.png", job.book_id, job.page_id);
-    let clean_abs = db.paths().clean_cache_dir.join(job.book_id).join(format!("{}.png", job.page_id));
-    if let Some(parent) = clean_abs.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
     let has_existing_clean;
     let mut base_rgb = if let Some(abs) = job
         .existing_clean_rel
@@ -103,7 +109,7 @@ where
     };
 
     if targets.is_empty() {
-        save_png_rgb(&base_rgb, &clean_abs)?;
+        save_png_rgb(db, job, &base_rgb)?;
         return Ok(clean_rel);
     }
 
@@ -163,7 +169,7 @@ where
         }
     }
 
-    save_png_rgb(&base_rgb, &clean_abs)?;
+    save_png_rgb(db, job, &base_rgb)?;
     Ok(clean_rel)
 }
 
@@ -224,17 +230,19 @@ fn inpaint_local_crop(
     Ok(())
 }
 
-fn save_png_rgb(buf: &ImageBuffer, dest: &Path) -> AppResult<()> {
+fn save_png_rgb(db: &DbManager, job: &PageInpaintJob<'_>, buf: &ImageBuffer) -> AppResult<()> {
+    let _guard = db.lock_source_commit();
+    let dest = db.checked_clean_target(job.book_id, job.page_id)?;
     let img = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
         .ok_or_else(|| AppError::Validation("保存擦除图像缓冲区尺寸无效".to_string()))?;
-    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let parent = dest.parent().ok_or_else(|| AppError::Validation("缓存路径无父目录".into()))?;
     let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("clean");
     let tmp = parent.join(format!(".{stem}.{}.tmp.png", uuid::Uuid::new_v4()));
     if let Err(e) = img.save(&tmp) {
         let _ = fs::remove_file(&tmp);
         return Err(AppError::Validation(format!("保存擦除底图失败: {e}")));
     }
-    if let Err(e) = fs::rename(&tmp, dest) {
+    if let Err(e) = fs::rename(&tmp, &dest) {
         let _ = fs::remove_file(&tmp);
         return Err(AppError::Validation(format!("原子替换擦除底图失败: {e}")));
     }

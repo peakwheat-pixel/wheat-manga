@@ -9,7 +9,7 @@ use zip::ZipArchive;
 
 use crate::db::models::BookSummary;
 use crate::db::pool::DbManager;
-use crate::db::repo_books::{insert_imported_book, NewBookInput, NewPageInput};
+use crate::db::repo_books::{insert_scanned_book, NewBookInput, NewPageInput};
 use crate::error::{AppError, AppResult};
 
 pub use crate::media::importer_pdf::import_pdf;
@@ -46,6 +46,8 @@ pub fn import_folder(
     language_hint: String,
     sfx_policy: String,
 ) -> AppResult<BookSummary> {
+    let _source_guard = db.lock_source_commit();
+    db.paths().check_import_source(folder_path)?;
     if !folder_path.is_dir() {
         return Err(AppError::Validation("所选路径不是有效文件夹".to_string()));
     }
@@ -64,6 +66,10 @@ pub fn import_folder(
 
     let mut pages = Vec::with_capacity(files.len());
     for (idx, file_path) in files.iter().enumerate() {
+        db.paths().check_import_source(file_path)?;
+        if !fs::canonicalize(file_path)?.starts_with(fs::canonicalize(folder_path)?) {
+            return Err(AppError::Validation("图片链接越出导入目录".into()));
+        }
         let rel = file_path
             .strip_prefix(folder_path)
             .unwrap_or(file_path)
@@ -87,7 +93,7 @@ pub fn import_folder(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "未命名文件夹".to_string());
 
-    insert_imported_book(
+    insert_scanned_book(
         db,
         NewBookInput {
             id: Uuid::new_v4().to_string(),
@@ -119,6 +125,8 @@ pub fn import_archive(
     language_hint: String,
     sfx_policy: String,
 ) -> AppResult<BookSummary> {
+    let _source_guard = db.lock_source_commit();
+    db.paths().check_import_source(archive_path)?;
     if !archive_path.is_file() {
         return Err(AppError::Validation("所选压缩包不存在".to_string()));
     }
@@ -169,7 +177,7 @@ pub fn import_archive(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "未命名压缩包".to_string());
 
-    insert_imported_book(
+    insert_scanned_book(
         db,
         NewBookInput {
             id: Uuid::new_v4().to_string(),
@@ -190,6 +198,7 @@ pub fn import_images(
     language_hint: String,
     sfx_policy: String,
 ) -> AppResult<BookSummary> {
+    let _source_guard = db.lock_source_commit();
     let mut valid: Vec<String> = image_paths
         .iter()
         .filter(|p| p.is_file() && is_supported_image(p))
@@ -215,6 +224,7 @@ pub fn import_images(
 
     let mut pages = Vec::with_capacity(valid.len());
     for (idx, abs_path) in valid.iter().enumerate() {
+        db.paths().check_import_source(Path::new(abs_path))?;
         let (w, h) = imagesize::size(abs_path)
             .map(|d| (d.width as i64, d.height as i64))
             .unwrap_or((0, 0));
@@ -234,7 +244,7 @@ pub fn import_images(
         .map(|s| format!("{} ({} 图)", s.to_string_lossy(), valid.len()))
         .unwrap_or_else(|| format!("散图合集 ({} 图)", valid.len()));
 
-    insert_imported_book(
+    insert_scanned_book(
         db,
         NewBookInput {
             id: Uuid::new_v4().to_string(),

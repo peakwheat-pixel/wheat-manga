@@ -89,9 +89,9 @@ export function ReaderPageView(props: ReaderPageViewProps) {
           return Number(child.dataset.pageIdx ?? pageIdx);
         }
       }
-      return pageIdx;
+      return Math.max(0, pages.length - 1);
     },
-    [pageIdx],
+    [pageIdx, pages.length],
   );
 
   const scheduleScrollSave = useCallback(
@@ -141,11 +141,7 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     restoredForBookRef.current = key;
     userScrolledRef.current = false;
     targetAnchorRef.current = { kind: 'saved' };
-    const raf1 = requestAnimationFrame(() => {
-      applyAnchorPosition({ kind: 'saved' });
-      requestAnimationFrame(() => applyAnchorPosition({ kind: 'saved' }));
-    });
-    return () => cancelAnimationFrame(raf1);
+    applyAnchorPosition({ kind: 'saved' });
   }, [state.book_id, state.layout_mode, pages.length, applyAnchorPosition]);
 
   useEffect(() => {
@@ -214,7 +210,7 @@ export function ReaderPageView(props: ReaderPageViewProps) {
         onTouchStart={markUserTookOver}
         onPointerDown={handleStripPointerDown}
         onKeyDown={handleStripKeyDown}
-        className="flex-1 overflow-y-auto rounded-xl bg-slate-950 p-4"
+        className="relative flex-1 overflow-y-auto rounded-xl bg-slate-950 p-4"
       >
         <div className="mx-auto flex max-w-3xl flex-col items-center gap-2">
           {pages.map((p) => (
@@ -244,8 +240,8 @@ export function ReaderPageView(props: ReaderPageViewProps) {
   const ordered = spreadPages.length === 2 && state.read_direction === 'rtl' ? [spreadPages[1], spreadPages[0]] : spreadPages;
 
   return (
-    <div className="flex flex-1 items-center justify-center overflow-auto rounded-xl bg-slate-950 p-4">
-      <div className={`flex items-center justify-center gap-3 ${ordered.length === 2 ? 'w-full max-w-6xl' : 'w-full max-w-2xl'}`}>
+    <div className="flex flex-1 overflow-auto rounded-xl bg-slate-950 p-4">
+      <div className={`m-auto flex shrink-0 items-center justify-center gap-3 ${ordered.length === 2 ? 'w-full max-w-6xl' : 'w-full max-w-2xl'}`}>
         {ordered.map((p) => (
           <ReaderPageSurface
             key={p.id}

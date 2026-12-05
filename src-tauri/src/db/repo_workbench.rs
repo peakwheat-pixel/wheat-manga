@@ -125,20 +125,27 @@ pub fn update_region(db: &DbManager, input: UpdateRegionInput) -> AppResult<Regi
             || cur.text_align != input.text_align
             || cur.inpaint_mode != input.inpaint_mode;
         let effective_manual = cur.manual_edited || input.manual_edited || content_or_style_changed;
+        let mut style = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&cur.style_json).unwrap_or_default();
+        if cur.source_text != input.source_text && !input.source_text.trim().is_empty() {
+            style.remove("ocr_failed");
+        }
+        if cur.translated_text != input.translated_text && !input.translated_text.trim().is_empty() {
+            style.remove("translation_pending");
+        }
         let next_polygon = if bbox_changed { None } else { cur.polygon_json };
         conn.execute(
             "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, polygon_json=?5, in_bubble=?6, is_sfx=?7,
                 source_text=?8, translated_text=?9, font_family=?10, font_size=?11, writing_mode=?12,
                 text_color=?13, stroke_color=?14, bg_color=?15, stroke_width=?16, rotation=?17,
                 line_height=?18, letter_spacing=?19, text_align=?20, inpaint_mode=?21,
-                translation_locked=?22, inpaint_locked=?23, region_locked=?24, manual_edited=?25, updated_at=?26
+                translation_locked=?22, inpaint_locked=?23, region_locked=?24, manual_edited=?25, updated_at=?26, style_json=?28
              WHERE id=?27",
             params![
                 bx, by, bw, bh, next_polygon, i64::from(input.in_bubble), i64::from(input.is_sfx),
                 input.source_text, input.translated_text, font_fam, fs, input.writing_mode,
                 tc, sc, bg, sw, rot, lh, ls, input.text_align, input.inpaint_mode,
                 i64::from(input.translation_locked), i64::from(input.inpaint_locked),
-                i64::from(input.region_locked), i64::from(effective_manual), now, input.id
+                i64::from(input.region_locked), i64::from(effective_manual), now, input.id, serde_json::Value::Object(style).to_string()
             ],
         )?;
         Ok(())

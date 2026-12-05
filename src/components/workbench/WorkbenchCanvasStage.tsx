@@ -10,6 +10,7 @@ import {
 import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
 import { useCanvasViewport } from '@/components/workbench/useCanvasViewport';
 import type { FontItem, IssueMarkerItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
+import { currentActivity } from '@/lib/workbenchActivity';
 import { cn } from '@/lib/utils';
 
 interface WorkbenchCanvasStageProps {
@@ -152,6 +153,12 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
   return (
     <div
       ref={viewportRef}
+      onPointerDownCapture={(ev) => {
+        // pointerdown 先于浏览器默认失焦。先提交属性草稿，避免切换选框卸载输入框。
+        const field = document.activeElement;
+        if (field instanceof HTMLElement && field.matches('textarea, input, select')) field.blur();
+        if (currentActivity() === 'saving') ev.stopPropagation();
+      }}
       onPointerDown={onStagePointerDown}
       onPointerMove={onStagePointerMove}
       onPointerUp={onStagePointerUp}

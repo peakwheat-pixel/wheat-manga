@@ -12,6 +12,7 @@ import { RegionListPanel } from '@/components/workbench/RegionListPanel';
 import { useWorkbenchState } from '@/components/workbench/useWorkbenchState';
 import { WorkbenchCanvas } from '@/components/workbench/WorkbenchCanvas';
 import { WorkbenchToolbar } from '@/components/workbench/WorkbenchToolbar';
+import { currentActivity, setActivity, whenIdle } from '@/lib/workbenchActivity';
 import { api } from '@/lib/tauri';
 import type { BookSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -77,27 +78,24 @@ export function WorkbenchPage({
     }
   }
 
-  const handleReInpaintRegion = async (rid: string, engine: 'lama' | 'http_plugin' = 'lama') => {
-    st.setBusyRegionId(rid);
+  // 输入框失焦会先触发一次保存：等它落库再执行，否则这次点击会被静默丢弃
+  const regionJob = async (rid: string, run: () => Promise<unknown>, reload: () => Promise<void>, done: string) => {
+    await whenIdle();
+    if (st.blocked || currentActivity()) return;
+    setActivity('region'); st.setBusyRegionId(rid);
     try {
-      await api.reInpaintRegion(rid, engine);
+      await run();
       if (st.activePage) st.clearPageHistory(st.activePage.id);
-      await st.loadBookPages(activeBook.id);
-      onNotify('info', engine === 'http_plugin' ? '已完成单框 AI 重绘' : '已完成单框强制 LaMa 重擦');
-    } catch (err) { onNotify('error', String(err)); } finally { st.setBusyRegionId(null); }
+      await reload();
+      onNotify('info', done);
+    } catch (err) { onNotify('error', String(err)); } finally { setActivity(null); st.setBusyRegionId(null); }
   };
-
-  const handleRetranslateRegion = async (rid: string) => {
-    st.setBusyRegionId(rid);
-    try {
-      await api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined);
-      if (st.activePage) {
-        st.clearPageHistory(st.activePage.id);
-        await st.loadRegions(st.activePage.id);
-      }
-      onNotify('info', '已完成单框重译');
-    } catch (err) { onNotify('error', String(err)); } finally { st.setBusyRegionId(null); }
-  };
+  const handleReInpaintRegion = (rid: string, engine: 'lama' | 'http_plugin' = 'lama') =>
+    regionJob(rid, () => api.reInpaintRegion(rid, engine), () => st.loadBookPages(activeBook.id),
+      engine === 'http_plugin' ? '已完成单框 AI 重绘' : '已完成单框强制 LaMa 重擦');
+  const handleRetranslateRegion = (rid: string) =>
+    regionJob(rid, () => api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined),
+      async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框重译');
 
   return (
     <div className="flex h-full flex-col gap-3">
@@ -112,8 +110,8 @@ export function WorkbenchPage({
         pageLocked={st.activePage?.page_locked ?? false}
         running={st.running}
         toolMode={st.toolMode}
-        canUndo={st.canUndo}
-        canRedo={st.canRedo}
+        canUndo={st.canUndo && !st.blocked}
+        canRedo={st.canRedo && !st.blocked}
         selectedCount={st.selectedRegionIds.length}
         onToolModeChange={st.setToolMode}
         onUndo={() => void st.handleUndoRedo('undo')}
@@ -169,7 +167,7 @@ export function WorkbenchPage({
         </Card>
 
         <WorkbenchCanvas
-          activePage={st.activePage}
+          key={st.activePage?.id} activePage={st.activePage}
           regions={st.regions}
           pageIssues={pageIssues}
           fonts={st.fonts}
@@ -178,7 +176,7 @@ export function WorkbenchPage({
           selectedRegionIds={st.selectedRegionIds}
           focusedIssueId={st.focusedIssueId}
           focusPoint={st.focusPoint}
-          running={st.running}
+          running={st.blocked}
           onViewModeChange={st.setViewMode}
           onSelectRegions={(ids) => {
             st.setSelectedRegionIds(ids);
@@ -231,7 +229,7 @@ export function WorkbenchPage({
               selectedIds={st.selectedRegionIds}
               fonts={st.fonts}
               pageLocked={st.activePage?.page_locked ?? false}
-              running={st.running}
+              running={st.blocked}
               busyRegionId={st.busyRegionId}
               onUpdateRegion={(next) => void st.handleUpdateRegion(next)}
               onSmartBreak={(rid) => void st.handleSmartBreak(rid, false)}
@@ -248,7 +246,7 @@ export function WorkbenchPage({
             <RegionListPanel
               regions={st.regions}
               selectedIds={st.selectedRegionIds}
-              pageLocked={(st.activePage?.page_locked ?? false) || st.running}
+              pageLocked={(st.activePage?.page_locked ?? false) || st.blocked}
               busyRegionId={st.busyRegionId}
               onSelectRegions={st.setSelectedRegionIds}
               onMergeSelected={() => void st.handleMergeSelected()}

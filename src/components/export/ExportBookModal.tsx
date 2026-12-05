@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Select } from '@/components/ui/Input';
 import { rasterizePageToBytes } from '@/lib/pageRasterizer';
 import { api } from '@/lib/tauri';
@@ -25,12 +26,16 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   const [hasUpscaler, setHasUpscaler] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
+  const [notice, setNotice] = useState('');
+  const [fallback, setFallback] = useState<{ message: string; resolve: (accept: boolean) => void } | null>(null);
+  const selecting = useRef(false);
   const cancelFlagRef = useRef(false);
   const sessionIdRef = useRef<string | null>(null);
 
   // 封装阶段不再受页面循环里的取消标记约束，必须立即通知后端，由其在提交点拦下
   const requestCancel = () => {
     cancelFlagRef.current = true;
+    setProgress('已请求中止，正在等待当前操作结束…');
     const sid = sessionIdRef.current;
     if (sid) void api.cancelExportSession(sid).catch(() => undefined);
   };
@@ -39,6 +44,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (open && !dlg.open) {
+      setNotice('');
       dlg.showModal();
       void api.scanModels().then((list) => {
         setHasUpscaler(list.some((m) => m.task === 'upscale' && m.weights_ready));
@@ -55,23 +61,28 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   };
 
   const runExport = async () => {
-    if (!book || exporting) return;
+    if (!book || exporting || selecting.current) return;
+    selecting.current = true;
+    setNotice('');
     const ext = exportFormat === 'pdf' ? 'pdf' : 'zip';
-    const picked = await save({
+    let picked: string | null;
+    try {
+      picked = await save({
       title: `导出 ${book.title}`,
       defaultPath: `${book.title}.${ext}`,
       filters: [{ name: exportFormat === 'pdf' ? '双层可检索 PDF' : 'ZIP 压缩包', extensions: [ext] }],
-    });
-    if (!picked) return;
+      });
+    } catch (err) {
+      setNotice(String(err));
+      return;
+    } finally { selecting.current = false; }
+    if (!picked || !dialogRef.current?.open) return;
 
     setExporting(true);
     cancelFlagRef.current = false;
     let sessionId: string | null = null;
     try {
       setProgress('准备页面与字体...');
-      const [pages, fonts] = await Promise.all([api.listBookPages(book.id), api.listFonts()]);
-      if (pages.length === 0) throw new Error('当前书籍没有任何可导出页面');
-
       const upscaleActive = upscaleEnabled && hasUpscaler;
       sessionId = await api.beginExportSession({
         book_id: book.id,
@@ -82,6 +93,20 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         include_text: includeText,
       });
       sessionIdRef.current = sessionId;
+      if (cancelFlagRef.current) throw new Error('导出已取消');
+      const [pages, fonts] = await Promise.all([api.listBookPages(book.id), api.listFonts()]);
+      if (!pages.length) throw new Error('当前书籍没有任何可导出页面');
+      const raw = pages.filter((p) => !p.clean_image_path || p.clean_file_missing);
+      if (raw.length && !cancelFlagRef.current) {
+        const numbers = raw.slice(0, 20).map((p) => p.page_index + 1).join('、');
+        const message = `有 ${raw.length} 页缺少擦除底图（第 ${numbers}${raw.length > 20 ? ' 等' : ''} 页），将使用含原文的原图。${includeText ? '译文可能与原文重叠。' : ''}是否继续？`;
+        const accepted = await new Promise<boolean>((resolve) => setFallback({ message, resolve }));
+        setFallback(null);
+        if (!accepted) {
+          cancelFlagRef.current = true;
+          throw new Error('导出已取消');
+        }
+      }
 
       const rasterFormat: ExportImageFormat = upscaleActive ? 'png' : imageFormat;
       const whiteBg = exportFormat === 'pdf' || imageFormat === 'jpeg';
@@ -109,8 +134,9 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       onClose();
     } catch (err) {
       if (sessionId) await api.cancelExportSession(sessionId).catch(() => undefined);
-      if (cancelFlagRef.current) onNotify('info', '导出已取消');
-      else onNotify('error', String(err));
+      const message = cancelFlagRef.current ? '导出已取消' : String(err);
+      setNotice(message);
+      onNotify(cancelFlagRef.current ? 'info' : 'error', message);
     } finally {
       sessionIdRef.current = null;
       setExporting(false);
@@ -122,8 +148,8 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      onCancel={(e) => { if (exporting) e.preventDefault(); }}
-      onClose={handleClose}
+      onCancel={(e) => { if (e.target === e.currentTarget && exporting) e.preventDefault(); }}
+      onClose={(e) => { if (e.target === e.currentTarget) handleClose(); }}
       className="m-auto w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-[var(--ink)] shadow-xl"
     >
       <h1 id={titleId} className="text-base font-semibold text-[var(--ink)]">
@@ -166,6 +192,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
           </div>
         )}
 
+        {notice && <p role="status" className="break-all">{notice}</p>}
         {progress && (
           <div className="rounded-md border border-blue-200 bg-[var(--accent-soft)] px-3 py-2 text-[var(--accent)]">
             {progress}
@@ -188,6 +215,15 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
           选择路径并导出
         </Button>
       </div>
+      <ConfirmDialog
+        open={fallback !== null}
+        title="部分页面将使用原图"
+        description={fallback?.message ?? ''}
+        destructive
+        confirmLabel="使用原图继续"
+        onConfirm={() => fallback?.resolve(true)}
+        onCancel={() => fallback?.resolve(false)}
+      />
     </dialog>
   );
 }

@@ -1,5 +1,5 @@
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, Transaction};
 
 use crate::db::pool::DbManager;
 use crate::error::AppResult;
@@ -71,17 +71,52 @@ pub fn update_page_translate_result(
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
         let tx = conn.transaction()?;
-        let (inp_status, old_err): (String, Option<String>) = tx.query_row(
-            "SELECT inpaint_status, error_message FROM pages WHERE id = ?1",
-            params![page_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let (final_status, err_stage) = derive_branch_outcome(&tr_str, &inp_status);
-        let merged_err = merge_branch_error(true, error_msg, inp_status == "failed", old_err);
-        tx.execute(
-            "UPDATE pages SET status = ?1, translate_status = ?2, error_stage = ?3, error_message = ?4, updated_at = ?5 WHERE id = ?6",
-            params![final_status, tr_str, err_stage, merged_err, now, page_id],
-        )?;
+        set_translate_state(&tx, &page_id, &tr_str, error_msg, &now)?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// 在事务内落盘翻译分支状态，并与当前擦除分支状态合成页级 status
+fn set_translate_state(tx: &Transaction<'_>, page_id: &str, tr_str: &str, error_msg: Option<String>, now: &str) -> AppResult<()> {
+    let (inp_status, old_err): (String, Option<String>) = tx.query_row(
+        "SELECT inpaint_status, error_message FROM pages WHERE id = ?1",
+        params![page_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (final_status, err_stage) = derive_branch_outcome(tr_str, &inp_status);
+    let merged_err = merge_branch_error(true, error_msg, inp_status == "failed", old_err);
+    tx.execute(
+        "UPDATE pages SET status = ?1, translate_status = ?2, error_stage = ?3, error_message = ?4, updated_at = ?5 WHERE id = ?6",
+        params![final_status, tr_str, err_stage, merged_err, now, page_id],
+    )?;
+    Ok(())
+}
+
+/// 在同一事务内写回一页译文并落盘翻译分支状态：两步要么都生效、要么都不生效，
+/// 不会留下「译文已写入、页面仍是 pending」的半完成状态（那会让漏翻的页面从「重跑失败页」里消失）
+pub fn commit_page_translation(
+    db: &DbManager,
+    page_id: String,
+    pairs: Vec<(String, String)>,
+    translate_status: BranchState,
+    error_msg: Option<String>,
+) -> AppResult<()> {
+    let tr_str = translate_status.as_str().to_string();
+    db.write(move |conn| {
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE regions SET translated_text = ?1,
+                 style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+                 updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')",
+            )?;
+            for (rid, txt) in &pairs {
+                stmt.execute(params![txt, now, rid])?;
+            }
+        }
+        set_translate_state(&tx, &page_id, &tr_str, error_msg, &now)?;
         tx.commit()?;
         Ok(())
     })
@@ -220,5 +255,16 @@ pub fn recover_interrupted_pages(db: &DbManager) -> AppResult<usize> {
             params![now],
         )?;
         Ok(affected)
+    })
+}
+
+/// 局部 OCR 错误在两条分支写回后记录，保留已经完成的分支进度。
+pub fn mark_partial_ocr_failure(db: &DbManager, page_id: String, message: String) -> AppResult<()> {
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE pages SET status='failed', error_stage='ocr', error_message=?1, updated_at=?2 WHERE id=?3",
+            params![message, Utc::now().to_rfc3339(), page_id],
+        )?;
+        Ok(())
     })
 }

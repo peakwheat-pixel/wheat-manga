@@ -1,4 +1,4 @@
-import { LINE_END_FORBIDDEN, LINE_START_FORBIDDEN } from './cjkLineBreak';
+import { LINE_END_FORBIDDEN, LINE_START_FORBIDDEN } from './cjkLineBreak.ts';
 
 function tokenizeHorizontalPara(para: string): string[] {
   const chars = Array.from(para);
@@ -85,13 +85,18 @@ export function wrapHorizontalParagraphs(
         }
         if (curToks.length > 0) {
           pushMeasuredLine(ctx, out, curToks, letterPx);
-          curToks = [...pulled, tok];
-          curW = measureTokenWidth(ctx, curToks.join(''), letterPx);
-          continue;
+          curToks = pulled;
+          curW = measureTokenWidth(ctx, pulled.join(''), letterPx);
+          if (curW + measureTokenWidth(ctx, tok, letterPx) <= limit) {
+            curToks.push(tok);
+            curW = measureTokenWidth(ctx, curToks.join(''), letterPx);
+            continue;
+          }
         }
         curToks = pulled;
+        curW = measureTokenWidth(ctx, pulled.join(''), letterPx);
       }
-      if (tokW > limit && curToks.length === 0 && Array.from(tok).length > 1) {
+      if (curW + tokW > limit && Array.from(tok).length > 1) {
         for (const ch of Array.from(tok)) {
           const cw = ctx.measureText(ch).width + (curToks.length > 0 ? letterPx : 0);
           if (curToks.length > 0 && curW + cw > limit) {

@@ -179,6 +179,7 @@ pub fn mask_to_rle_sized(
             }
         }
     }
+    if first_val == 0 && runs.is_empty() { return None; }
     runs.push(cur_len.to_string());
     Some(format!("{x0},{y0},{w},{h},{first_val},{tile_y_offset:.6},{tile_y_scale:.6},{mask_w},{mask_h}:{}", runs.join(",")).into_bytes())
 }
@@ -212,6 +213,8 @@ pub fn decode_rle_to_mask(rle: &[u8], out_w: u32, out_h: u32, dilate_px: u32, ds
         idx = end;
         val = !val;
     }
+    if idx != grid.len() { return false; }
+    let mut wrote = false;
     let dil = dilate_px as i32;
     let map_x0 = ((x0 as f32 / mw) * out_w as f32).floor() as i32;
     let map_x1 = (((x0 + w) as f32 / mw) * out_w as f32).ceil() as i32;
@@ -224,6 +227,7 @@ pub fn decode_rle_to_mask(rle: &[u8], out_w: u32, out_h: u32, dilate_px: u32, ds
         for px in map_x0.max(0)..map_x1.min(out_w as i32) {
             let mx = ((((px as f32 + 0.5) / out_w as f32) * mw) as isize).clamp(x0 as isize, (x0 + w - 1) as isize) as usize - x0;
             if grid[my * w + mx] == 1 {
+                wrote = true;
                 for dy in -dil..=dil {
                     let ny = py + dy;
                     if ny < 0 || ny >= out_h as i32 { continue; }
@@ -237,7 +241,7 @@ pub fn decode_rle_to_mask(rle: &[u8], out_w: u32, out_h: u32, dilate_px: u32, ds
             }
         }
     }
-    true
+    wrote
 }
 
 /// 利用分镜框 panel_index 对检测区域做阅读顺序排序（支持 RTL/LTR/条漫）
@@ -283,4 +287,10 @@ pub fn compute_vertical_tiles(height: u32, tile_h: u32, overlap: u32) -> Vec<(u3
         y += step;
     }
     out
+}
+
+#[test]
+fn empty_segmentation_falls_back_to_saved_geometry() {
+    assert!(mask_to_rle_sized(&[-1.0; 4], 2, 2, &[0., 0., 1., 1.], 0., 1.).is_none());
+    assert!(!decode_rle_to_mask(b"0,0,2,2,0,0,1,2,2:4", 2, 2, 1, &mut [0; 4]));
 }

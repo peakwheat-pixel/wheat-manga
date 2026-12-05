@@ -36,10 +36,11 @@ export function ConfirmDialog({
     if (!dlg) return;
     if (open && !dlg.open) {
       dlg.showModal();
+      dlg.querySelector<HTMLButtonElement>(destructive ? '[value="cancel"]' : '[value="confirm"]')?.focus();
     } else if (!open && dlg.open) {
       dlg.close();
     }
-  }, [open]);
+  }, [open, destructive]);
 
   const handleClose = () => {
     const dlg = dialogRef.current;

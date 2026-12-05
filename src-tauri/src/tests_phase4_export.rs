@@ -70,7 +70,7 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
     let res = mgr.finalize_session(&db, &sid).unwrap();
     assert_eq!(res.page_count, 2);
     assert!(zip_path.is_file());
-    let session_tmp = std::env::temp_dir().join(format!("nmv2-export-{sid}"));
+    let session_tmp = db.paths().root.join("export-staging").join(format!("nmv2-export-{sid}"));
     assert!(!session_tmp.exists());
 
     let mut archive = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
@@ -83,7 +83,7 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
         book_id, export_format: "zip".into(), image_format: "png".into(),
         output_path: root.join("cancel.zip").to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap();
-    let cancel_tmp = std::env::temp_dir().join(format!("nmv2-export-{sid_cancel}"));
+    let cancel_tmp = db.paths().root.join("export-staging").join(format!("nmv2-export-{sid_cancel}"));
     assert!(cancel_tmp.is_dir());
     mgr.cancel_session(&sid_cancel);
     assert!(!cancel_tmp.exists());

@@ -3,14 +3,15 @@
 > 适用范围：阶段 1 建表即定型，避免重演旧版 [schema.py](https://drive.google.com/file/d/1lrD0SwqMCtUxQXua6qWWQAtoa8rz15Q8/view?usp=drivesdk) 14 层历史迁移与 [connection.py](https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk)（TASK-060）跨线程事务互锁故障。
 
 ## 1. 连接与并发红线（强制执行）
-- 数据文件位置：`%APPDATA%\NewMangaV2\library.sqlite`（便携模式为程序同级 `data\library.sqlite`）。标准子目录结构：`library.sqlite`、`backups\`、`cache\clean\`（擦除底图缓存）、`models\`、`fonts\`。
+- 数据文件位置：`%APPDATA%\NewMangaV2\library.sqlite`（便携模式为程序同级 `data\library.sqlite`）。标准子目录结构：`library.sqlite`、`backups\`、`cache\clean\`（擦除底图缓存）、`export-staging\`（导出暂存，成品提交后才出现在目标位置）、`models\`、`fonts\`。同一数据根只允许一个实例运行（`.instance.lock`）；`.restore-recovery\` 是恢复进行中的现场标记，存在时拒绝启动。
 - 每次打开连接必须立即执行：
   ```sql
-  PRAGMA journal_mode = WAL;
   PRAGMA busy_timeout = 15000;
+  PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
   PRAGMA synchronous = NORMAL;
   ```
+  `busy_timeout` 必须排在 `journal_mode` 之前：新连接确认 WAL 模式要先取数据库文件的共享锁并打开 wal-index，没有超时保护时一旦撞上写连接的检查点窗口会立刻报 `database is locked`。
 - **禁止跨线程共享裸连接**：Rust 端必须使用**单写者通道（dedicated writer thread）**或**线程隔离连接池（如 `r2d2_sqlite` / `sqlx`）**，确保 UI 读操作与 7 阶段流水线逐页写盘永不互锁。
 - **凭据不入库**：`app_settings` 仅保存非敏感偏好与供应商元数据（`provider_id`、`name`、`base_url`、`model`、`vlm_enabled`）；所有 LLM/云端与外部 HTTP 插件 API Key 必须走 Rust `keyring` 存入 Windows 凭据管理器，统一键名契约为 `service = "NewMangaV2"`、`account = "provider:{provider_id}"`（外部 HTTP 模型插件为 `account = "http_plugin:{model_id}"`）。
 
@@ -156,13 +157,22 @@ CREATE TABLE IF NOT EXISTS app_settings (
   - 当 `translate_status IN ('done', 'skipped')` 且 `inpaint_status IN ('done', 'skipped')` 时，置 `status = 'done'` 并清空 `error_stage` / `error_message`。
   - 任一路为 `failed` 时置 `status = 'failed'`，`error_stage` 记录失败分支（`detect` | `ocr` | `translate` | `inpaint` | `translate,inpaint`）。
 - 执行「一键重跑失败页面」时，调度器按分支状态跳过已达 `done` / `skipped` 的阶段（例如 `inpaint_status = 'done'` 且 `clean_image_path` 文件存在时，仅重跑失败的 `translate` 分支，绝不重复执行 LaMa）。
+- **待处理标志存于 `regions.style_json`**：发起 OCR / 翻译 / 擦除前先写入 `ocr_failed`、`translation_pending`、`inpaint_pending`，成功后才清除。重跑失败页时只补跑带标志的框：不重新检测，不覆盖已成功的译文与底图；人工修改原文或译文会清除对应标志。
+- **译文写回与页面状态同一事务**：流水线把一页译文写入 `regions.translated_text` 并清除 `translation_pending`，与 `pages.translate_status` / `pages.status` 的落盘在同一个事务内提交，不会留下「译文已写入、页面仍为 pending」的半完成状态。
+- **局部 OCR 失败**：OCR 返回空白文本的框按失败处理，保留原像素并写入 `ocr_failed`，整页置 `status = 'failed'`、`error_stage = 'ocr'`；同页识别成功的框照常翻译与擦除。
+- **擦除锁的保护范围**：`inpaint_locked = 1` 的框恒按其保存的矩形外扩 5px 保护，不使用多边形或新检测到的分割掩膜；新检测到的掩膜只套用到位置完全一致且唯一、未被人工编辑或锁定的框。
 
 ## 3. 轻量整库备份与恢复协议
-- **备份**：调用 SQLite Online Backup API 生成一致性快照 `library.sqlite`，连同元数据 `manifest.json` 打包为单个 `.zip` 存入 `%APPDATA%\NewMangaV2\backups\backup-YYYYMMDD-HHMMSS.zip`（默认秒级轻量备份；设置页提供可选开关「连同 `cache/clean/` 擦除底图缓存一起打包」用于跨机完整迁移）。
+- **备份**：整次备份持有来源提交锁（与导入落库、删书、删除备份互斥），在同一屏障内用 SQLite Online Backup API 生成 `library.sqlite` 快照并复制缓存，不会取到「库旧、缓存新」的跨代组合。成品为 `backups\backup-YYYYMMDD-HHMMSS.zip`，清单 `manifest.json` 声明 `schema_version` 与 `includes_clean_cache`；设置页可选连同 `cache\clean\` 擦除底图一起打包。
+- **备份包白名单**（打包与恢复校验共用同一规则，只能少收不能多收）：只接受 `library.sqlite`（≤ 4GB）、`manifest.json`（≤ 64KB）与 `cache/clean/` 下不超过四段路径的 `.png`（单个 ≤ 512MB）；条目数 ≤ 100000、解压总量 ≤ 32GB；路径不得含 `..`、盘符、备用数据流或保留设备名，并按大小写不敏感拒绝重复条目。缓存目录里的 `desktop.ini`、`Thumbs.db`、临时文件与链接不打包。备份生成后立即按同一白名单自检。
 - **恢复**：
-  1. 解压目标 `.zip` 到临时目录，对解压出的库先执行 `PRAGMA integrity_check;`（非 `ok` 立即中止）。
-  2. 将当前正在使用的 `library.sqlite` 自动备份为 `pre-restore-YYYYMMDD-HHMMSS.zip`。
-  3. 获取与书籍导入落库、导出成品提交共用的提交边界锁（恢复期间二者均被阻塞），等待读写连接全部归还后原子替换数据库文件并重新打开 WAL 连接池；若备份含 `cache/clean/` 则一并切换缓存目录。库与缓存同成同败：仅在新库连接池启动成功后才删除旧缓存；新库启动失败则先从 `.rollback` 还原旧库文件，再把旧缓存换回，绝不让旧库配上新缓存。
+  1. 解压到 `backups\.restore-stage-*`，按上述白名单校验。
+  2. 校验解压出的库：`PRAGMA integrity_check`、外键一致性、结构与可信 schema 逐项一致（`trusted_schema = OFF`，拒绝附加的触发器与视图）、书籍与页面 ID 只含字母数字与 `-` / `_`、`clean_image_path` 必须等于规范路径、封面与问题打点不得跨书跨页。
+  3. 来源确认：对备份相对当前书架**新增**的来源路径求 SHA-256 摘要；恢复请求必须带回该摘要（拒绝时的错误文本以 `NM_TRUST_SOURCES:` 开头），未确认前不访问任何文件系统路径。
+  4. 换入前生成 `pre-restore-YYYYMMDD-HHMMSS.zip` 留底（固定包含缓存），用于撤销整次恢复。
+  5. 整代交换：先把当前库文件与整个 `cache\clean\` 移入 `.restore-recovery\`，再装入新库与随包缓存。不含缓存的备份换入空目录，避免误用本机同 ID 的另一代底图。新库以「不自动建库」的方式重新打开成功后，才移走恢复标记。
+  6. 任一步失败：先移走新代文件，再按相反顺序放回旧代；旧库无法重新打开时停用写入并保留 `.restore-recovery\` 现场。启动时发现 `.restore-recovery\` 或 `*.rollback` 即拒绝启动，不会创建空库。
+- **原件保护**：`cache\`、`backups\`、`export-staging\`、`.restore-recovery\` 下的文件不能作为漫画原件导入；写缓存与删缓存前核对全库来源路径，「没有任何来源落在缓存目录里」这一结论只在导入、删书、整库恢复之后重算一次，其余时候直接复用。
 
 ## 4. `nm://` 受控寻址与缓存自愈协议
 - **受控路由（禁止裸磁盘路径，防路径穿越）**：

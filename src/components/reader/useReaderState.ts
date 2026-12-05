@@ -133,6 +133,7 @@ export function useReaderState(
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
       const el = ev.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;

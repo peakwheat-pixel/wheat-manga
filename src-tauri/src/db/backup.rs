@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -13,27 +13,39 @@ use crate::db::paths::AppPaths;
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
 
+use super::source_guard::{plain_entry, reserved};
+#[cfg(test)]
 pub use crate::db::backup_restore::restore_backup;
+pub use crate::db::backup_restore::restore_backup_with_trust;
 
 /// 生成一致性整库快照并打包为 .zip（独立临时文件 + 原子 create_new 占名防并发冲突）
-pub fn create_backup(
-    db: &DbManager,
+pub fn create_backup(db: &DbManager, include_clean_cache: bool, prefix: &str) -> AppResult<BackupEntry> {
+    let _guard = db.lock_source_commit();
+    db.read(|c| create_snapshot(db.paths(), c, include_clean_cache, prefix))
+}
+
+pub(super) fn create_snapshot(
+    paths: &AppPaths,
+    src_conn: &Connection,
     include_clean_cache: bool,
     prefix: &str,
 ) -> AppResult<BackupEntry> {
-    let paths = db.paths().clone();
+    validate_backup_filename(&format!("{prefix}.zip"))?;
+    plain_entry(&paths.backups_dir)?;
+    plain_entry(&paths.root.join("cache"))?;
+    plain_entry(&paths.clean_cache_dir)?;
     fs::create_dir_all(&paths.backups_dir)?;
     let base_stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let uid = Uuid::new_v4();
     let (filename, dest_zip, zip_file) = open_unique_backup_file(&paths.backups_dir, prefix, &base_stamp)?;
     let temp_sqlite = paths.backups_dir.join(format!(".tmp-{base_stamp}-{uid}.sqlite"));
 
-    let dump_res = db.read(|src_conn| {
+    let dump_res: AppResult<()> = (|| {
         let mut dst_conn = Connection::open(&temp_sqlite)?;
         let backup = Backup::new(src_conn, &mut dst_conn)?;
         backup.run_to_completion(128, std::time::Duration::from_millis(20), None)?;
         Ok(())
-    });
+    })();
     if let Err(err) = dump_res {
         drop(zip_file);
         let _ = fs::remove_file(&temp_sqlite);
@@ -46,9 +58,7 @@ pub fn create_backup(
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
         zip.start_file("library.sqlite", opts)?;
-        let mut sqlite_bytes = Vec::new();
-        File::open(&temp_sqlite)?.read_to_end(&mut sqlite_bytes)?;
-        zip.write_all(&sqlite_bytes)?;
+        std::io::copy(&mut File::open(&temp_sqlite)?, &mut zip)?;
 
         let manifest = serde_json::json!({
             "schema_version": 1,
@@ -64,7 +74,8 @@ pub fn create_backup(
                 append_dir_to_zip(&mut zip, &paths.clean_cache_dir, "cache/clean", opts)?;
             }
         }
-        zip.finish()?;
+        zip.finish()?.sync_all()?;
+        super::backup_restore::check_or_extract(File::open(&dest_zip)?, None)?;
         Ok(())
     })();
 
@@ -112,36 +123,55 @@ pub fn list_backups(paths: &AppPaths) -> AppResult<Vec<BackupEntry>> {
 }
 
 pub(crate) fn validate_backup_filename(filename: &str) -> AppResult<()> {
-    if filename.trim().is_empty() || filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+    if !filename.ends_with(".zip")
+        || filename.len() <= 4
+        || filename.contains("..")
+        || filename.contains(['/', '\\', ':', '\0'])
+        || reserved(filename)
+        || Path::new(filename).file_name() != Some(std::ffi::OsStr::new(filename))
+    {
         return Err(AppError::Validation("非法的备份文件名".to_string()));
     }
     Ok(())
 }
 
-pub fn delete_backup(paths: &AppPaths, filename: &str) -> AppResult<()> {
+pub fn delete_backup(db: &DbManager, filename: &str) -> AppResult<()> {
+    let _guard = db.lock_source_commit();
+    let paths = db.paths();
     validate_backup_filename(filename)?;
+    plain_entry(&paths.backups_dir)?;
     let zip_path = paths.backups_dir.join(filename);
+    plain_entry(&zip_path)?;
     if !zip_path.is_file() {
         return Err(AppError::NotFound("未找到指定的备份文件".to_string()));
     }
+    db.reject_referenced_target(&zip_path)?;
     fs::remove_file(zip_path)?;
     Ok(())
 }
 
-fn append_dir_to_zip(
-    zip: &mut ZipWriter<File>,
-    dir: &Path,
-    prefix: &str,
-    opts: SimpleFileOptions,
-) -> AppResult<()> {
+/// 缓存目录里只收白名单会接受的条目：不超过四段的路径、以 .png 结尾的文件。规则必须与 `check_or_extract`
+/// 保持一致——少收会让恢复前留底悄悄丢掉旧一代的底图；多收（资源管理器留下的 desktop.ini、Thumbs.db、
+/// 崩溃遗留的临时文件）则会让备份自检整体失败。链接与重解析点不读取
+fn append_dir_to_zip(zip: &mut ZipWriter<File>, dir: &Path, prefix: &str, opts: SimpleFileOptions) -> AppResult<()> {
+    // `prefix` 的段数就是当前目录深度，文件条目再多一段
+    let depth = prefix.split('/').count();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name.is_empty() || name.ends_with([' ', '.']) || reserved(&name) || name.contains(['\\', ':', '\0']) {
+            continue;
+        }
+        if plain_entry(&path).is_err() {
+            continue;
+        }
         let zip_name = format!("{prefix}/{name}");
         if path.is_dir() {
-            append_dir_to_zip(zip, &path, &zip_name, opts)?;
-        } else if path.is_file() && !name.ends_with(".tmp.png") {
+            if depth < 4 {
+                append_dir_to_zip(zip, &path, &zip_name, opts)?;
+            }
+        } else if path.is_file() && name.ends_with(".png") && depth < 4 {
             zip.start_file(zip_name, opts)?;
             let mut f = File::open(&path)?;
             std::io::copy(&mut f, zip)?;

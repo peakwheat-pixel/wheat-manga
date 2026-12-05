@@ -109,7 +109,7 @@ fn test_r3_manual_edited_and_corrupt_or_missing_clean_guard() {
 }
 
 #[test]
-fn test_r3_backup_rollback_and_partial_cache_warning() {
+fn test_r3_backup_rollback_and_busy_cache_preserves_old_generation() {
     let root = tmp_root("bk-rb");
     let paths = AppPaths::from_root(root.clone(), false).unwrap();
     let db = DbManager::open(paths.clone()).unwrap();
@@ -118,12 +118,19 @@ fn test_r3_backup_rollback_and_partial_cache_warning() {
         source_path: root.to_string_lossy().into(), language_hint: "ja".into(), sfx_policy: "skip".into(), pages: vec![],
     }).unwrap();
 
-    let err = db.replace_database(|p| {
-        let rb = std::path::Path::new(&format!("{}.rollback", p.db_file.display())).to_path_buf();
-        fs::rename(&p.db_file, &rb)?;
-        fs::write(&p.db_file, b"NOT_A_VALID_SQLITE_FILE")?;
-        Ok(())
-    });
+    // 直接进入已校验后的切换阶段，注入真实新库启动失败。外层校验会提前拒绝触发器。
+    let stage = root.join("stage");
+    fs::create_dir_all(stage.join("cache/clean")).unwrap();
+    fs::write(paths.clean_cache_dir.join("old.png"), b"old").unwrap();
+    fs::write(stage.join("cache/clean/new.png"), b"new").unwrap();
+    let poison = rusqlite::Connection::open(stage.join("library.sqlite")).unwrap();
+    crate::db::schema::init_schema_and_seeds(&poison).unwrap();
+    poison.execute_batch("CREATE TRIGGER block BEFORE INSERT ON prompt_templates BEGIN SELECT RAISE(ABORT,'seed failure'); END;").unwrap();
+    drop(poison);
+    let err = db.replace_staged(&stage,crate::db::restore_swap::Trust::Local);
+    assert!(err.as_ref().unwrap_err().to_string().contains("seed failure"));
+    assert_eq!(fs::read(paths.clean_cache_dir.join("old.png")).unwrap(), b"old");
+    assert!(!paths.clean_cache_dir.join("new.png").exists());
     assert!(err.is_err());
     assert_eq!(crate::db::repo_books::list_books(&db).unwrap()[0].id, "b-rb");
 
@@ -143,8 +150,11 @@ fn test_r3_backup_rollback_and_partial_cache_warning() {
         p.set_readonly(true);
         fs::set_permissions(&cached_book, p).unwrap();
     };
-    let res = crate::db::backup::restore_backup(&db, &snap.filename).unwrap();
-    assert!(res.db_restored && !res.cache_restored && res.warning.is_some());
+    let res = crate::db::backup::restore_backup(&db, &snap.filename);
+    #[cfg(windows)]
+    assert!(res.is_err(), "旧缓存独占时必须中止整次恢复");
+    #[cfg(not(windows))]
+    assert!(res.unwrap().cache_restored);
     assert_eq!(crate::db::repo_books::list_books(&db).unwrap()[0].id, "b-rb");
     drop(_holder);
     let _ = fs::remove_dir_all(root);

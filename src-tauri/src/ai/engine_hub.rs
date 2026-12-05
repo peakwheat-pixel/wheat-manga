@@ -86,15 +86,18 @@ fn clear_slot<T: ?Sized>(slot: &Mutex<Option<CachedSlot<T>>>) {
     *guard = None;
 }
 
-fn get_or_load_by_id<T: ?Sized>(
+fn get_or_load<T: ?Sized>(
     slot: &Mutex<Option<CachedSlot<T>>>,
-    plugin_id: &str,
+    info: &ModelPluginInfo,
     _lock_err: &str,
     loader: impl FnOnce() -> AppResult<Arc<T>>,
 ) -> AppResult<Arc<T>> {
+    let plugin_id = serde_json::to_string(info).map_err(|e| AppError::Validation(e.to_string()))?;
     {
         let mut guard = lock_unpoison(slot);
         if let Some(ref cached) = *guard {
+            #[cfg(test)]
+            if cached.keep_on_switch && cached.plugin_id == info.id { return Ok(cached.engine.clone()); }
             if cached.plugin_id == plugin_id {
                 return Ok(cached.engine.clone());
             }
@@ -105,7 +108,7 @@ fn get_or_load_by_id<T: ?Sized>(
     let engine = loader()?;
     let mut guard = lock_unpoison(slot);
     *guard = Some(CachedSlot {
-        plugin_id: plugin_id.to_string(),
+        plugin_id,
         engine: engine.clone(),
         #[cfg(test)]
         keep_on_switch: false,
@@ -139,7 +142,7 @@ impl EngineHub {
         self.touch_activity();
         // 默认自动路由仅启用已全项对拍达标的 rfdetr_seg；rtdetr_v2 仅在显式指定 preferred_id 时加载
         let info = select_ready_plugin(registry, "detector", preferred_id, "检测", |m| (m.arch == "rfdetr_seg").then_some(0))?;
-        get_or_load_by_id(&self.detector, &info.id, "检测缓存锁异常", || match info.arch.as_str() {
+        get_or_load(&self.detector, info, "检测缓存锁异常", || match info.arch.as_str() {
             "rfdetr_seg" => Ok(Arc::new(RfDetrDetector::load_from_plugin(info)?)),
             "rtdetr_v2" => Ok(Arc::new(RtDetrDetector::load_from_plugin(info)?)),
             other => Err(AppError::Validation(format!("暂不支持检测架构 `{other}`（当前内置支持 rfdetr_seg / rtdetr_v2）"))),
@@ -160,7 +163,7 @@ impl EngineHub {
             a if a.starts_with("hayai") => Some(1),
             _ => None,
         })?;
-        get_or_load_by_id(&self.ocr, &info.id, "OCR 缓存锁异常", || match info.arch.as_str() {
+        get_or_load(&self.ocr, info, "OCR 缓存锁异常", || match info.arch.as_str() {
             "hayai_v2_7" => Ok(Arc::new(crate::ai::ocr_hayai_v27::HayaiOcrV27::load_from_plugin(info)?)),
             a if a.starts_with("hayai") => Ok(Arc::new(HayaiOcr::load_from_plugin(info)?)),
             other => Err(AppError::Validation(format!("暂不支持 OCR 架构 `{other}`"))),
@@ -207,7 +210,7 @@ impl EngineHub {
         clear_slot(&self.ocr);
         clear_slot(&self.upscaler);
         self.touch_activity();
-        get_or_load_by_id(&self.inpainter, &info.id, "LaMa 缓存锁异常", || {
+        get_or_load(&self.inpainter, info, "LaMa 缓存锁异常", || {
             match (info.backend.as_str(), info.arch.as_str()) {
                 ("candle", a) if a.contains("lama") => Ok(Arc::new(CandleLamaInpainter::load_from_plugin(info)?)),
                 ("http_plugin", _) => Ok(Arc::new(HttpInpaintPlugin::from_plugin(info)?)),
@@ -230,7 +233,7 @@ impl EngineHub {
             "http_plugin" => Some(1),
             _ => None,
         })?;
-        get_or_load_by_id(&self.upscaler, &info.id, "超分缓存锁异常", || match info.backend.as_str() {
+        get_or_load(&self.upscaler, info, "超分缓存锁异常", || match info.backend.as_str() {
             "ort" => Ok(Arc::new(OrtUpscaler::load_from_plugin(info)?)),
             "http_plugin" => Ok(Arc::new(HttpUpscalePlugin::from_plugin(info)?)),
             b => Err(AppError::Validation(format!("暂不支持超分后端 `{b}`"))),
@@ -287,3 +290,7 @@ impl EngineHub {
         *lock_unpoison(&self.inpainter) = inp.map(|engine| CachedSlot { plugin_id: inp_id.unwrap_or("mock-inp").into(), engine, keep_on_switch: true });
     }
 }
+
+#[cfg(test)]
+#[path = "engine_cache_tests.rs"]
+mod cache_tests;

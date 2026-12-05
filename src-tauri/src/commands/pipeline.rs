@@ -1,6 +1,5 @@
 use std::sync::atomic::Ordering;
 
-use reqwest::Client;
 use tauri::{AppHandle, State};
 
 use crate::ai::glossary;
@@ -196,7 +195,7 @@ pub async fn extract_book_glossary(
     let cfg = tauri::async_runtime::spawn_blocking(move || resolve_llm_config(&db_r, pid.as_deref()))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
-    let client = Client::new();
+    let client = crate::security::endpoint::client()?;
     glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id).await
 }
 

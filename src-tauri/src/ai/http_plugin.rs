@@ -9,7 +9,7 @@ use crate::ai::registry::ModelPluginInfo;
 use crate::ai::traits::{ImageBuffer, InpaintEngine, MaskBuffer, UpscaleEngine};
 use crate::error::{AppError, AppResult};
 use crate::security::credentials::{
-    get_secret, http_plugin_account_scoped, safe_http_error_summary, sanitize_remote_error,
+    http_plugin_account_scoped, safe_http_error_summary, sanitize_remote_error,
 };
 
 pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
@@ -29,11 +29,11 @@ fn shared_http_runtime() -> AppResult<&'static tokio::runtime::Runtime> {
     Ok(HTTP_PLUGIN_RT.get_or_init(|| built))
 }
 
-async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> AppResult<Vec<u8>> {
+pub(crate) async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> AppResult<Vec<u8>> {
     if let Some(len) = resp.content_length() {
         if len as usize > max_bytes {
             return Err(AppError::Validation(format!(
-                "HTTP 插件响应体积 ({len} bytes) 超出上限 ({max_bytes} bytes)"
+                "HTTP 响应体积 ({len} bytes) 超出上限 ({max_bytes} bytes)"
             )));
         }
     }
@@ -41,11 +41,11 @@ async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> Ap
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| AppError::Validation(format!("读取 HTTP 模型插件响应失败: {e}")))?
+        .map_err(|e| AppError::Validation(format!("读取 HTTP 响应失败: {}", e.without_url())))?
     {
         if out.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AppError::Validation(format!(
-                "HTTP 插件响应流超出上限 ({max_bytes} bytes)，已中止读取"
+                "HTTP 响应流超出上限 ({max_bytes} bytes)，已中止读取"
             )));
         }
         out.extend_from_slice(&chunk);
@@ -87,7 +87,9 @@ impl HttpPluginEndpoint {
             .and_then(|v| v.as_u64())
             .map(|v| v.clamp(2, 4) as u8)
             .unwrap_or(2);
+        crate::security::endpoint::canonical(&endpoint)?;
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(timeout_secs))
             .build()
             .map_err(|e| AppError::Validation(format!("创建 HTTP 插件客户端失败: {e}")))?;
@@ -102,7 +104,7 @@ impl HttpPluginEndpoint {
     }
 
     fn post_binary(&self, body: Vec<u8>, extra_headers: &[(&str, &str)]) -> AppResult<Vec<u8>> {
-        let token = get_secret(&http_plugin_account_scoped(&self.task, &self.id));
+        let token = crate::security::endpoint::plugin(&http_plugin_account_scoped(&self.task, &self.id), &self.endpoint)?;
         let client = self.client.clone();
         let url = self.endpoint.clone();
         let headers: Vec<(String, String)> = extra_headers

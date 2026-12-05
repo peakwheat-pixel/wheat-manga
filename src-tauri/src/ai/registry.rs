@@ -1,18 +1,18 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+#[path = "registry_hash.rs"]
+mod registry_hash;
+use registry_hash::verify_file_sha256;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
 
 use crate::error::AppResult;
 use crate::security::credentials;
 
 const MODEL_TASKS: [&str; 4] = ["detector", "ocr", "inpaint", "upscale"];
-static SHA_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u32, u64, String)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelFileManifest {
@@ -86,6 +86,16 @@ pub fn scan_models_dir(models_dir: &Path) -> AppResult<Vec<ModelPluginInfo>> {
         }
     }
     plugins.sort_by(|a, b| a.task.cmp(&b.task).then_with(|| a.id.cmp(&b.id)));
+    let mut counts = HashMap::new();
+    for m in &plugins {
+        *counts.entry((m.task.clone(), m.id.clone())).or_insert(0) += 1;
+    }
+    for m in &mut plugins {
+        if counts[&(m.task.clone(), m.id.clone())] > 1 {
+            m.weights_ready = false;
+            m.error = Some("同一任务存在重复模型 ID，请修改清单后重新扫描".into());
+        }
+    }
     Ok(plugins)
 }
 
@@ -137,7 +147,7 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
     let mut weights_ready = is_http_plugin || !manifest.files.is_empty();
     let mut total_bytes: u64 = 0;
     let mut issues = Vec::new();
-    let mut sha_checked = false;
+    let mut sha_checked = 0;
     let mut sha_all_ok = true;
     if is_http_plugin {
         let ep_ok = manifest
@@ -173,7 +183,7 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
                     .unwrap_or((0, 0));
                 if let Some(expected_sha) = f.sha256.as_deref().map(str::trim) {
                     if !expected_sha.is_empty() && !expected_sha.starts_with('<') {
-                        sha_checked = true;
+                        sha_checked += 1;
                         match verify_file_sha256(&target, expected_sha, mtime_secs, mtime_nanos, meta.len()) {
                             Ok(true) => {}
                             Ok(false) => {
@@ -198,7 +208,7 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
     }
 
     let has_secret = is_http_plugin
-        .then(|| credentials::has_secret(&credentials::http_plugin_account_scoped(&manifest.task, &manifest.id)));
+        .then(|| manifest.defaults.as_ref().and_then(|v| v.get("endpoint")?.as_str()).and_then(|url| crate::security::endpoint::plugin(&credentials::http_plugin_account_scoped(&manifest.task, &manifest.id), url).ok().flatten()).is_some());
 
     ModelPluginInfo {
         id: manifest.id,
@@ -209,7 +219,7 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         languages: manifest.languages,
         dir_path: model_dir.to_string_lossy().to_string(),
         weights_ready,
-        sha256_verified: sha_checked.then_some(sha_all_ok),
+        sha256_verified: if !sha_all_ok { Some(false) } else { (sha_checked > 0 && sha_checked == manifest.files.len()).then_some(true) },
         total_bytes,
         files: manifest.files,
         input: manifest.input,
@@ -217,37 +227,6 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         has_secret,
         error: (!issues.is_empty()).then(|| issues.join("; ")),
     }
-}
-
-fn verify_file_sha256(
-    path: &Path,
-    expected_hex: &str,
-    mtime_secs: u64,
-    mtime_nanos: u32,
-    size: u64,
-) -> std::io::Result<bool> {
-    let cache = SHA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some((cm, cn, cs, hex)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-        if *cm == mtime_secs && *cn == mtime_nanos && *cs == size {
-            return Ok(hex.eq_ignore_ascii_case(expected_hex));
-        }
-    }
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(path.to_path_buf(), (mtime_secs, mtime_nanos, size, actual.clone()));
-    Ok(actual.eq_ignore_ascii_case(expected_hex))
 }
 
 fn invalid_info(task: &str, id: String, model_dir: &Path, err: String) -> ModelPluginInfo {

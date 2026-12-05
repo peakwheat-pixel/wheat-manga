@@ -10,5 +10,5 @@ pub mod types;
 
 pub use export_fs::cleanup_stale_export_dirs;
 pub use pdf_text::PdfTextRun;
-pub use session::{BeginExportInput, ExportManager};
-pub use types::ExportResult;
+pub use session::ExportManager;
+pub use types::{BeginExportInput, ExportResult};

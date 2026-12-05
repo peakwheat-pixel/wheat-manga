@@ -1,3 +1,4 @@
+import { captureGlyphs } from './pdfGlyphLayout';
 import { ensureCustomFontLoaded, findMatchingCustomFont, resolveRegionFontFamily } from './fontLoader';
 import { wrapHorizontalParagraphs, wrapVerticalColumns } from './textWrap';
 import type { FontItem, PdfTextRun, RegionItem } from './types';
@@ -68,45 +69,6 @@ function drawGlyph(
   ctx.restore();
 }
 
-function toNormalizedPagePt(
-  cx: number,
-  cy: number,
-  lx: number,
-  ly: number,
-  rotDeg: number,
-  pageW: number,
-  pageH: number,
-): { x: number; y: number } {
-  const rad = (rotDeg * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const px = cx + lx * cos - ly * sin;
-  const py = cy + lx * sin + ly * cos;
-  return { x: px / Math.max(1, pageW), y: py / Math.max(1, pageH) };
-}
-
-/** 区间与裁剪框是否相交。裁剪框外的内容画布不会画出，也就不该进入「可检索」文本层 */
-function intersectsClip(min: number, max: number, clipMin: number, clipMax: number): boolean {
-  return max > clipMin && min < clipMax;
-}
-
-/** 同一行 / 列内落入裁剪框的连续字符段的首尾索引；全部在框外时返回 null */
-function visibleSpan(
-  spans: Array<{ min: number; max: number }>,
-  clipMin: number,
-  clipMax: number,
-): { first: number; last: number } | null {
-  let first = -1;
-  let last = -1;
-  spans.forEach((s, i) => {
-    if (intersectsClip(s.min, s.max, clipMin, clipMax)) {
-      if (first < 0) first = i;
-      last = i;
-    }
-  });
-  return first < 0 ? null : { first, last };
-}
-
 /** 唯一排版真源：在 2D Canvas 上绘制译文并可选同步产出同源 PDF 文本布局快照 */
 export function drawRegionTextOnCanvas(
   ctx: CanvasRenderingContext2D,
@@ -136,8 +98,10 @@ export function drawRegionTextOnCanvas(
   const clipMaxX = bw / 2 + clipPad;
   const clipMinY = -bh / 2 - clipPad;
   const clipMaxY = bh / 2 + clipPad;
-  // 字形外接半径的保守估计（含描边），用于判断行 / 列 / 字是否落在裁剪框内
-  const glyphHalf = fs * 0.6 + strokeW;
+  const layout = {
+    cx, cy, angle: r.rotation, width: pageW, height: pageH, fs, stroke: strokeW,
+    clip: { left: clipMinX, right: clipMaxX, top: clipMinY, bottom: clipMaxY },
+  };
 
   ctx.save();
   ctx.translate(cx, cy);
@@ -164,27 +128,9 @@ export function drawRegionTextOnCanvas(
       chars.forEach((ch, ci) => {
         drawGlyph(ctx, ch, colX, startY + ci * stepY, strokeCol, strokeW, shouldRotateInVertical(ch));
       });
-      if (!outRuns || !intersectsClip(colX - glyphHalf, colX + glyphHalf, clipMinX, clipMaxX)) return;
-      const span = visibleSpan(
-        chars.map((_ch, ci) => ({ min: startY + ci * stepY - glyphHalf, max: startY + ci * stepY + glyphHalf })),
-        clipMinY,
-        clipMaxY,
-      );
-      if (!span) return;
-      const pt = toNormalizedPagePt(
-        cx, cy, colX, startY + span.first * stepY + fs * 0.35, r.rotation, pageW, pageH,
-      );
-      const visible = chars.slice(span.first, span.last + 1);
-      outRuns.push({
-        text: visible.join(''),
-        x: pt.x,
-        y: pt.y,
-        font_size: fs,
-        rotation: r.rotation,
-        vertical: true,
-        step_y: stepY,
-        advances: visible.map(() => stepY),
-      });
+      if (outRuns) captureGlyphs(ctx, chars.map((ch, i) => ({
+        ch, x: colX, y: startY + i * stepY, advance: stepY, sideways: shouldRotateInVertical(ch),
+      })), { ...layout, vertical: true, step: stepY }, outRuns);
     });
   } else {
     ctx.textAlign = 'left';
@@ -205,28 +151,9 @@ export function drawRegionTextOnCanvas(
         drawGlyph(ctx, ch, x, y, strokeCol, strokeW, false);
         x += advances[i];
       });
-      if (!outRuns || lineObj.text.trim().length === 0) return;
-      if (!intersectsClip(y - glyphHalf, y + glyphHalf, clipMinY, clipMaxY)) return;
-      const span = visibleSpan(
-        starts.map((s, i) => ({ min: s - strokeW, max: s + advances[i] + strokeW })),
-        clipMinX,
-        clipMaxX,
-      );
-      if (!span) return;
-      const pt = toNormalizedPagePt(
-        cx, cy, starts[span.first], y + fs * 0.35, r.rotation, pageW, pageH,
-      );
-      const visible = chars.slice(span.first, span.last + 1);
-      outRuns.push({
-        text: visible.join(''),
-        x: pt.x,
-        y: pt.y,
-        font_size: fs,
-        rotation: r.rotation,
-        vertical: false,
-        step_y: lineStep,
-        advances: advances.slice(span.first, span.last + 1),
-      });
+      if (outRuns) captureGlyphs(ctx, chars.map((ch, i) => ({
+        ch, x: starts[i], y, advance: advances[i], sideways: false,
+      })), { ...layout, vertical: false, step: lineStep }, outRuns);
     });
   }
   ctx.restore();

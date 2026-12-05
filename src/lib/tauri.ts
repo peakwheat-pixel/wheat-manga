@@ -110,7 +110,7 @@ export const api = {
   createBackup: (includeCleanCache: boolean) =>
     invoke<BackupEntry>('create_backup', { includeCleanCache }),
   listBackups: () => invoke<BackupEntry[]>('list_backups'),
-  restoreBackup: (filename: string) => invoke<RestoreBackupResult>('restore_backup', { filename }),
+  restoreBackup: (filename: string, trustSources: string | null = null) => invoke<RestoreBackupResult>('restore_backup', { filename, trustSources }),
   deleteBackup: (filename: string) => invoke<void>('delete_backup', { filename }),
   openAppSubdir: (kind: 'root' | 'models' | 'fonts' | 'backups') =>
     invoke<void>('open_app_subdir', { kind }),
@@ -177,11 +177,14 @@ export const api = {
     pageId: string,
     expectedPageUpdatedAt: string,
     regions: RegionItem[],
+    expectedRegions: RegionItem[],
+    issueLinks: { id: string; region_id: string | null }[],
+    expectedIssueLinks: { id: string; region_id: string | null }[],
   ) =>
     invoke<RegionItem[]>('sync_page_regions_snapshot', {
       pageId,
       expectedPageUpdatedAt,
-      regions,
+      regions, expectedRegions, issueLinks, expectedIssueLinks,
     }),
   setPageLocked: (pageId: string, locked: boolean) =>
     invoke<PageItem>('set_page_locked', { pageId, locked }),

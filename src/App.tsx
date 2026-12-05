@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
+import { currentActivity } from '@/lib/workbenchActivity';
 import { api } from '@/lib/tauri';
 import type { AppInfo, BookSummary, NavTab } from '@/lib/types';
 import { BookshelfPage } from '@/pages/BookshelfPage';
@@ -56,7 +57,13 @@ export default function App() {
   return (
     <AppShell
       activeTab={activeTab}
-      onTabChange={setActiveTab}
+      onTabChange={(tab) => {
+        if (currentActivity() === 'saving') {
+          notify('info', '正在保存精修，请稍后切换页面。');
+          return;
+        }
+        setActiveTab(tab);
+      }}
       appInfo={appInfo}
       toast={toast}
       onDismissToast={() => setToast(null)}
@@ -71,7 +78,7 @@ export default function App() {
         />
       )}
       {activeTab === 'workbench' && (
-        <WorkbenchPage
+        <WorkbenchPage key={selectedBookId}
           books={books}
           selectedBookId={selectedBookId}
           targetPage={workbenchTargetPage}
@@ -81,7 +88,7 @@ export default function App() {
         />
       )}
       {activeTab === 'reader' && (
-        <ReaderPage
+        <ReaderPage key={selectedBookId}
           books={books}
           selectedBookId={selectedBookId}
           onSelectBook={setSelectedBookId}

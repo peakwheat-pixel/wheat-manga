@@ -2,20 +2,17 @@
 
 import hashlib
 import json
-import math
 import os
 import pathlib
 import shutil
 import sys
 
 import numpy as np
-import onnx
 import onnxruntime as ort
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
-from onnx import TensorProto, helper, numpy_helper
 from tokenizers import Tokenizer
 from transformers import AutoModel
 
@@ -245,36 +242,38 @@ def main() -> None:
     verify_only = "--verify-only" in sys.argv
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     out_dir = pathlib.Path(args[0]) if args else DEFAULT_OUT
-    out_dir.mkdir(parents=True, exist_ok=True)
     model = AutoModel.from_pretrained(REPO_ID, trust_remote_code=True).eval().float().requires_grad_(False)
+    if verify_only:
+        verify_parity(model, out_dir)
+        return
+    out_dir.mkdir(parents=True, exist_ok=True)
     tok_src = hf_hub_download(REPO_ID, "tokenizer.json")
     shutil.copyfile(tok_src, out_dir / "hayai-ocr-tokenizer.json")
 
-    if not (verify_only and (out_dir / "hayai-ocr-vision.onnx").exists() and (out_dir / "hayai-ocr-decoder.onnx").exists()):
-        with torch.no_grad():
-            hp, wp = 5, 7
-            torch.onnx.export(
-                VisionCore(model),
-                (torch.randn(1, hp * wp, 768), torch.tensor([hp, wp], dtype=torch.long)),
-                str(out_dir / "hayai-ocr-vision.onnx"),
-                input_names=["pixel_values", "grid"],
-                output_names=["vis_emb", "depth_res"],
-                dynamic_axes={"pixel_values": {1: "N"}, "vis_emb": {1: "M"}, "depth_res": {2: "M"}},
-                opset_version=18, dynamo=False,
-            )
-            m, t, l_len = 12, 1, 3
-            torch.onnx.export(
-                DecoderV27(model.decoder),
-                (torch.randn(1, m, 512), torch.randn(12, 1, m, 512), torch.tensor([[16001]]),
-                 torch.randn(1, m + t, 32), torch.randn(1, m + t, 32),
-                 torch.zeros(1, 1, m + t, l_len + m + t), torch.randn(24, 1, 2, l_len, 64)),
-                str(out_dir / "hayai-ocr-decoder.onnx"),
-                input_names=["vision", "depth_res", "tokens", "cos", "sin", "mask", "past"],
-                output_names=["logits", "present"],
-                dynamic_axes={"vision": {1: "M"}, "depth_res": {2: "M"}, "tokens": {1: "T"},
-                              "cos": {1: "S"}, "sin": {1: "S"}, "mask": {2: "S", 3: "LS"}, "past": {3: "L"}, "present": {3: "LS"}},
-                opset_version=18, dynamo=False,
-            )
+    with torch.no_grad():
+        hp, wp = 5, 7
+        torch.onnx.export(
+            VisionCore(model),
+            (torch.randn(1, hp * wp, 768), torch.tensor([hp, wp], dtype=torch.long)),
+            str(out_dir / "hayai-ocr-vision.onnx"),
+            input_names=["pixel_values", "grid"],
+            output_names=["vis_emb", "depth_res"],
+            dynamic_axes={"pixel_values": {1: "N"}, "vis_emb": {1: "M"}, "depth_res": {2: "M"}},
+            opset_version=18, dynamo=False,
+        )
+        m, t, l_len = 12, 1, 3
+        torch.onnx.export(
+            DecoderV27(model.decoder),
+            (torch.randn(1, m, 512), torch.randn(12, 1, m, 512), torch.tensor([[16001]]),
+             torch.randn(1, m + t, 32), torch.randn(1, m + t, 32),
+             torch.zeros(1, 1, m + t, l_len + m + t), torch.randn(24, 1, 2, l_len, 64)),
+            str(out_dir / "hayai-ocr-decoder.onnx"),
+            input_names=["vision", "depth_res", "tokens", "cos", "sin", "mask", "past"],
+            output_names=["logits", "present"],
+            dynamic_axes={"vision": {1: "M"}, "depth_res": {2: "M"}, "tokens": {1: "T"},
+                          "cos": {1: "S"}, "sin": {1: "S"}, "mask": {2: "S", 3: "LS"}, "past": {3: "L"}, "present": {3: "LS"}},
+            opset_version=18, dynamo=False,
+        )
 
     verify_parity(model, out_dir)
     manifest = {
@@ -285,7 +284,7 @@ def main() -> None:
         "files": [
             {"role": "vision", "path": "hayai-ocr-vision.onnx", "sha256": sha256_file(out_dir / "hayai-ocr-vision.onnx")},
             {"role": "decoder", "path": "hayai-ocr-decoder.onnx", "sha256": sha256_file(out_dir / "hayai-ocr-decoder.onnx")},
-            {"role": "tokenizer", "path": "hayai-ocr-tokenizer.json"},
+            {"role": "tokenizer", "path": "hayai-ocr-tokenizer.json", "sha256": sha256_file(out_dir / "hayai-ocr-tokenizer.json")},
         ],
         "input": {"max_patches": 384, "min_patches": 64},
         "defaults": {"max_new_tokens": 256, "text_rope_offset": 64.0},

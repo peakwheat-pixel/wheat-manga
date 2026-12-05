@@ -35,6 +35,7 @@ pub struct PdfTextRun {
 
 /// 全卷共享的字符 → CID 字符集（按首次出现顺序编号，供 ToUnicode 与 CIDToGIDMap 使用）
 pub(crate) struct TextCatalog {
+    overflow: bool,
     cid_map: BTreeMap<char, u16>,
     entries: Vec<(u16, char)>,
 }
@@ -42,7 +43,7 @@ pub(crate) struct TextCatalog {
 impl TextCatalog {
     pub(crate) fn new() -> Self {
         Self {
-            cid_map: BTreeMap::new(),
+            overflow: false, cid_map: BTreeMap::new(),
             entries: Vec::new(),
         }
     }
@@ -52,6 +53,7 @@ impl TextCatalog {
             return Some(cid);
         }
         if self.entries.len() >= MAX_CIDS {
+            self.overflow = true;
             return None;
         }
         let next = (self.entries.len() + 1) as u16;
@@ -63,6 +65,8 @@ impl TextCatalog {
     fn to_cids(&mut self, s: &str) -> Vec<u16> {
         s.chars().filter_map(|ch| self.intern(ch)).collect()
     }
+
+    pub(crate) fn overflowed(&self) -> bool { self.overflow }
 
     pub(crate) fn max_cid(&self) -> u16 {
         self.entries.last().map(|&(cid, _)| cid).unwrap_or(0)
@@ -169,12 +173,33 @@ fn rotation_matrix(rotation_deg: f32) -> (f32, f32) {
     (rad.cos(), rad.sin())
 }
 
+/// 字身框是否与页面相交：`(gx, gy)` 是基线原点，`(u, v)` 是框中心沿基线与垂直基线的偏移，
+/// `hw`/`hh` 为半宽半高，`(cos_a, sin_a)` 是 PDF 坐标下的基线方向。
+/// 完全落在页面外的字不进入文本层——钳到页边会让检索命中画面里并不存在的文字
+fn glyph_on_page(gx: f32, gy: f32, u: f32, v: f32, hw: f32, hh: f32, cos_a: f32, sin_a: f32, pw: f32, ph: f32) -> bool {
+    let (cx, cy) = (gx + cos_a * u - sin_a * v, gy + sin_a * u + cos_a * v);
+    let (ac, as_) = (cos_a.abs(), sin_a.abs());
+    let (px, py) = (pw / 2.0, ph / 2.0);
+    let (ox, oy) = (cx - px, cy - py);
+    cx + hw * ac + hh * as_ > 0.0
+        && cx - hw * ac - hh * as_ < pw
+        && cy + hw * as_ + hh * ac > 0.0
+        && cy - hw * as_ - hh * ac < ph
+        && (ox * cos_a + oy * sin_a).abs() < hw + px * ac + py * as_
+        && (oy * cos_a - ox * sin_a).abs() < hh + px * as_ + py * ac
+}
+
+/// 横排字身框：沿基线占一个步进，纵向从基线下方 0.2 字号到上方 0.85 字号
+fn horizontal_glyph_on_page(gx: f32, gy: f32, advance_pt: f32, fs: f32, cos_a: f32, sin_a: f32, pw: f32, ph: f32) -> bool {
+    glyph_on_page(gx, gy, advance_pt / 2.0, fs * 0.325, advance_pt / 2.0, fs * 0.525, cos_a, sin_a, pw, ph)
+}
+
 fn append_run_ops(ops: &mut String, run: &CompiledTextRun, pw: f32, ph: f32) {
     if run.cids.is_empty() {
         return;
     }
     let fs = (run.font_size * PX_TO_PT).max(MIN_FONT_PT);
-    let base_x = (run.x * pw).clamp(0.0, pw);
+    let base_x = run.x * pw;
     let base_y_top = run.y * ph;
     let (cos_a, sin_a) = rotation_matrix(run.rotation);
 
@@ -185,9 +210,11 @@ fn append_run_ops(ops: &mut String, run: &CompiledTextRun, pw: f32, ph: f32) {
         for (i, &cid) in run.cids.iter().enumerate() {
             let lx = -fs * 0.5;
             let ly = i as f32 * step_pt;
-            let gx = (base_x + lx * t_cos - ly * t_sin).clamp(0.0, pw);
-            let gy = (ph - (base_y_top + lx * t_sin + ly * t_cos)).clamp(0.0, ph);
-            push_invisible_glyph(ops, fs, cos_a, sin_a, gx, gy, cid);
+            let gx = base_x + lx * t_cos - ly * t_sin;
+            let gy = ph - (base_y_top + lx * t_sin + ly * t_cos);
+            if glyph_on_page(gx, gy, 0.0, fs * 0.5, fs * 0.5, fs * 0.5, cos_a, sin_a, pw, ph) {
+                push_invisible_glyph(ops, fs, cos_a, sin_a, gx, gy, cid);
+            }
         }
         return;
     }
@@ -196,11 +223,13 @@ fn append_run_ops(ops: &mut String, run: &CompiledTextRun, pw: f32, ph: f32) {
     let fallback_step_px = run.font_size.max(0.0);
     let mut cursor_px = 0.0_f32;
     for (&cid, advance) in run.cids.iter().zip(&run.advances) {
-        let dx = cursor_px * PX_TO_PT;
-        let gx = (base_x + cos_a * dx).clamp(0.0, pw);
-        let gy = (ph - base_y_top + sin_a * dx).clamp(0.0, ph);
-        push_invisible_glyph(ops, fs, cos_a, sin_a, gx, gy, cid);
-        cursor_px += advance.unwrap_or(fallback_step_px);
+        let step_px = advance.unwrap_or(fallback_step_px);
+        let gx = base_x + cos_a * cursor_px * PX_TO_PT;
+        let gy = ph - base_y_top + sin_a * cursor_px * PX_TO_PT;
+        if horizontal_glyph_on_page(gx, gy, step_px * PX_TO_PT, fs, cos_a, sin_a, pw, ph) {
+            push_invisible_glyph(ops, fs, cos_a, sin_a, gx, gy, cid);
+        }
+        cursor_px += step_px;
     }
 }
 
@@ -218,11 +247,13 @@ fn append_fallback_ops(ops: &mut String, rt: &FallbackRegion, pw: f32, ph: f32, 
         let wrapped_cols: Vec<&[u16]> = rt.lines.iter().flat_map(|l| l.chunks(max_chars)).collect();
         let col_gap = (bw / wrapped_cols.len().max(1) as f32).max(fs * 0.9);
         for (ci, col) in wrapped_cols.iter().enumerate() {
-            let col_x = (bx + bw - (ci as f32 + 0.5) * col_gap).clamp(0.0, pw);
+            let col_x = bx + bw - (ci as f32 + 0.5) * col_gap;
             let char_step = (bh / col.len().max(1) as f32).min(step).max(fs * 0.8);
             for (ri, &cid) in col.iter().enumerate() {
-                let py = (ph - (by_top + (ri as f32 + 0.85) * char_step)).clamp(0.0, ph);
-                push_invisible_glyph(ops, fs, cos_a, sin_a, col_x, py, cid);
+                let py = ph - (by_top + (ri as f32 + 0.85) * char_step);
+                if glyph_on_page(col_x, py, 0.0, fs * 0.5, fs * 0.5, fs * 0.5, cos_a, sin_a, pw, ph) {
+                    push_invisible_glyph(ops, fs, cos_a, sin_a, col_x, py, cid);
+                }
             }
         }
         return;
@@ -240,12 +271,14 @@ fn append_fallback_ops(ops: &mut String, rt: &FallbackRegion, pw: f32, ph: f32, 
         if li + 1 < line_count {
             hex.push_str(&format!("{space_cid:04X}"));
         }
-        let ty = (ph - (top_y + (li as f32 + 0.85) * step)).clamp(0.0, ph);
-        ops.push_str(&format!(
-            "BT\n3 Tr\n/F1 {fs:.2} Tf\n{cos_a:.4} {sin_a:.4} {:.4} {cos_a:.4} {:.2} {ty:.2} Tm\n<{hex}> Tj\nET\n",
-            -sin_a,
-            bx.clamp(0.0, pw)
-        ));
+        let ty = ph - (top_y + (li as f32 + 0.85) * step);
+        // 无快照时一行只有一个锚点：整行按估算字宽判断，完全在页外的行不输出
+        if horizontal_glyph_on_page(bx, ty, line.len() as f32 * fs, fs, cos_a, sin_a, pw, ph) {
+            ops.push_str(&format!(
+                "BT\n3 Tr\n/F1 {fs:.2} Tf\n{cos_a:.4} {sin_a:.4} {:.4} {cos_a:.4} {bx:.2} {ty:.2} Tm\n<{hex}> Tj\nET\n",
+                -sin_a,
+            ));
+        }
     }
 }
 

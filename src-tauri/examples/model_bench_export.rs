@@ -12,6 +12,7 @@ use new_manga_v2_lib::db::models_pipeline::RegionItem;
 use new_manga_v2_lib::db::paths::AppPaths;
 use new_manga_v2_lib::pipeline::mask_utils::{build_region_mask, crop_region_rgb, decode_rgb_image};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 fn is_image_file(p: &Path) -> bool {
     p.is_file()
@@ -23,6 +24,7 @@ fn is_image_file(p: &Path) -> bool {
 struct StagedPage {
     stem: String,
     lang: String,
+    source_sha256: String,
     raw: ImageBuffer,
     regions: Vec<DetectedRegion>,
     mask: MaskBuffer,
@@ -68,12 +70,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for p in &files {
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("page").to_string();
             let lang = if stem.starts_with("kr_") { "ko" } else { default_lang }.to_string();
-            let raw = decode_rgb_image(&fs::read(p)?)?;
+            let bytes = fs::read(p)?;
+            let source_sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let raw = decode_rgb_image(&bytes)?;
+            let case_dir = out_dir.join(&stem);
+            fs::create_dir_all(&case_dir)?;
+            fs::write(case_dir.join("timing.json"), br#"{"complete":false}"#)?;
             let t0 = Instant::now();
             let regions = detector.detect(&raw, &lang)?;
             let det_ms = t0.elapsed().as_millis();
             let mask = build_mask_for_page(&stem, &raw, &regions);
-            pages.push(StagedPage { stem, lang, raw, regions, mask, det_ms, ocr_ms: 0 });
+            pages.push(StagedPage { stem, lang, source_sha256, raw, regions, mask, det_ms, ocr_ms: 0 });
         }
     }
     hub.release_detector();
@@ -84,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fs::create_dir_all(&case_dir)?;
             write_regions_json(&case_dir, &page.raw, &page.regions, &page.lang, &[])?;
             fs::write(case_dir.join("timing.json"), serde_json::to_string_pretty(&json!({
-                "det_ms": page.det_ms, "total_ms": page.det_ms
+                "complete": false, "det_ms": page.det_ms, "total_ms": page.det_ms
             }))?)?;
             println!("[det-only:{}] regions={} det={}ms", page.stem, page.regions.len(), page.det_ms);
         }
@@ -100,7 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fs::create_dir_all(&case_dir)?;
             let t1 = Instant::now();
             let crops: Vec<_> = page.regions.iter().map(|r| crop_region_rgb(&page.raw, r.bbox, 6)).collect();
-            let texts = if crops.is_empty() { Vec::new() } else { ocr.recognize_batch(&crops, &page.lang)? };
+            let texts = if crops.is_empty() { Vec::new() } else { ocr.recognize_batch_checked(&crops, &page.lang)?
+                .into_iter().collect::<Result<Vec<_>, _>>()? };
             page.ocr_ms = t1.elapsed().as_millis();
             write_regions_json(&case_dir, &page.raw, &page.regions, &page.lang, &texts)?;
             if let Some(mimg) = GrayImage::from_raw(page.mask.width, page.mask.height, page.mask.data.clone()) {
@@ -117,10 +125,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let t2 = Instant::now();
         let clean = inpainter.inpaint(&page.raw, &page.mask)?;
         let lama_ms = t2.elapsed().as_millis();
-        if let Some(img) = RgbImage::from_raw(clean.width, clean.height, clean.rgb) {
-            img.save(case_dir.join("clean.png"))?;
-        }
+        RgbImage::from_raw(clean.width, clean.height, clean.rgb)
+            .ok_or("擦除输出尺寸不匹配")?.save(case_dir.join("clean.png"))?;
+        let mask_sha = Sha256::digest(fs::read(case_dir.join("mask.png"))?);
         fs::write(case_dir.join("timing.json"), serde_json::to_string_pretty(&json!({
+            "complete": true, "source_sha256": page.source_sha256, "mask_sha256": format!("{mask_sha:x}"),
             "det_ms": page.det_ms, "ocr_ms": page.ocr_ms, "lama_ms": lama_ms,
             "total_ms": page.det_ms + page.ocr_ms + lama_ms
         }))?)?;
@@ -158,5 +167,7 @@ fn build_mask_for_page(stem: &str, raw: &ImageBuffer, regions: &[DetectedRegion]
         updated_at: String::new(),
     }).collect();
     let refs: Vec<&RegionItem> = items.iter().filter(|r| !r.is_sfx).collect();
-    build_region_mask(raw.width, raw.height, &refs, None, 5)
+    let rles = regions.iter().enumerate().filter_map(|(i, r)|
+        r.mask_rle.clone().map(|mask| (format!("r{i}"), mask))).collect();
+    build_region_mask(raw.width, raw.height, &refs, Some(&rles), 5)
 }

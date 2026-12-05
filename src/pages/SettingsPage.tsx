@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BackupSection } from '@/components/settings/BackupSection';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { GeneralSection } from '@/components/settings/GeneralSection';
 import { ModelsSection } from '@/components/settings/ModelsSection';
 import { PromptTemplatesSection } from '@/components/settings/PromptTemplatesSection';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { parseRestoreTrust } from '@/lib/restoreTrust';
 import { api } from '@/lib/tauri';
 import type {
   AppInfo,
@@ -22,6 +24,8 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPageProps) {
+  const [restoreEpoch, setRestoreEpoch] = useState(0);
+  const [trust, setTrust] = useState<{ filename: string; digest: string; preview: string } | null>(null);
   const [models, setModels] = useState<ModelPluginInfo[]>([]);
   const [fonts, setFonts] = useState<FontItem[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
@@ -58,7 +62,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
     try {
       const next = await api.saveProvider(input);
       setProviders(next);
-      onNotify('info', `已保存供应商「${input.name}」（API Key 已加密存入系统凭据库）`);
+      onNotify('info', `已保存供应商「${input.name}」`);
       return true;
     } catch (err) {
       onNotify('error', String(err));
@@ -95,18 +99,20 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
     }
   };
 
-  const handleRestoreBackup = async (filename: string) => {
+  const handleRestoreBackup = async (filename: string, trusted: string | null = null) => {
     try {
-      const res = await api.restoreBackup(filename);
+      const res = await api.restoreBackup(filename, trusted);
+      setProviders([]);
+      setRestoreEpoch((v) => v + 1);
       await onRefreshAll();
       await loadSettingsData();
-      if (res.warning) {
-        onNotify('error', res.warning);
-      } else {
-        onNotify('info', `已从 ${filename} 恢复整库并通过完整性校验`);
-      }
+      onNotify(res.warning ? 'error' : 'info', `${res.warning || '整库恢复完成。'} 请核对供应商端点。仅本机已授权的相同端点和看图权限可继续使用，其他请重新输入凭据并保存。`);
     } catch (err) {
-      onNotify('error', String(err));
+      const message = String(err);
+      const request = parseRestoreTrust(message);
+      if (request) {
+        setTrust({ filename, ...request });
+      } else onNotify('error', message);
     }
   };
 
@@ -139,7 +145,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         </p>
       </div>
 
-      <ModelsSection
+      <ModelsSection key={`models-${restoreEpoch}`}
         modelsDir={appInfo?.models_dir ?? ''}
         vramBudgetNote={appInfo?.vram_budget_note}
         cudaStatusMessage={appInfo?.cuda_status_message}
@@ -186,13 +192,26 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         }}
       />
 
-      <ProvidersSection
+      <ProvidersSection key={restoreEpoch}
         providers={providers}
         activeProviderId={String(settingsMap['translation.active_provider_id'] ?? 'ollama-local')}
         onSelectActiveProvider={(pid) => handleSetSetting('translation.active_provider_id', pid)}
         onSaveProvider={handleSaveProvider}
         onDeleteProvider={handleDeleteProvider}
         onDeleteSecret={handleDeleteSecret}
+      />
+
+      <ConfirmDialog
+        open={trust !== null}
+        title="信任备份引用的文件来源并恢复？"
+        description={`仅在信任备份 ${trust?.filename ?? ''} 时继续。未知来源可能引用本机敏感文件，访问网络路径还可能向远端暴露身份信息。请核对以下来源。\n\n${trust?.preview ?? ''}`}
+        destructive
+        confirmLabel="信任这些来源并恢复"
+        onCancel={() => setTrust(null)}
+        onConfirm={() => {
+          setTrust(null);
+          if (trust) void handleRestoreBackup(trust.filename, trust.digest);
+        }}
       />
 
       <BackupSection
@@ -226,7 +245,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         }}
       />
 
-      <PromptTemplatesSection
+      <PromptTemplatesSection key={`templates-${restoreEpoch}`}
         templates={templates}
         onSaveTemplate={async (input) => {
           try {

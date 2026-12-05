@@ -14,7 +14,7 @@ use crate::commands::settings::validate_setting_key;
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_workbench::{CreateRegionInput, UpdateRegionInput};
 use crate::db::repo_books::list_pages;
-use crate::db::repo_regions::{get_region, replace_unlocked_regions, DetectedRegionInsert};
+use crate::db::repo_regions::{replace_unlocked_regions, DetectedRegionInsert};
 use crate::db::repo_workbench::{create_region, update_region};
 use crate::error::AppResult;
 use crate::media::importer::import_folder;
@@ -80,6 +80,7 @@ fn test_fa_p1_08_lock_mask_5px_and_p2_07_single_re_inpaint_on_blank_cache() {
     }).unwrap();
     RgbImage::from_pixel(40, 40, Rgb([77, 88, 99])).save(&clean_path).unwrap();
     rt.block_on(re_inpaint_single_region(&db, &hub, &reg, &b2.id, None)).unwrap();
+    assert_ne!(list_pages(&db, &book.id).unwrap()[0].inpaint_status, "done");
     let after_img = image::open(&clean_path).unwrap().to_rgb8();
     assert_eq!(after_img.get_pixel(15, 16).0, [77, 88, 99]);
     assert_eq!(after_img.get_pixel(24, 16).0, [250, 250, 250]);
@@ -149,7 +150,7 @@ fn test_fa_p1_06_partial_ocr_and_p1_07_missing_trans_retry_and_p2_09_10() {
     impl OcrEngine for PartialFailOcr {
         fn recognize_batch(&self, crops: &[ImageBuffer], _: &str) -> AppResult<Vec<String>> { Ok(vec!["OK".into(); crops.len()]) }
         fn recognize_batch_checked(&self, _: &[ImageBuffer], _: &str) -> AppResult<Vec<Result<String, String>>> {
-            Ok(vec![Ok("你好".into()), Err("推理失败".into())])
+            Ok(vec![Ok("你好".into()), Ok("  ".into())])
         }
     }
     let llm_l = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -169,12 +170,30 @@ fn test_fa_p1_06_partial_ocr_and_p1_07_missing_trans_retry_and_p2_09_10() {
     let llm_cfg = LlmEndpointConfig { base_url: format!("http://{la}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
-    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, llm_cfg: &llm_cfg, template: &tpl, glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
+    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
     assert!(rt.block_on(run_single_page(&db, &page, &[], &pcfg)).is_err());
     let c3 = image::open(paths.clean_cache_dir.join(&book.id).join(format!("{}.png", page.id))).unwrap().to_rgb8();
     assert_eq!(c3.get_pixel(28, 28).0, [100, 110, 120]);
     let p_after = list_pages(&db, &book.id).unwrap().pop().unwrap();
     assert_eq!(p_after.error_stage.as_deref(), Some("ocr"));
-    let _ = get_region(&db, &page.id);
+    let before = crate::db::repo_regions::list_page_regions(&db, &page.id).unwrap();
+    assert!(before[1].style_json.contains("ocr_failed"));
+    assert!(rt.block_on(re_inpaint_single_region(&db, &hub, &reg, &before[1].id, None)).is_err());
+    struct Retry;
+    impl OcrEngine for Retry {
+        fn recognize_batch(&self, crops: &[ImageBuffer], _: &str) -> AppResult<Vec<String>> {
+            assert_eq!(crops.len(), 1);
+            Ok(vec!["补识别".into()])
+        }
+    }
+    // 禁用检测并让翻译端点关闭，检验补识别范围和已成功译文是否保留。
+    hub.seed_mock_engines(None, None, Some("o"), Some(Arc::new(Retry)), Some("i"), Some(Arc::new(Fill250Inp)));
+    let retry = PageRunConfig { retry_only_failed_branch: true, ..pcfg };
+    assert!(rt.block_on(run_single_page(&db, &p_after, &[], &retry)).is_err());
+    let after = crate::db::repo_regions::list_page_regions(&db, &page.id).unwrap();
+    assert_eq!(before[0].id, after[0].id);
+    assert_eq!(after[0].translated_text, "世界");
+    assert_eq!(after[1].source_text, "补识别");
+    assert!(!after[1].style_json.contains("ocr_failed"));
     let _ = fs::remove_dir_all(root);
 }

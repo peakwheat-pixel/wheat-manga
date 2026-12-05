@@ -111,6 +111,7 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         t[40..42].copy_from_slice(&1000_i16.to_be_bytes());
         t[42..44].copy_from_slice(&880_i16.to_be_bytes());
         t[46..48].copy_from_slice(&8_u16.to_be_bytes());
+        t[50..52].copy_from_slice(&1_i16.to_be_bytes());
         t
     };
     let hhea = {
@@ -119,6 +120,7 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         t[4..6].copy_from_slice(&880_i16.to_be_bytes());
         t[6..8].copy_from_slice(&(-120_i16).to_be_bytes());
         t[10..12].copy_from_slice(&1000_u16.to_be_bytes());
+        t[16..18].copy_from_slice(&1000_i16.to_be_bytes());
         t[18..20].copy_from_slice(&1_u16.to_be_bytes());
         t[34..36].copy_from_slice(&1_u16.to_be_bytes());
         t
@@ -127,7 +129,8 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         let mut t = vec![0_u8; 32];
         t[0..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
         t[4..6].copy_from_slice(&n_glyphs.to_be_bytes());
-        // OpenType maxp v1.0：maxZones 只能为 1 或 2；无轮廓、无指令字形其余峰值保持 0
+        t[6..8].copy_from_slice(&4_u16.to_be_bytes());
+        t[8..10].copy_from_slice(&1_u16.to_be_bytes());
         t[14..16].copy_from_slice(&2_u16.to_be_bytes());
         t[24..26].copy_from_slice(&64_u16.to_be_bytes());
         t
@@ -139,11 +142,18 @@ pub fn build_minimal_ttf(num_glyphs: u16) -> Vec<u8> {
         t.resize(4 + (n_glyphs as usize - 1) * 2, 0);
         t
     };
-    // 所有字形均为空轮廓（起止偏移相同）；末项指向 glyf 末尾，短格式以 2 字节为单位
-    let mut loca = vec![0_u8; (n_glyphs as usize + 1) * 2];
-    let loca_end = loca.len() - 2;
-    loca[loca_end..].copy_from_slice(&2_u16.to_be_bytes());
-    let glyf = vec![0_u8; 4];
+    // PDFium 会跳过没有有效轮廓的字形。每个 CID 使用同一矩形的独立记录，
+    // PDF 的 3 Tr 保持不可见，ToUnicode 提供真实文字。长 loca 支持整卷字符集。
+    // 一个顺时针轮廓，四点 (0,0),(0,880),(1000,880),(1000,0)。
+    let glyph: [u8; 24] = [
+        0,1, 0,0, 0,0, 3,232, 3,112, 0,3, 0,0,
+        0x31,0x11,0x21,0x11, 3,232, 3,112, 0xfc,0x90,
+    ];
+    let glyf = glyph.repeat(n_glyphs as usize);
+    let mut loca = Vec::new();
+    for gid in 0..=u32::from(n_glyphs) {
+        push_u32(&mut loca, gid * glyph.len() as u32);
+    }
     let cmap = {
         let mut t = Vec::new();
         for v in [0_u16, 1, 3, 1] { push_u16(&mut t, v); }

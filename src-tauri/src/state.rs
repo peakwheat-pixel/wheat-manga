@@ -54,3 +54,25 @@ impl AppState {
         })
     }
 }
+
+/// 引用计数会话及在途任务全部退出后才释放，取消不会让下一任务与旧任务重叠。
+pub(crate) struct ExportLease {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    holder: Arc<RwLock<Option<&'static str>>>,
+}
+
+impl Drop for ExportLease {
+    fn drop(&mut self) {
+        *self.holder.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+impl AppState {
+    pub(crate) fn acquire_export(&self) -> AppResult<ExportLease> {
+        let lock = self.pipeline_lock.clone().try_lock_owned()
+            .map_err(|_| AppError::Validation("请等待当前任务或编辑完成后再导出".into()))?;
+        let holder = self.pipeline_lock_holder.clone();
+        *holder.write().unwrap_or_else(|e| e.into_inner()) = Some("导出");
+        Ok(ExportLease { _lock: lock, holder })
+    }
+}
