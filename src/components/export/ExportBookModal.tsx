@@ -60,6 +60,14 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     if (!exporting) onClose();
   };
 
+  const confirmFallback = async (message: string) => {
+    if (cancelFlagRef.current) return false;
+    const accepted = await new Promise<boolean>((resolve) => setFallback({ message, resolve }));
+    setFallback(null);
+    if (!accepted) cancelFlagRef.current = true;
+    return accepted && !cancelFlagRef.current;
+  };
+
   const runExport = async () => {
     if (!book || exporting || selecting.current) return;
     selecting.current = true;
@@ -96,16 +104,14 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       if (cancelFlagRef.current) throw new Error('导出已取消');
       const [pages, fonts] = await Promise.all([api.listBookPages(book.id), api.listFonts()]);
       if (!pages.length) throw new Error('当前书籍没有任何可导出页面');
-      const raw = pages.filter((p) => !p.clean_image_path || p.clean_file_missing);
-      if (raw.length && !cancelFlagRef.current) {
-        const numbers = raw.slice(0, 20).map((p) => p.page_index + 1).join('、');
-        const message = `有 ${raw.length} 页缺少擦除底图（第 ${numbers}${raw.length > 20 ? ' 等' : ''} 页），将使用含原文的原图。${includeText ? '译文可能与原文重叠。' : ''}是否继续？`;
-        const accepted = await new Promise<boolean>((resolve) => setFallback({ message, resolve }));
-        setFallback(null);
-        if (!accepted) {
-          cancelFlagRef.current = true;
-          throw new Error('导出已取消');
-        }
+      const missing = pages.filter((p) => !p.clean_image_path || p.clean_file_missing);
+      const confirmed = new Set<string>();
+      const overlapHint = includeText ? '译文可能与原文重叠。' : '';
+      if (missing.length) {
+        const numbers = missing.slice(0, 20).map((p) => p.page_index + 1).join('、');
+        const message = `有 ${missing.length} 页缺少擦除底图（第 ${numbers}${missing.length > 20 ? ' 等' : ''} 页），将使用含原文的原图。${overlapHint}是否继续？`;
+        if (!await confirmFallback(message)) throw new Error('导出已取消');
+        for (const p of missing) confirmed.add(p.id);
       }
 
       const rasterFormat: ExportImageFormat = upscaleActive ? 'png' : imageFormat;
@@ -117,6 +123,11 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         const regions = await api.listPageRegions(p.id);
         const { bytes, width, height, textRuns } = await rasterizePageToBytes(
           p, regions, fonts as FontItem[], rasterFormat, includeText, whiteBg,
+          async () => {
+            if (cancelFlagRef.current) return false;
+            if (confirmed.has(p.id)) return true;
+            return confirmFallback(`第 ${p.page_index + 1} 页的擦除底图已损坏或不可读取。是否使用含原文的原图继续？${overlapHint}`);
+          },
         );
         if (cancelFlagRef.current) throw new Error('导出已取消');
         if (exportFormat === 'pdf' && includeText) {

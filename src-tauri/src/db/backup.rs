@@ -13,7 +13,7 @@ use crate::db::paths::AppPaths;
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
 
-use super::source_guard::{plain_entry, reserved};
+use super::source_guard::{plain_entry, reject_referenced_backup, reserved};
 #[cfg(test)]
 pub use crate::db::backup_restore::restore_backup;
 pub use crate::db::backup_restore::restore_backup_with_trust;
@@ -145,7 +145,7 @@ pub fn delete_backup(db: &DbManager, filename: &str) -> AppResult<()> {
     if !zip_path.is_file() {
         return Err(AppError::NotFound("未找到指定的备份文件".to_string()));
     }
-    db.reject_referenced_target(&zip_path)?;
+    reject_referenced_backup(db, &zip_path)?;
     fs::remove_file(zip_path)?;
     Ok(())
 }

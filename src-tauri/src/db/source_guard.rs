@@ -164,11 +164,11 @@ pub(super) enum Overlap {
 
 impl DbManager {
     // 调用者须从检查到实际改名/删除始终持有来源提交锁。
-    pub(crate) fn reject_referenced_target(&self, target: &Path) -> AppResult<()> {
+    pub(super) fn reject_referenced_cache(&self, target: &Path) -> AppResult<()> {
         let mut state = self.source_overlap.lock().unwrap_or_else(|e| e.into_inner());
         if *state == Overlap::Unverified {
             let paths = self.read(sources)?;
-            *state = if reject_overlap(&paths, &self.paths.clean_cache_dir).is_ok() {
+            *state = if reject_cache_overlap(&paths, &self.paths.clean_cache_dir).is_ok() {
                 Overlap::Clean
             } else {
                 Overlap::Tainted
@@ -178,20 +178,29 @@ impl DbManager {
             return Ok(());
         }
         let paths = self.read(sources)?;
-        reject_overlap(&paths, target)
+        reject_cache_overlap(&paths, target)
     }
     pub fn checked_clean_target(&self, book_id: &str, page_id: &str) -> AppResult<PathBuf> {
         let path = self.paths().checked_clean_target(book_id, page_id)?;
-        self.reject_referenced_target(&path)?;
+        self.reject_referenced_cache(&path)?;
         Ok(path)
     }
 }
-pub(super) fn reject_overlap(paths: &HashSet<PathBuf>, target: &Path) -> AppResult<()> {
+/// 调用者持有来源提交锁。备份目标可能是旧版导入的漫画归档，不能使用擦除缓存结论。
+pub(super) fn reject_referenced_backup(db: &DbManager, target: &Path) -> AppResult<()> {
+    reject_overlap(&db.read(sources)?, target, false)
+}
+
+pub(super) fn reject_cache_overlap(paths: &HashSet<PathBuf>, target: &Path) -> AppResult<()> {
+    reject_overlap(paths, target, true)
+}
+
+fn reject_overlap(paths: &HashSet<PathBuf>, target: &Path, skip_network: bool) -> AppResult<()> {
     let key = comparable(target)?;
     for p in paths {
         // 网络位置上的路径不可能是本机缓存文件的别名：硬链接不能跨文件系统，而 SMB 共享上
         // 指向本机的符号链接需要特权才能解析。跳过它们，否则离线 NAS 来源会让每页擦除都等到网络超时
-        if is_network_path(p) {
+        if skip_network && is_network_path(p) {
             continue;
         }
         if comparable(p)?.starts_with(&key) {

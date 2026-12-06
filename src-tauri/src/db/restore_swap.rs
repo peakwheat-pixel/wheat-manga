@@ -2,7 +2,7 @@ use super::{
     backup::create_snapshot,
     paths::AppPaths,
     pool::{DbInner, DbManager},
-    source_guard::{plain_entry, reject_overlap, sources},
+    source_guard::{plain_entry, reject_cache_overlap, sources},
 };
 use crate::error::{AppError, AppResult};
 use rusqlite::{Connection, OpenFlags};
@@ -76,7 +76,7 @@ fn prepare(paths: &AppPaths, stage: &Path, trust: Trust) -> AppResult<()> {
     for p in &proposed {
         paths.check_import_source(p)?;
     }
-    reject_overlap(&current, &paths.clean_cache_dir)?;
+    reject_cache_overlap(&current, &paths.clean_cache_dir)?;
     create_snapshot(paths, &old, true, "pre-restore")?;
     Ok(())
 }

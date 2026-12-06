@@ -239,7 +239,7 @@ pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
     }
     let _guard = db.lock_source_commit();
     let cache_dir = db.paths().checked_book_cache(&book_id)?;
-    db.reject_referenced_target(&cache_dir)?;
+    db.reject_referenced_cache(&cache_dir)?;
     db.write(move |conn| {
         let affected = conn.execute("DELETE FROM books WHERE id = ?1", params![book_id])?;
         if affected == 0 {

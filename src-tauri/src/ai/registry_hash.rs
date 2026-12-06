@@ -37,4 +37,3 @@ pub(super) fn verify_file_sha256(
         .insert(path.to_path_buf(), (mtime_secs, mtime_nanos, size, actual.clone()));
     Ok(actual.eq_ignore_ascii_case(expected_hex))
 }
-

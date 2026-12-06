@@ -1,4 +1,5 @@
-import { nmPageCleanUrl } from './tauri';
+import { nmPageCleanUrl, nmPageRawUrl } from './tauri';
+import { loadExportPageBitmap } from './exportPageBitmap';
 import { drawPageRegionsOnCanvas, preloadRegionFonts } from './textTypesetter';
 import type { ExportImageFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
 
@@ -9,15 +10,15 @@ export async function rasterizePageToBytes(
   fonts: FontItem[],
   imageFormat: ExportImageFormat,
   includeText: boolean,
-  opaqueWhiteBg = false,
+  opaqueWhiteBg: boolean,
+  confirmRaw: () => Promise<boolean>,
 ): Promise<{ bytes: Uint8Array; width: number; height: number; textRuns: PdfTextRun[] }> {
-  const url = nmPageCleanUrl(page.id, page.updated_at);
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`加载第 ${page.page_index + 1} 页底图失败 (${resp.status})`);
-  }
-  const blob = await resp.blob();
-  const bitmap = await createImageBitmap(blob);
+  const bitmap = await loadExportPageBitmap({
+    cleanUrl: `${nmPageCleanUrl(page.id, page.updated_at)}&require_clean=1`,
+    rawUrl: nmPageRawUrl(page.id),
+    pageNumber: page.page_index + 1,
+    confirmRaw,
+  });
 
   try {
     if (includeText) {

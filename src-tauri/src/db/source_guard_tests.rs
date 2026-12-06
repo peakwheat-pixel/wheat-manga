@@ -123,3 +123,44 @@ fn backup_whose_sources_point_into_cache_is_rejected() {
     drop(db);
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn deleting_backup_preserves_legacy_book_archive() {
+    use crate::db::backup::{create_backup, delete_backup};
+    use crate::db::repo_books::{insert_imported_book, NewBookInput, NewPageInput};
+    use crate::media::reader::read_page_raw;
+
+    let (root, paths, db) = tmp_fa("legacy-backup-source");
+    let archive = paths.backups_dir.join("manga.zip");
+    let bytes = png_bytes(8, 8, [1, 2, 3]);
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    zip.start_file("01.png", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(&bytes).unwrap();
+    drop(zip.finish().unwrap());
+
+    // 模拟旧版尚未限制导入目录时留下的书架引用。
+    insert_imported_book(&db, NewBookInput {
+        id: "legacy-book".into(),
+        title: "旧版书籍".into(),
+        source_type: "zip".into(),
+        source_path: archive.to_str().unwrap().into(),
+        language_hint: "ja".into(),
+        sfx_policy: "skip".into(),
+        pages: vec![NewPageInput {
+            id: "legacy-page".into(), page_index: 0, rel_path: "01.png".into(),
+            width: 8, height: 8, is_webtoon_strip: false,
+        }],
+    }).unwrap();
+    db.checked_clean_target("legacy-book", "legacy-page").unwrap();
+    assert_eq!(read_page_raw(&db, "legacy-page").unwrap().bytes, bytes);
+
+    let err = delete_backup(&db, "manga.zip").unwrap_err();
+    assert!(err.to_string().contains("仍被书架作为原件引用"), "{err}");
+    assert_eq!(read_page_raw(&db, "legacy-page").unwrap().bytes, bytes);
+
+    let backup = create_backup(&db, false, "snapshot").unwrap();
+    delete_backup(&db, &backup.filename).unwrap();
+    assert!(!paths.backups_dir.join(backup.filename).exists());
+    drop(db);
+    let _ = fs::remove_dir_all(root);
+}

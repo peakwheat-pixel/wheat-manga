@@ -10,7 +10,7 @@ use zip::ZipArchive;
 
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::media::pdf_raster::{extract_pdf_page_raster};
+use crate::media::pdf_raster::extract_pdf_page_raster;
 
 const MAX_PAGE_BYTES: u64 = 128 * 1024 * 1024;
 static PDF_CACHE: Mutex<Option<(String, u128, Arc<Document>)>> = Mutex::new(None);
@@ -131,19 +131,23 @@ pub fn read_page_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
     }
 }
 
-/// 读取擦除后底图；若本地缓存缺失，自动优雅回退返回原图（绝不返回 404 白屏）
-pub fn read_clean_or_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
+/// 只读擦除底图。缺失、不可读或无法识别时明确返回空结果。
+pub(crate) fn read_clean(db: &DbManager, page_id: &str) -> AppResult<Option<MediaPayload>> {
     let row = query_page_source(db, page_id)?;
-    if let Some(ref clean_rel) = row.clean_image_path {
-        if let Some(abs_clean) = db.paths().resolve_clean_image(clean_rel) {
-            if abs_clean.is_file() {
-                if let Ok(file) = File::open(&abs_clean) {
-                    if let Ok(payload) = read_image(file) { return Ok(payload); }
-                }
-            }
-        }
+    let payload = row.clean_image_path.as_deref()
+        .and_then(|rel| db.paths().resolve_clean_image(rel))
+        .filter(|path| path.is_file())
+        .and_then(|path| File::open(path).ok())
+        .and_then(|file| read_image(file).ok());
+    Ok(payload)
+}
+
+/// 阅读器和工作台自动回退原图。导出单独处理回退确认。
+pub fn read_clean_or_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
+    match read_clean(db, page_id)? {
+        Some(payload) => Ok(payload),
+        None => read_page_raw(db, page_id),
     }
-    read_page_raw(db, page_id)
 }
 
 fn read_pdf_page_image(pdf_path: &str, rel_path: &str) -> AppResult<MediaPayload> {
