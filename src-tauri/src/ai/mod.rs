@@ -11,6 +11,7 @@ pub mod inpaint_lama_ffc;
 pub mod inpaint_tiling;
 pub mod ocr_hayai;
 pub mod ocr_hayai_v27;
+mod ocr_hayai_v27_batch;
 pub mod ocr_rope;
 pub mod ort_util;
 pub mod registry;

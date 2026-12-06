@@ -44,7 +44,7 @@
 | **检测（主力）** | `koharu-layout-rfdetr-seg-2xl-1152-onnx` | [Hugging Face (FP32)](https://huggingface.co/ShiniShiho/koharu-layout-rfdetr-seg-2xl-1152-onnx) / [FP16 版](https://huggingface.co/Kiznavierr/koharu-layout-rfdetr-seg-2xl-1152-onnx-fp16) | `models/detector/rfdetr-seg-2xl/` | 带分镜与掩膜，主力默认 |
 | **检测（备选）** | `ogkalu RT-DETR-v2` + `CTD` | [ogkalu RT-DETR-v2](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) / [CTD](https://github.com/dmMaze/comic-text-detector) | `models/detector/rtdetr-v2/` | 按需切换对比 |
 | **OCR（阶段 2 起跑）** | `hayai-ocr-v2.5-nova-onnx` | [Hugging Face (v2.5 ONNX)](https://huggingface.co/bixii/hayai-ocr-v2.5-nova-onnx) / [Kemolate OCR](https://huggingface.co/azeranex/kemolate-ocr) | `models/ocr/hayai-v2.5-onnx/` | 现成 ONNX，先跑通 Rust 链路 |
-| **OCR（最终主力）** | `Hayai OCR v2.7 Supernova` | [Hugging Face (v2.7)](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | `models/ocr/hayai-v2.7-onnx/` | 用 `tools/model-bench/export_hayai_v27.py` 导出 ONNX 并过对拍后替换；当前导出图是单样本图，适配器逐框推理，批处理需先导出带批维的图并重新对拍 |
+| **OCR（最终主力）** | `Hayai OCR v2.7 Supernova` | [Hugging Face (v2.7)](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | `models/ocr/hayai-v2.7-onnx/` | 用 `tools/model-bench/export_hayai_v27.py` 导出动态 Batch ONNX（支持 `max_batch_size`，默认 8，向后兼容旧单样本图）并过 16 页黄金对拍后替换 |
 | **擦除（方案 B）** | `lama-manga.safetensors` | [mayocream/lama-manga](https://huggingface.co/mayocream/lama-manga/blob/main/lama-manga.safetensors) | `models/inpaint/lama-manga/` | Rust `candle` 原生动态加载，默认全走 LaMa |
 | **翻译（外接 API）** | `Qwen 3.5-9B` / `Gemma 4 12B` | [Qwen 3.5 官方博客](https://qwen.ai/blog?id=qwen3.5) | 由外部 Ollama 管理 | 均支持原生多模态 VLM 看图纠错（开启后随翻译请求发送页面缩放预览缩略图；云端预设默认关闭，按需手动开启） |
 

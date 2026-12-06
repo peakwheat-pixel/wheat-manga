@@ -6,26 +6,30 @@ use ort::session::Session;
 use ort::value::TensorRef;
 use tokenizers::Tokenizer;
 
+use crate::ai::ocr_hayai_v27_batch::{recognize_batch_dynamic, session_input_has_dynamic_batch};
 use crate::ai::ocr_rope::{build_mrope_pair, build_prefill_mask};
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::{resolve_plugin_file, ModelPluginInfo};
 use crate::ai::traits::{ImageBuffer, OcrEngine};
 use crate::error::{AppError, AppResult};
 
-const PATCH_SIZE: u32 = 16;
-const BOS_TOKEN_ID: i64 = 16001;
-const EOS_TOKEN_ID: i64 = 16002;
-const PAD_TOKEN_ID: i64 = 16000;
+pub const PATCH_SIZE: u32 = 16;
+pub const BOS_TOKEN_ID: i64 = 16001;
+pub const EOS_TOKEN_ID: i64 = 16002;
+pub const PAD_TOKEN_ID: i64 = 16000;
 
-/// Hayai OCR v2.7 Supernova 适配器（NaFlex 动态切片 + DepthFusion + 2D mRoPE + KV-Cache）
+/// Hayai OCR v2.7 Supernova 适配器（NaFlex 动态切片 + DepthFusion + 2D mRoPE + KV-Cache + 动态批处理）
 pub struct HayaiOcrV27 {
-    vision: Mutex<Session>,
-    decoder: Mutex<Session>,
-    tokenizer: Tokenizer,
-    max_patches: u32,
-    min_patches: u32,
-    max_new_tokens: usize,
-    text_rope_offset: f32,
+    pub(crate) vision: Mutex<Session>,
+    pub(crate) decoder: Mutex<Session>,
+    pub(crate) tokenizer: Tokenizer,
+    pub(crate) max_patches: u32,
+    pub(crate) min_patches: u32,
+    pub(crate) max_new_tokens: usize,
+    pub(crate) text_rope_offset: f32,
+    pub(crate) vision_dynamic_batch: bool,
+    pub(crate) decoder_dynamic_batch: bool,
+    pub(crate) max_batch_size: usize,
 }
 
 /// 按 `processing_hayai.py::_naflex_target_size` 二分计算对齐 16 的目标宽高与 patch 网格
@@ -76,7 +80,7 @@ pub(crate) fn naflex_target_size(
     (th, tw, nh, nw)
 }
 
-fn patchify_crop(crop: &ImageBuffer, max_patches: u32, min_patches: u32) -> AppResult<(Array3<f32>, u32, u32)> {
+pub(crate) fn patchify_crop(crop: &ImageBuffer, max_patches: u32, min_patches: u32) -> AppResult<(Array2<f32>, u32, u32)> {
     let raw = RgbImage::from_raw(crop.width, crop.height, crop.rgb.clone())
         .ok_or_else(|| AppError::Validation("OCR 裁剪图像缓冲区尺寸不匹配".to_string()))?;
     let (th, tw, nh, nw) = naflex_target_size(crop.height, crop.width, max_patches, PATCH_SIZE, min_patches, 4.0);
@@ -87,7 +91,7 @@ fn patchify_crop(crop: &ImageBuffer, max_patches: u32, min_patches: u32) -> AppR
     };
     let img = owned.as_ref().unwrap_or(&raw);
     let n_patches = (nh * nw) as usize;
-    let mut tensor = Array3::<f32>::zeros((1, n_patches, 768));
+    let mut tensor = Array2::<f32>::zeros((n_patches, 768));
     let ps = PATCH_SIZE as usize;
     for py in 0..nh as usize {
         for px in 0..nw as usize {
@@ -96,9 +100,9 @@ fn patchify_crop(crop: &ImageBuffer, max_patches: u32, min_patches: u32) -> AppR
             for dy in 0..ps {
                 for dx in 0..ps {
                     let p = img.get_pixel((px * ps + dx) as u32, (py * ps + dy) as u32).0;
-                    tensor[[0, patch_idx, offset]] = p[0] as f32 * (2.0 / 255.0) - 1.0;
-                    tensor[[0, patch_idx, offset + 1]] = p[1] as f32 * (2.0 / 255.0) - 1.0;
-                    tensor[[0, patch_idx, offset + 2]] = p[2] as f32 * (2.0 / 255.0) - 1.0;
+                    tensor[[patch_idx, offset]] = p[0] as f32 * (2.0 / 255.0) - 1.0;
+                    tensor[[patch_idx, offset + 1]] = p[1] as f32 * (2.0 / 255.0) - 1.0;
+                    tensor[[patch_idx, offset + 2]] = p[2] as f32 * (2.0 / 255.0) - 1.0;
                     offset += 3;
                 }
             }
@@ -107,7 +111,7 @@ fn patchify_crop(crop: &ImageBuffer, max_patches: u32, min_patches: u32) -> AppR
     Ok((tensor, nh, nw))
 }
 
-fn argmax_last_logit(logits: &ndarray::ArrayViewD<'_, f32>) -> i64 {
+pub(crate) fn argmax_last_logit(logits: &ndarray::ArrayViewD<'_, f32>) -> i64 {
     logits
         .iter()
         .enumerate()
@@ -130,11 +134,14 @@ impl HayaiOcrV27 {
         let min_patches = info.input.as_ref().and_then(|v| v.get("min_patches")).and_then(|v| v.as_u64()).unwrap_or(64) as u32;
         let max_new_tokens = info.defaults.as_ref().and_then(|v| v.get("max_new_tokens")).and_then(|v| v.as_u64()).unwrap_or(256) as usize;
         let text_rope_offset = info.defaults.as_ref().and_then(|v| v.get("text_rope_offset")).and_then(|v| v.as_f64()).unwrap_or(64.0) as f32;
+        let max_batch_size = info.defaults.as_ref().and_then(|v| v.get("max_batch_size")).and_then(|v| v.as_u64()).unwrap_or(8).clamp(1, 16) as usize;
 
         let tokenizer = Tokenizer::from_file(&tok_path)
             .map_err(|e| AppError::Validation(format!("加载 Hayai v2.7 tokenizer 失败: {e}")))?;
         let vision = build_ort_session(&vision_path, 1_500_000_000)?;
         let decoder = build_ort_session(&decoder_path, 1_500_000_000)?;
+        let vision_dynamic_batch = session_input_has_dynamic_batch(&vision, "pixel_values");
+        let decoder_dynamic_batch = session_input_has_dynamic_batch(&decoder, "tokens");
         Ok(Self {
             vision: Mutex::new(vision),
             decoder: Mutex::new(decoder),
@@ -143,11 +150,15 @@ impl HayaiOcrV27 {
             min_patches: min_patches.max(16),
             max_new_tokens: max_new_tokens.max(16),
             text_rope_offset,
+            vision_dynamic_batch,
+            decoder_dynamic_batch,
+            max_batch_size,
         })
     }
 
     fn recognize_one(&self, crop: &ImageBuffer) -> AppResult<String> {
-        let (pixel_values, nh, nw) = patchify_crop(crop, self.max_patches, self.min_patches)?;
+        let (patches_2d, nh, nw) = patchify_crop(crop, self.max_patches, self.min_patches)?;
+        let pixel_values = patches_2d.insert_axis(ndarray::Axis(0));
         let grid = Array1::from_vec(vec![nh as i64, nw as i64]);
         let (vis_emb, depth_res) = {
             let mut vs = self.vision.lock().map_err(|_| AppError::Channel("Hayai v2.7 vision 锁异常".to_string()))?;
@@ -239,21 +250,23 @@ impl OcrEngine for HayaiOcrV27 {
             .collect())
     }
 
-    // 导出的 ONNX 是单样本图（vision 包装器把批维写死为 1，grid 为单图的 [2]），所以只能逐框推理。
-    // 真正的批处理要先改 tools/model-bench/export_hayai_v27.py 导出带批维的图，并用真实模型对拍通过后再启用
     fn recognize_batch_checked(&self, crops: &[ImageBuffer], _lang: &str) -> AppResult<Vec<Result<String, String>>> {
-        let mut results = Vec::with_capacity(crops.len());
+        let mut results: Vec<Result<String, String>> = crops.iter().map(|c| {
+            if c.width == 0 || c.height == 0 || c.rgb.is_empty() { Err("空白裁剪区域".to_string()) } else { Ok(String::new()) }
+        }).collect();
+        let valid_count = results.iter().filter(|r| r.is_ok()).count();
+        if valid_count == 0 {
+            return Ok(results);
+        }
+        if valid_count > 1 && (self.vision_dynamic_batch || self.decoder_dynamic_batch) {
+            recognize_batch_dynamic(self, crops, &mut results)?;
+            return Ok(results);
+        }
         for (i, crop) in crops.iter().enumerate() {
-            if crop.width == 0 || crop.height == 0 || crop.rgb.is_empty() {
-                results.push(Err("空白裁剪区域".to_string()));
-            } else {
-                match self.recognize_one(crop) {
-                    Ok(txt) => results.push(Ok(txt)),
-                    Err(e) => {
-                        eprintln!("[ocr] Hayai v2.7 第 {i} 框识别失败: {e}");
-                        results.push(Err(e.to_string()));
-                    }
-                }
+            if results[i].is_err() { continue; }
+            if let Err(e) = self.recognize_one(crop).map(|txt| results[i] = Ok(txt)) {
+                eprintln!("[ocr] Hayai v2.7 第 {i} 框识别失败: {e}");
+                results[i] = Err(e.to_string());
             }
         }
         Ok(results)
