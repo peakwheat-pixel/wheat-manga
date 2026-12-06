@@ -73,7 +73,8 @@ jobs:
 
       - name: Run Python bench unit tests
         run: |
-          python -m pip install --upgrade pip pillow numpy
+          python -m pip install --upgrade pip pillow numpy onnxruntime safetensors tokenizers transformers
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
           python -m unittest discover -s tools/model-bench -p "test_*.py" -v
 
       - name: Setup Rust toolchain
