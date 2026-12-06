@@ -9,6 +9,10 @@ const OPTIONAL_DLLS = [
   "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll",
   "vcruntime140_threads.dll", "concrt140.dll",
 ];
+const CUDA_DLL_MINS = [
+  ["onnxruntime_providers_shared.dll", 1024],
+  ["onnxruntime_providers_cuda.dll", 10_000_000],
+];
 
 function safeDirs(dir) {
   try {
@@ -45,6 +49,44 @@ function findCrtDirs() {
   return found.sort((a, b) => cmpVer(a.ver, b.ver));
 }
 
+function resolveRealDll(filePath) {
+  try {
+    const real = fs.realpathSync(filePath);
+    const st = fs.statSync(real);
+    return st.isFile() ? { real, size: st.size } : null;
+  } catch { return null; }
+}
+
+function stageCudaProviders(copied) {
+  const ortCache = path.join(process.env.LOCALAPPDATA || "", "ort.pyke.io", "dfbin", "x86_64-pc-windows-msvc");
+  const candidates = [
+    process.env.ORT_CUDA_DLL_DIR?.trim(),
+    path.join(REPO_ROOT, "src-tauri", "target", "release"),
+    ...safeDirs(ortCache).map((d) => path.join(ortCache, d)),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    const resolved = CUDA_DLL_MINS.map(([name, min]) => {
+      const info = resolveRealDll(path.join(dir, name));
+      return info && info.size >= min ? { name, min, ...info } : null;
+    });
+    if (resolved.every(Boolean)) {
+      for (const item of resolved) {
+        const dst = path.join(DEST_DIR, item.name);
+        fs.copyFileSync(item.real, dst);
+        if (!fs.lstatSync(dst).isFile() || fs.statSync(dst).size < item.min) {
+          console.error(`[stage_win_crt] CUDA Provider 暂存校验失败：${item.name}`);
+          process.exit(1);
+        }
+        copied.push(`${item.name}(${(item.size / 1048576).toFixed(2)}MiB)`);
+      }
+      console.log(`[stage_win_crt] CUDA Provider 来源：${dir}`);
+      return;
+    }
+  }
+  console.error("[stage_win_crt] 未找到非空的 onnxruntime_providers_shared.dll / onnxruntime_providers_cuda.dll，请先运行 `cargo check --features cuda` 或设置 ORT_CUDA_DLL_DIR。");
+  process.exit(1);
+}
+
 function main() {
   if (process.platform !== "win32") {
     fs.mkdirSync(DEST_DIR, { recursive: true });
@@ -75,6 +117,9 @@ function main() {
     }
   }
   console.log(`[stage_win_crt] 来源：${sourceDir}`);
+  if (process.env.NM_CUDA_BUNDLE === "1" || process.argv.includes("--cuda")) {
+    stageCudaProviders(copied);
+  }
   console.log(`[stage_win_crt] 已暂存 ${copied.length} 个 DLL 至 ${DEST_DIR}：${copied.join(", ")}`);
 }
 

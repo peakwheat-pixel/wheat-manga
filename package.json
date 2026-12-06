@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test:web": "node --test \"tools/web-tests/**/*.test.ts\"",
     "stage:win-crt": "node tools/stage_win_crt.mjs",
+    "stage:win-cuda": "node tools/stage_win_crt.mjs --cuda",
     "tauri": "tauri"
   },
   "dependencies": {

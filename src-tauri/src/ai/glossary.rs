@@ -139,3 +139,27 @@ pub async fn extract_book_glossary(
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ai::translate::{is_local_loopback_endpoint, strip_json_fence};
+
+    #[test]
+    fn loopback_detection_and_json_fence_extraction() {
+        assert!(is_local_loopback_endpoint("http://127.0.0.1:11434/v1"));
+        assert!(is_local_loopback_endpoint("http://localhost:8080/v1"));
+        assert!(is_local_loopback_endpoint("http://[::1]:11434/v1"));
+        assert!(!is_local_loopback_endpoint("https://api.openai.com/v1"));
+
+        let wrapped = "好的，这是翻译结果：\n```json\n{\"0\": \"你好\"}\n```\n请查收";
+        let extracted = strip_json_fence(wrapped);
+        let parsed: serde_json::Value = serde_json::from_str(extracted).unwrap();
+        assert_eq!(parsed["0"], "你好");
+
+        let bare = "输出如下 {\"0\": \"测试\"} 完毕";
+        let parsed2: serde_json::Value = serde_json::from_str(strip_json_fence(bare)).unwrap();
+        assert_eq!(parsed2["0"], "测试");
+
+        assert!(serde_json::from_str::<serde_json::Value>(strip_json_fence("完全没有合法内容")).is_err());
+    }
+}

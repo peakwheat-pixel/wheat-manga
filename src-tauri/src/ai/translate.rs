@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use image::{imageops::FilterType, RgbImage};
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use reqwest::{Client, StatusCode, Url};
+use serde::Deserialize;
 
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_pipeline::GlossaryTermItem;
@@ -33,13 +33,6 @@ pub struct LlmEndpointConfig {
     /// 内置预设中云端端点默认关闭，仅用户手动开启时才发送
     pub vlm_enabled: bool,
     pub timeout_secs: u64,
-}
-
-#[derive(Serialize)]
-struct ChatRequest<'a> {
-    model: &'a str,
-    temperature: f32,
-    messages: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -125,58 +118,73 @@ pub async fn translate_page_bubbles(
         serde_json::json!({ "role": "user", "content": user_lines.join("\n") })
     };
 
-    let body = ChatRequest {
-        model: &cfg.model,
-        temperature: 0.3,
-        messages: vec![
-            serde_json::json!({ "role": "system", "content": sys_parts.join("\n\n") }),
+    let body = serde_json::json!({
+        "model": cfg.model,
+        "temperature": 0.3,
+        "messages": [
+            { "role": "system", "content": sys_parts.join("\n\n") },
             user_msg,
         ],
-    };
+    });
 
     let raw_content = post_chat_completion(client, cfg, &body).await?;
     parse_translation_json_detailed(&raw_content, bubbles)
 }
 
-pub(crate) async fn post_chat_completion<T: Serialize>(
+pub(crate) fn is_local_loopback_endpoint(base_url: &str) -> bool {
+    Url::parse(base_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| matches!(h.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]")))
+        .unwrap_or(false)
+}
+
+async fn send_chat_once(
+    client: &Client,
+    endpoint: &str,
+    cfg: &LlmEndpointConfig,
+    body: &serde_json::Value,
+    secrets: &[&str],
+) -> AppResult<(StatusCode, String)> {
+    let mut req = client.post(endpoint).timeout(Duration::from_secs(cfg.timeout_secs.clamp(15, 600))).json(body);
+    if let Some(key) = cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.map_err(|e| {
+        AppError::Channel(format!("翻译请求连接失败: {}", sanitize_remote_error(&e.without_url().to_string(), secrets)))
+    })?;
+    let status = resp.status();
+    let bytes = crate::ai::http_plugin::read_bounded_bytes(resp, if status.is_success() { 8 * 1024 * 1024 } else { 8192 }).await?;
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+pub(crate) async fn post_chat_completion(
     client: &Client,
     cfg: &LlmEndpointConfig,
-    body: &T,
+    body: &serde_json::Value,
 ) -> AppResult<String> {
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let mut req = client
-        .post(&endpoint)
-        .timeout(Duration::from_secs(cfg.timeout_secs.clamp(15, 600)))
-        .json(body);
-    if let Some(ref key) = cfg.api_key {
-        if !key.trim().is_empty() {
-            req = req.bearer_auth(key.trim());
-        }
-    }
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| AppError::Channel(format!("翻译请求连接失败: {}", sanitize_remote_error(&e.without_url().to_string(), &secrets))))?;
-    let status = resp.status();
-    let limit = if status.is_success() { 8 * 1024 * 1024 } else { 8192 };
-    let bytes = crate::ai::http_plugin::read_bounded_bytes(resp, limit).await?;
-    let text = String::from_utf8_lossy(&bytes);
+    let injected = is_local_loopback_endpoint(&cfg.base_url)
+        && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
+    let (mut status, mut text) = if injected {
+        let mut fast = body.clone();
+        if let Some(obj) = fast.as_object_mut() {
+            obj.insert("reasoning_effort".into(), serde_json::json!("none"));
+        }
+        send_chat_once(client, &endpoint, cfg, &fast, &secrets).await?
+    } else {
+        send_chat_once(client, &endpoint, cfg, body, &secrets).await?
+    };
+    // 若旧版本地推理后端拒收 reasoning_effort 字段，透明回退原请求体重试一次
+    if injected && matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+        (status, text) = send_chat_once(client, &endpoint, cfg, body, &secrets).await?;
+    }
     if !status.is_success() {
-        return Err(AppError::Validation(safe_http_error_summary(
-            "翻译接口返回错误",
-            status,
-            &text,
-            &secrets,
-        )));
+        return Err(AppError::Validation(safe_http_error_summary("翻译接口返回错误", status, &text, &secrets)));
     }
     let parsed: ChatResponse = serde_json::from_str(&text)
         .map_err(|_| AppError::Validation("翻译接口返回了无法解析的 JSON 响应结构".to_string()))?;
-    parsed
-        .choices
-        .into_iter()
-        .next()
-        .and_then(|c| c.message.content)
+    parsed.choices.into_iter().next().and_then(|c| c.message.content)
         .ok_or_else(|| AppError::Validation("翻译接口返回内容为空".to_string()))
 }
 
@@ -192,10 +200,7 @@ fn value_to_trimmed_string(v: &serde_json::Value) -> Option<String> {
     }
 }
 
-pub fn parse_translation_json(
-    raw: &str,
-    bubbles: &[TranslateBubbleInput],
-) -> AppResult<HashMap<String, String>> {
+pub fn parse_translation_json(raw: &str, bubbles: &[TranslateBubbleInput]) -> AppResult<HashMap<String, String>> {
     let mut parsed = parse_translation_json_detailed(raw, bubbles)?;
     for b in bubbles {
         parsed.translations.entry(b.id.clone()).or_insert_with(|| b.source_text.clone());
@@ -203,10 +208,7 @@ pub fn parse_translation_json(
     Ok(parsed.translations)
 }
 
-pub fn parse_translation_json_detailed(
-    raw: &str,
-    bubbles: &[TranslateBubbleInput],
-) -> AppResult<ParsedTranslation> {
+pub fn parse_translation_json_detailed(raw: &str, bubbles: &[TranslateBubbleInput]) -> AppResult<ParsedTranslation> {
     let no_think = strip_think_blocks(raw);
     let cleaned = strip_json_fence(&no_think);
     let map: HashMap<String, serde_json::Value> = serde_json::from_str(cleaned)
@@ -216,34 +218,19 @@ pub fn parse_translation_json_detailed(
     let mut matched = 0usize;
     for b in bubbles {
         match map.get(&b.index.to_string()).and_then(value_to_trimmed_string) {
-            Some(trimmed) => {
-                matched += 1;
-                out.insert(b.id.clone(), trimmed);
-            }
-            None => {
-                missing_indices.push(b.index);
-            }
+            Some(trimmed) => { matched += 1; out.insert(b.id.clone(), trimmed); }
+            None => missing_indices.push(b.index),
         }
     }
     if !bubbles.is_empty() && matched == 0 {
         let miss_str: Vec<String> = missing_indices.iter().map(ToString::to_string).collect();
-        return Err(AppError::Validation(format!(
-            "模型未返回任何有效译文（序号: {}），请重试",
-            miss_str.join(",")
-        )));
+        return Err(AppError::Validation(format!("模型未返回任何有效译文（序号: {}），请重试", miss_str.join(","))));
     }
     if !missing_indices.is_empty() {
         let miss_str: Vec<String> = missing_indices.iter().map(ToString::to_string).collect();
-        eprintln!(
-            "[translate] 模型漏翻 {} 个气泡（序号: {}），已保留原文回退",
-            missing_indices.len(),
-            miss_str.join(",")
-        );
+        eprintln!("[translate] 模型漏翻 {} 个气泡（序号: {}），已保留原文回退", missing_indices.len(), miss_str.join(","));
     }
-    Ok(ParsedTranslation {
-        translations: out,
-        missing_indices,
-    })
+    Ok(ParsedTranslation { translations: out, missing_indices })
 }
 
 pub(crate) fn strip_think_blocks(raw: &str) -> String {
@@ -260,14 +247,19 @@ pub(crate) fn strip_think_blocks(raw: &str) -> String {
 }
 
 pub(crate) fn strip_json_fence(s: &str) -> &str {
-    let trimmed = s.trim();
-    if let Some(rest) = trimmed.strip_prefix("```json") {
-        return rest.trim().strip_suffix("```").unwrap_or(rest).trim();
+    let mut t = s.trim();
+    if let Some(pos) = t.find("```json").or_else(|| t.find("```")) {
+        let after = &t[pos + if t[pos..].starts_with("```json") { 7 } else { 3 }..];
+        t = after.rfind("```").map_or(after, |end| &after[..end]).trim();
     }
-    if let Some(rest) = trimmed.strip_prefix("```") {
-        return rest.trim().strip_suffix("```").unwrap_or(rest).trim();
+    if t.starts_with('{') || t.starts_with('[') {
+        return t;
     }
-    trimmed
+    match (t.find('{'), t.find('[')) {
+        (Some(oi), ai) if ai.is_none_or(|a| oi < a) => t.rfind('}').filter(|&e| e > oi).map_or(t, |e| &t[oi..=e]),
+        (_, Some(ai)) => t.rfind(']').filter(|&e| e > ai).map_or(t, |e| &t[ai..=e]),
+        _ => t,
+    }
 }
 
 fn encode_vlm_preview_jpeg(img: &RgbImage) -> AppResult<String> {
