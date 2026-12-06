@@ -1,7 +1,9 @@
-use chrono::Utc;
-use rusqlite::{params, OptionalExtension, Row};
+use std::collections::HashMap;
 
-use crate::db::models::{BookSummary, PageItem};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use crate::db::models::{BookSummary, PageItem, TagItem};
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
 
@@ -15,11 +17,39 @@ fn map_book_summary(row: &Row<'_>) -> rusqlite::Result<BookSummary> {
         page_count: row.get(5)?,
         cover_page_id: row.get(6)?,
         sfx_policy: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-        done_count: row.get(10)?,
-        failed_count: row.get(11)?,
+        description: row.get(8)?,
+        is_quick_workspace: row.get::<_, i64>(9)? != 0,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+        done_count: row.get(12)?,
+        failed_count: row.get(13)?,
+        chapter_count: row.get(14)?,
+        tags: Vec::new(),
     })
+}
+
+fn load_tags_map(conn: &Connection, only_book_id: Option<&str>) -> AppResult<HashMap<String, Vec<TagItem>>> {
+    let mut map: HashMap<String, Vec<TagItem>> = HashMap::new();
+    let base = "SELECT bt.book_id, t.id, t.name, t.color, t.created_at
+                FROM book_tags bt JOIN tags t ON t.id = bt.tag_id";
+    if let Some(bid) = only_book_id {
+        let mut stmt = conn.prepare(&format!("{base} WHERE bt.book_id = ?1 ORDER BY t.name ASC"))?;
+        for row in stmt.query_map(params![bid], |r| {
+            Ok((r.get::<_, String>(0)?, TagItem { id: r.get(1)?, name: r.get(2)?, color: r.get(3)?, created_at: r.get(4)? }))
+        })? {
+            let (b, t) = row?;
+            map.entry(b).or_default().push(t);
+        }
+    } else {
+        let mut stmt = conn.prepare(&format!("{base} ORDER BY t.name ASC"))?;
+        for row in stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, TagItem { id: r.get(1)?, name: r.get(2)?, color: r.get(3)?, created_at: r.get(4)? }))
+        })? {
+            let (b, t) = row?;
+            map.entry(b).or_default().push(t);
+        }
+    }
+    Ok(map)
 }
 
 #[derive(Debug, Clone)]
@@ -119,24 +149,28 @@ pub(crate) fn insert_scanned_book(db: &DbManager, input: NewBookInput) -> AppRes
         .ok_or_else(|| AppError::NotFound("导入后未找到书籍记录".to_string()))
 }
 
+const BOOK_SELECT_SQL: &str = "
+    SELECT b.id, b.title, b.source_type, b.source_path, b.language_hint, b.page_count,
+           b.cover_page_id, b.sfx_policy, b.description, b.is_quick_workspace,
+           b.created_at, b.updated_at,
+           COALESCE(SUM(CASE WHEN p.status = 'done' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN p.status = 'failed' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
+           (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id)
+    FROM books b
+    LEFT JOIN pages p ON p.book_id = b.id";
+
 pub fn list_books(db: &DbManager) -> AppResult<Vec<BookSummary>> {
     db.read(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT b.id, b.title, b.source_type, b.source_path, b.language_hint, b.page_count,
-                    b.cover_page_id, b.sfx_policy, b.created_at, b.updated_at,
-                    COALESCE(SUM(CASE WHEN p.status = 'done' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN p.status = 'failed' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0)
-             FROM books b
-             LEFT JOIN pages p ON p.book_id = b.id
-             GROUP BY b.id
-             ORDER BY b.updated_at DESC",
-        )?;
-
+        let mut stmt = conn.prepare(&format!("{BOOK_SELECT_SQL} GROUP BY b.id ORDER BY b.updated_at DESC"))?;
+        let mut tags_map = load_tags_map(conn, None)?;
         let rows = stmt.query_map([], map_book_summary)?;
-
         let mut list = Vec::new();
         for item in rows {
-            list.push(item?);
+            let mut b = item?;
+            if let Some(ts) = tags_map.remove(&b.id) {
+                b.tags = ts;
+            }
+            list.push(b);
         }
         Ok(list)
     })
@@ -144,27 +178,23 @@ pub fn list_books(db: &DbManager) -> AppResult<Vec<BookSummary>> {
 
 pub fn get_book_summary(db: &DbManager, book_id: &str) -> AppResult<Option<BookSummary>> {
     db.read(|conn| {
-        conn.query_row(
-            "SELECT b.id, b.title, b.source_type, b.source_path, b.language_hint, b.page_count,
-                    b.cover_page_id, b.sfx_policy, b.created_at, b.updated_at,
-                    COALESCE(SUM(CASE WHEN p.status = 'done' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN p.status = 'failed' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0)
-             FROM books b
-             LEFT JOIN pages p ON p.book_id = b.id
-             WHERE b.id = ?1
-             GROUP BY b.id",
-            params![book_id],
-            map_book_summary,
-        )
-        .optional()
-        .map_err(AppError::from)
+        let mut book = conn
+            .query_row(&format!("{BOOK_SELECT_SQL} WHERE b.id = ?1 GROUP BY b.id"), params![book_id], map_book_summary)
+            .optional()?;
+        if let Some(ref mut b) = book {
+            let mut tags_map = load_tags_map(conn, Some(&b.id))?;
+            if let Some(ts) = tags_map.remove(&b.id) {
+                b.tags = ts;
+            }
+        }
+        Ok(book)
     })
 }
 
 pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
     db.read(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, book_id, page_index, rel_path, width, height, is_webtoon_strip,
+            "SELECT id, book_id, chapter_id, page_index, rel_path, width, height, is_webtoon_strip,
                     status, translate_status, inpaint_status, error_stage, error_message,
                     page_locked, is_trashed, clean_image_path, updated_at
              FROM pages
@@ -172,7 +202,7 @@ pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
              ORDER BY page_index ASC",
         )?;
         let rows = stmt.query_map(params![book_id], |row| {
-            let clean_image_path: Option<String> = row.get(14)?;
+            let clean_image_path: Option<String> = row.get(15)?;
             let clean_file_missing = clean_image_path.as_deref().is_some_and(|rel| {
                 !db.paths()
                     .resolve_clean_image(rel)
@@ -181,21 +211,22 @@ pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
             Ok(PageItem {
                 id: row.get(0)?,
                 book_id: row.get(1)?,
-                page_index: row.get(2)?,
-                rel_path: row.get(3)?,
-                width: row.get(4)?,
-                height: row.get(5)?,
-                is_webtoon_strip: row.get::<_, i64>(6)? != 0,
-                status: row.get(7)?,
-                translate_status: row.get(8)?,
-                inpaint_status: row.get(9)?,
-                error_stage: row.get(10)?,
-                error_message: row.get(11)?,
-                page_locked: row.get::<_, i64>(12)? != 0,
-                is_trashed: row.get::<_, i64>(13)? != 0,
+                chapter_id: row.get(2)?,
+                page_index: row.get(3)?,
+                rel_path: row.get(4)?,
+                width: row.get(5)?,
+                height: row.get(6)?,
+                is_webtoon_strip: row.get::<_, i64>(7)? != 0,
+                status: row.get(8)?,
+                translate_status: row.get(9)?,
+                inpaint_status: row.get(10)?,
+                error_stage: row.get(11)?,
+                error_message: row.get(12)?,
+                page_locked: row.get::<_, i64>(13)? != 0,
+                is_trashed: row.get::<_, i64>(14)? != 0,
                 clean_image_path,
                 clean_file_missing,
-                updated_at: row.get(15)?,
+                updated_at: row.get(16)?,
             })
         })?;
 
@@ -232,13 +263,14 @@ pub fn update_book_options(
     })
 }
 
-/// 仅删除书架索引与本应用擦除缓存，严禁删除用户磁盘原始文件
+/// 仅删除书架索引与本应用擦除/缩略图缓存，严禁删除用户磁盘原始文件
 pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
     if book_id.is_empty() || !book_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(AppError::Validation("非法的书籍 ID 格式".to_string()));
     }
     let _guard = db.lock_source_commit();
     let cache_dir = db.paths().checked_book_cache(&book_id)?;
+    let thumb_dir = db.paths().checked_book_thumb_cache(&book_id)?;
     db.reject_referenced_cache(&cache_dir)?;
     db.write(move |conn| {
         let affected = conn.execute("DELETE FROM books WHERE id = ?1", params![book_id])?;
@@ -249,6 +281,9 @@ pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
     })?;
     if cache_dir.exists() {
         let _ = std::fs::remove_dir_all(cache_dir);
+    }
+    if thumb_dir.exists() {
+        let _ = std::fs::remove_dir_all(thumb_dir);
     }
     db.invalidate_source_overlap();
     Ok(())

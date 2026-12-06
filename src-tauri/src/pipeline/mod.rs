@@ -1,3 +1,4 @@
+pub mod brush_ops;
 pub mod inpaint_crop;
 pub mod mask_utils;
 pub mod orchestrator;

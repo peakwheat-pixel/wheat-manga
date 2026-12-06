@@ -2,14 +2,26 @@ use super::source_guard::valid_id;
 use crate::error::{AppError, AppResult};
 use rusqlite::Connection;
 use std::{collections::HashSet, fs, path::Path};
-const REQUIRED_PROBES: [(&str, &str); 8] = [
+const REQUIRED_PROBES: [(&str, &str); 11] = [
     (
         "books",
-        "SELECT id, title, source_type, source_path, language_hint, page_count, cover_page_id, sfx_policy, created_at, updated_at FROM books LIMIT 1",
+        "SELECT id, title, source_type, source_path, language_hint, page_count, cover_page_id, sfx_policy, description, is_quick_workspace, created_at, updated_at FROM books LIMIT 1",
+    ),
+    (
+        "chapters",
+        "SELECT id, book_id, title, sort_order, source_type, source_path, page_count, created_at, updated_at FROM chapters LIMIT 1",
     ),
     (
         "pages",
-        "SELECT id, book_id, page_index, rel_path, width, height, is_webtoon_strip, status, translate_status, inpaint_status, error_stage, error_message, page_locked, is_trashed, clean_image_path, updated_at FROM pages LIMIT 1",
+        "SELECT id, book_id, chapter_id, page_index, rel_path, width, height, is_webtoon_strip, status, translate_status, inpaint_status, error_stage, error_message, page_locked, is_trashed, clean_image_path, updated_at FROM pages LIMIT 1",
+    ),
+    (
+        "tags",
+        "SELECT id, name, color, created_at FROM tags LIMIT 1",
+    ),
+    (
+        "book_tags",
+        "SELECT book_id, tag_id FROM book_tags LIMIT 1",
     ),
     (
         "regions",
@@ -104,24 +116,31 @@ pub(super) fn verify_staged_backup_db(
     if builtin_templates(&check_conn)? != expected_builtins {
         return Err(AppError::Validation("备份篡改了内置 Prompt 模板，已拒绝恢复".into()));
     }
-    let mut ids = check_conn.prepare("SELECT id FROM books UNION ALL SELECT id FROM pages")?;
+    let mut ids = check_conn.prepare(
+        "SELECT id FROM books UNION ALL SELECT id FROM chapters UNION ALL SELECT id FROM pages UNION ALL SELECT id FROM tags",
+    )?;
     for row in ids.query_map([], |r| r.get::<_, String>(0))? {
         if !valid_id(&row?) {
-            return Err(AppError::Validation("备份含非法书籍或页面 ID".into()));
+            return Err(AppError::Validation("备份含非法书籍或页面 ID（或章节/标签 ID）".into()));
         }
     }
     let bad:bool=check_conn.query_row("SELECT EXISTS(
         SELECT 1 FROM pages WHERE clean_image_path IS NOT NULL AND clean_image_path <> 'cache/clean/'||book_id||'/'||id||'.png'
+        UNION ALL SELECT 1 FROM pages p JOIN chapters c ON c.id=p.chapter_id WHERE c.book_id<>p.book_id
         UNION ALL SELECT 1 FROM books b WHERE cover_page_id IS NOT NULL AND NOT EXISTS(
             SELECT 1 FROM pages p WHERE p.id=b.cover_page_id AND p.book_id=b.id)
         UNION ALL SELECT 1 FROM issue_markers i JOIN pages p ON p.id=i.page_id
         LEFT JOIN regions r ON r.id=i.region_id WHERE p.book_id<>i.book_id OR r.page_id<>i.page_id
     )",[],|r|r.get(0))?;
     if bad {
-        return Err(AppError::Validation("备份含跨页引用或非法缓存路径".into()));
+        return Err(AppError::Validation("备份含跨页引用、跨书章节或非法缓存路径".into()));
     }
-    let mut media =
-        check_conn.prepare("SELECT b.source_type,p.rel_path FROM pages p JOIN books b ON b.id=p.book_id")?;
+    let mut media = check_conn.prepare(
+        "SELECT COALESCE(c.source_type, b.source_type), p.rel_path
+         FROM pages p
+         JOIN books b ON b.id = p.book_id
+         LEFT JOIN chapters c ON c.id = p.chapter_id",
+    )?;
     let mut rows = media.query([])?;
     while let Some(row) = rows.next()? {
         let kind: String = row.get(0)?;

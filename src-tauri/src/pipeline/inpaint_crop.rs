@@ -109,7 +109,7 @@ where
     };
 
     if targets.is_empty() {
-        save_png_rgb(db, job, &base_rgb)?;
+        save_clean_png_atomic(db, job.book_id, job.page_id, &base_rgb)?;
         return Ok(clean_rel);
     }
 
@@ -169,7 +169,7 @@ where
         }
     }
 
-    save_png_rgb(db, job, &base_rgb)?;
+    save_clean_png_atomic(db, job.book_id, job.page_id, &base_rgb)?;
     Ok(clean_rel)
 }
 
@@ -238,9 +238,14 @@ fn inpaint_local_crop(
     Ok(())
 }
 
-fn save_png_rgb(db: &DbManager, job: &PageInpaintJob<'_>, buf: &ImageBuffer) -> AppResult<()> {
+pub(crate) fn save_clean_png_atomic(
+    db: &DbManager,
+    book_id: &str,
+    page_id: &str,
+    buf: &ImageBuffer,
+) -> AppResult<()> {
     let _guard = db.lock_source_commit();
-    let dest = db.checked_clean_target(job.book_id, job.page_id)?;
+    let dest = db.checked_clean_target(book_id, page_id)?;
     let img = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
         .ok_or_else(|| AppError::Validation("保存擦除图像缓冲区尺寸无效".to_string()))?;
     let parent = dest.parent().ok_or_else(|| AppError::Validation("缓存路径无父目录".into()))?;

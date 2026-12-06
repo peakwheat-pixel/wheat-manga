@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { clampNum } from '@/components/workbench/canvasGeometry';
 
-/** 画布视口缩放、平移、自适应居中与问题坐标聚焦 Hook（尺寸严格绑定 pageId 防跨页聚焦错位） */
+export type CanvasCompareMode = 'single' | 'side_by_side' | 'top_bottom';
+
+/** 画布视口缩放、平移、自适应居中与问题坐标聚焦 Hook（支持双图对照视口共享与 Alt+滚轮截获） */
 export function useCanvasViewport(
   viewportRef: React.RefObject<HTMLDivElement | null>,
   pageId: string,
   pageWidth: number,
   pageHeight: number,
   focusPoint: { pageId: string; x: number; y: number; seq: number } | null,
-  onZoomChange?: (zoom: number, actions: { setZoom: (z: number) => void; fit: () => void }) => void,
+  compareMode: CanvasCompareMode = 'single',
+  onAltWheel?: (deltaY: number) => boolean,
 ) {
   const [natState, setNatState] = useState({ pageId, w: pageWidth || 800, h: pageHeight || 1200 });
   const [vp, setVp] = useState({ zoom: 0.6, tx: 24, ty: 16 });
   const [spaceDown, setSpaceDown] = useState(false);
   const vpRef = useRef(vp);
   const lastFocusedSeqRef = useRef<number | null>(null);
+  const altWheelRef = useRef(onAltWheel);
   vpRef.current = vp;
+  altWheelRef.current = onAltWheel;
 
   const natW = natState.pageId === pageId ? (natState.w || pageWidth || 800) : (pageWidth || 800);
   const natH = natState.pageId === pageId ? (natState.h || pageHeight || 1200) : (pageHeight || 1200);
@@ -31,6 +36,7 @@ export function useCanvasViewport(
     const el = viewportRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const z = clampNum(Math.min((rect.width - 32) / w, (rect.height - 32) / h), 0.1, 3.0);
     setVp({ zoom: z, tx: Math.max(12, (rect.width - w * z) / 2), ty: Math.max(12, (rect.height - h * z) / 2) });
   }, [viewportRef, natW, natH]);
@@ -47,6 +53,15 @@ export function useCanvasViewport(
     setVp({ zoom: z, tx: cx - (cx - cur.tx) * ratio, ty: cy - (cy - cur.ty) * ratio });
   }, [viewportRef]);
 
+  const applyWheelAt = useCallback((rect: DOMRect, clientX: number, clientY: number, deltaY: number) => {
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const cur = vpRef.current;
+    const z = clampNum(cur.zoom * (deltaY < 0 ? 1.12 : 0.89), 0.1, 5.0);
+    const ratio = z / cur.zoom;
+    setVp({ zoom: z, tx: mx - (mx - cur.tx) * ratio, ty: my - (my - cur.ty) * ratio });
+  }, []);
+
   const focusNormPoint = useCallback((nx: number, ny: number) => {
     const el = viewportRef.current;
     if (!el) return;
@@ -60,13 +75,14 @@ export function useCanvasViewport(
   }, [viewportRef, natW, natH]);
 
   useEffect(() => {
-    onZoomChange?.(vp.zoom, { setZoom, fit: () => fitToView() });
-  }, [vp.zoom, setZoom, fitToView, onZoomChange]);
-
-  useEffect(() => {
     setNatState({ pageId, w: pageWidth || 800, h: pageHeight || 1200 });
     fitToView(pageWidth || 800, pageHeight || 1200);
   }, [pageId, pageWidth, pageHeight]);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => fitToView());
+    return () => cancelAnimationFrame(id);
+  }, [compareMode]);
 
   useEffect(() => {
     if (focusPoint && focusPoint.pageId === pageId && focusPoint.seq !== lastFocusedSeqRef.current) {
@@ -94,17 +110,12 @@ export function useCanvasViewport(
     if (!el) return;
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const mx = ev.clientX - rect.left;
-      const my = ev.clientY - rect.top;
-      const cur = vpRef.current;
-      const z = clampNum(cur.zoom * (ev.deltaY < 0 ? 1.12 : 0.89), 0.1, 5.0);
-      const ratio = z / cur.zoom;
-      setVp({ zoom: z, tx: mx - (mx - cur.tx) * ratio, ty: my - (my - cur.ty) * ratio });
+      if (ev.altKey && altWheelRef.current?.(ev.deltaY)) return;
+      applyWheelAt(el.getBoundingClientRect(), ev.clientX, ev.clientY, ev.deltaY);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [viewportRef]);
+  }, [viewportRef, pageId, applyWheelAt]);
 
   const toNorm = useCallback((clientX: number, clientY: number): [number, number] => {
     const rect = viewportRef.current!.getBoundingClientRect();
@@ -113,5 +124,5 @@ export function useCanvasViewport(
     return [clampNum(x, 0, 1), clampNum(y, 0, 1)];
   }, [viewportRef, natW, natH]);
 
-  return { natW, natH, setNatSize, vp, setVp, vpRef, spaceDown, toNorm };
+  return { natW, natH, setNatSize, vp, setVp, vpRef, spaceDown, toNorm, setZoom, fitToView, applyWheelAt };
 }

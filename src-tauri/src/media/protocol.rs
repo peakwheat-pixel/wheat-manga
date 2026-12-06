@@ -3,6 +3,7 @@ use tauri::Manager;
 
 use crate::media::fonts::read_custom_font_bytes;
 use crate::media::reader::{query_book_cover_page_id, read_clean, read_clean_or_raw, read_page_raw, MediaPayload};
+use crate::media::thumb::read_or_create_page_thumb;
 use crate::state::AppState;
 
 /// 解码单段 URI 百分比编码（支持中文自定义字体文件名），遇到非法编码或路径分隔符返回 None
@@ -34,6 +35,7 @@ fn percent_decode_segment(raw: &str) -> Option<String> {
 /// 处理 nm:// 受控二进制图片与外置字体协议：
 /// - nm://localhost/page/{page_id}/raw
 /// - nm://localhost/page/{page_id}/clean?v={updated_at}
+/// - nm://localhost/page/{page_id}/thumb
 /// - nm://localhost/book/{book_id}/cover
 /// - nm://localhost/font/{filename}
 pub fn handle_nm_protocol(
@@ -53,6 +55,7 @@ pub fn handle_nm_protocol(
     let (cache_ctl, result) = match segments.as_slice() {
         ["page", page_id, "raw"] => ("no-cache", read_page_raw(&state.db, page_id)),
         ["page", page_id, "clean"] => ("no-cache", read_clean_or_raw(&state.db, page_id)),
+        ["page", page_id, "thumb"] => ("public, max-age=3600", read_or_create_page_thumb(&state.db, page_id)),
         ["book", book_id, "cover"] => (
             "no-cache",
             query_book_cover_page_id(&state.db, book_id)

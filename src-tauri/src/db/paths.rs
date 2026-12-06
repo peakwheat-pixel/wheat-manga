@@ -13,6 +13,7 @@ pub struct AppPaths {
     pub db_file: PathBuf,
     pub backups_dir: PathBuf,
     pub clean_cache_dir: PathBuf,
+    pub thumb_cache_dir: PathBuf,
     pub models_dir: PathBuf,
     pub fonts_dir: PathBuf,
 }
@@ -40,6 +41,7 @@ impl AppPaths {
             db_file: root.join("library.sqlite"),
             backups_dir: root.join("backups"),
             clean_cache_dir: root.join("cache").join("clean"),
+            thumb_cache_dir: root.join("cache").join("thumb"),
             models_dir: root.join("models"),
             fonts_dir: root.join("fonts"),
             root,
@@ -54,6 +56,7 @@ impl AppPaths {
         fs::create_dir_all(&self.root)?;
         fs::create_dir_all(&self.backups_dir)?;
         fs::create_dir_all(&self.clean_cache_dir)?;
+        fs::create_dir_all(&self.thumb_cache_dir)?;
         fs::create_dir_all(&self.fonts_dir)?;
         for task in ["detector", "ocr", "inpaint", "upscale"] {
             fs::create_dir_all(self.models_dir.join(task))?;

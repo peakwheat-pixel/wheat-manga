@@ -1,9 +1,15 @@
+use std::path::PathBuf;
+
 use tauri::ipc::InvokeBody;
 use tauri::State;
 
 use crate::ai::registry::scan_models_dir;
 use crate::db::repo_settings;
 use crate::error::{AppError, AppResult};
+use crate::export::quick_file::{
+    percent_decode_header_path, read_import_text_file as read_text_file_safe, write_safe_file_bytes,
+    MAX_QUICK_EXPORT_BYTES, MAX_TEXT_EXCHANGE_BYTES,
+};
 use crate::export::{BeginExportInput, ExportResult, PdfTextRun};
 use crate::security::credentials;
 use crate::state::AppState;
@@ -154,4 +160,49 @@ pub fn delete_http_plugin_secret(model_id: String, task: Option<String>) -> AppR
         credentials::delete_secret(&credentials::http_plugin_account_scoped(&t, &id))?;
     }
     credentials::delete_secret(&credentials::http_plugin_account(&id))
+}
+
+/// 单页快捷 PNG 导出：仅允许原始二进制 IPC + URI 编码输出路径，复用 export_fs 来源防覆盖校验
+#[tauri::command]
+pub async fn write_exported_file_bytes(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> AppResult<usize> {
+    let raw_path = read_header(&request, "x-output-path")?;
+    let output_path = PathBuf::from(percent_decode_header_path(&raw_path)?);
+    let bytes = match request.body() {
+        InvokeBody::Raw(raw) => raw.clone(),
+        InvokeBody::Json(_) => {
+            return Err(AppError::Validation("单页导出仅允许原始二进制 IPC，禁止 JSON/Base64 传输".to_string()));
+        }
+    };
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        write_safe_file_bytes(&db, &output_path, &bytes, MAX_QUICK_EXPORT_BYTES)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn write_exported_text_file(
+    state: State<'_, AppState>,
+    output_path: String,
+    content: String,
+) -> AppResult<usize> {
+    let db = state.db.clone();
+    let dest = PathBuf::from(output_path);
+    tauri::async_runtime::spawn_blocking(move || {
+        write_safe_file_bytes(&db, &dest, content.as_bytes(), MAX_TEXT_EXCHANGE_BYTES)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn read_import_text_file(input_path: String) -> AppResult<String> {
+    let path = PathBuf::from(input_path);
+    tauri::async_runtime::spawn_blocking(move || read_text_file_safe(&path))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }

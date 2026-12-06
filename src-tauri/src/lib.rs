@@ -57,6 +57,12 @@ mod tests_phase4_export;
 mod tests_phase4_fixes;
 #[cfg(test)]
 mod tests_p0_workflow;
+#[cfg(test)]
+mod tests_p1_bookshelf;
+#[cfg(test)]
+mod tests_p1_b_features;
+#[cfg(test)]
+mod tests_p1_b_media;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -164,6 +170,21 @@ pub fn run() {
             commands::books::get_reading_state,
             commands::books::save_reading_state,
             commands::books::reveal_book_source,
+            commands::chapters::create_book,
+            commands::chapters::update_book_meta,
+            commands::chapters::batch_delete_books,
+            commands::chapters::list_book_chapters,
+            commands::chapters::import_chapter_to_book,
+            commands::chapters::rename_chapter,
+            commands::chapters::reorder_chapters,
+            commands::chapters::delete_chapter,
+            commands::chapters::list_tags,
+            commands::chapters::upsert_tag,
+            commands::chapters::delete_tag,
+            commands::chapters::get_or_create_quick_workspace,
+            commands::chapters::reset_quick_workspace,
+            commands::chapters::promote_quick_workspace,
+            commands::chapters::import_dropped_paths,
             commands::settings::get_app_info,
             commands::settings::scan_models,
             commands::settings::list_fonts,
@@ -190,6 +211,7 @@ pub fn run() {
             commands::pipeline::ocr_single_region,
             commands::pipeline::retranslate_region,
             commands::pipeline::release_vram,
+            commands::pipeline::restore_clean_brush,
             commands::pipeline::list_glossary_terms,
             commands::pipeline::upsert_glossary_term,
             commands::pipeline::delete_glossary_term,
@@ -215,6 +237,9 @@ pub fn run() {
             commands::export::cancel_export_session,
             commands::export::save_http_plugin_secret,
             commands::export::delete_http_plugin_secret,
+            commands::export::write_exported_file_bytes,
+            commands::export::write_exported_text_file,
+            commands::export::read_import_text_file,
         ])
         .run(tauri::generate_context!())
     {

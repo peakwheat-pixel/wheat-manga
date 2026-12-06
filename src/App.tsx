@@ -13,6 +13,7 @@ export default function App() {
   const [books, setBooks] = useState<BookSummary[]>([]);
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
   const [workbenchTargetPage, setWorkbenchTargetPage] = useState<{ bookId: string; pageIndex: number; seq: number } | null>(null);
+  const [readerTargetPage, setReaderTargetPage] = useState<{ bookId: string; pageIndex: number; seq: number } | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [toast, setToast] = useState<ToastItem | null>(null);
   const toastSeqRef = useRef(0);
@@ -39,14 +40,31 @@ export default function App() {
     void refreshAll();
   }, [refreshAll]);
 
-  const openWorkbench = (bookId: string) => {
+  const openWorkbench = (bookId: string, pageIndex?: number) => {
     setSelectedBookId(bookId);
+    if (typeof pageIndex === 'number') {
+      setWorkbenchTargetPage({ bookId, pageIndex, seq: Date.now() });
+    }
     setActiveTab('workbench');
   };
 
-  const openReader = (bookId: string) => {
+  const openReader = (bookId: string, pageIndex?: number) => {
     setSelectedBookId(bookId);
+    if (typeof pageIndex === 'number') {
+      setReaderTargetPage({ bookId, pageIndex, seq: Date.now() });
+    }
     setActiveTab('reader');
+  };
+
+  const openQuickWorkspace = async () => {
+    try {
+      const ws = await api.getOrCreateQuickWorkspace();
+      await refreshAll();
+      setSelectedBookId(ws.id);
+      setActiveTab('workbench');
+    } catch (err) {
+      notify('error', String(err));
+    }
   };
 
   const openWorkbenchAtPage = (bookId: string, pageIndex: number) => {
@@ -78,6 +96,7 @@ export default function App() {
           onRefreshBooks={refreshAll}
           onOpenWorkbench={openWorkbench}
           onOpenReader={openReader}
+          onOpenQuickWorkspace={openQuickWorkspace}
           onNotify={notify}
         />
       )}
@@ -88,6 +107,7 @@ export default function App() {
           targetPage={workbenchTargetPage}
           onConsumeTargetPage={() => setWorkbenchTargetPage(null)}
           onSelectBook={setSelectedBookId}
+          onRefreshBooks={refreshAll}
           onNotify={notify}
         />
       )}
@@ -95,6 +115,8 @@ export default function App() {
         <ReaderPage key={selectedBookId}
           books={books}
           selectedBookId={selectedBookId}
+          targetPage={readerTargetPage}
+          onConsumeTargetPage={() => setReaderTargetPage(null)}
           onSelectBook={setSelectedBookId}
           onOpenWorkbenchAtPage={openWorkbenchAtPage}
           onNotify={notify}

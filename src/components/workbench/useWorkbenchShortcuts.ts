@@ -65,6 +65,9 @@ export function useWorkbenchShortcuts({
       } else if (k === 'd' && !pageLocked && !blocked) {
         ev.preventDefault();
         onToolModeChange('draw');
+      } else if (k === 'r' && !pageLocked && !blocked) {
+        ev.preventDefault();
+        onToolModeChange('restore_brush');
       } else if (k === 'i') {
         ev.preventDefault();
         onToolModeChange('issue');

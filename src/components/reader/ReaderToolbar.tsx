@@ -12,10 +12,12 @@ import {
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
 import { canStepSpread } from '@/lib/readerLayout';
-import type { ReadingStateItem } from '@/lib/types';
+import type { ChapterSummary, ReadingStateItem } from '@/lib/types';
 
 interface ReaderToolbarProps {
   title: string;
+  chapters: ChapterSummary[];
+  activeChapterId: string | null;
   pageCount: number;
   pageIdx: number;
   state: ReadingStateItem;
@@ -39,7 +41,7 @@ interface ReaderToolbarProps {
 
 export function ReaderToolbar(props: ReaderToolbarProps) {
   const {
-    title, pageCount, pageIdx, state, bookmarks, showTranslated, coverSingle, pinMode,
+    title, chapters, activeChapterId, pageCount, pageIdx, state, bookmarks, showTranslated, coverSingle, pinMode,
     immersive, openIssueCount, onSaveState, onJumpToPage, onStepPage, onToggleBookmark,
     onToggleTranslated, onToggleCoverSingle, onTogglePinMode, onToggleImmersive, onOpenWorkbenchPage, onOpenExport,
   } = props;
@@ -58,6 +60,25 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
+        {chapters.length > 0 && (
+          <Select
+            className="h-8 max-w-44 text-xs"
+            value={activeChapterId ?? ''}
+            onChange={(e) => {
+              const ch = chapters.find((c) => c.id === e.target.value);
+              if (ch && ch.first_page_index != null) onJumpToPage(ch.first_page_index);
+            }}
+            aria-label="章节跳转"
+          >
+            <option value="">跳转章节 ({chapters.length})...</option>
+            {chapters.map((ch) => (
+              <option key={ch.id} value={ch.id} disabled={ch.first_page_index == null}>
+                {ch.title} ({ch.page_count}页)
+              </option>
+            ))}
+          </Select>
+        )}
+
         <Select
           className="h-8 text-xs"
           value={state.read_direction}

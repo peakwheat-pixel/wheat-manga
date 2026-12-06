@@ -8,7 +8,7 @@ use crate::error::{AppError, AppResult};
 use crate::media::{importer, reveal};
 use crate::state::AppState;
 
-fn normalize_import_opts(
+pub(crate) fn normalize_import_opts(
     db: &DbManager,
     language_hint: Option<String>,
     sfx_policy: Option<String>,
@@ -130,6 +130,23 @@ pub fn save_reading_state(
     repo_reading::save_reading_state(&state.db, reading_state)
 }
 
+fn reveal_by_source(source_type: &str, source_path: &str, rel_path: Option<&str>) -> AppResult<()> {
+    match (source_type, rel_path) {
+        ("folder", Some(rel)) => {
+            let mut target = PathBuf::from(source_path);
+            for comp in Path::new(rel).components() {
+                if let Component::Normal(seg) = comp {
+                    target.push(seg);
+                }
+            }
+            reveal::reveal_path(&target)
+        }
+        ("images", Some(rel)) => reveal::reveal_path(&PathBuf::from(rel)),
+        ("images", None) => Err(AppError::NotFound("散图集合没有可定位的页面".to_string())),
+        _ => reveal::reveal_path(&PathBuf::from(source_path)),
+    }
+}
+
 #[tauri::command]
 pub fn reveal_book_source(
     state: State<'_, AppState>,
@@ -140,30 +157,43 @@ pub fn reveal_book_source(
         .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
 
     if let Some(pid) = page_id {
-        let pages = repo_books::list_pages(&state.db, &book_id)?;
-        if let Some(page) = pages.into_iter().find(|p| p.id == pid) {
-            if book.source_type == "folder" {
-                let mut target = PathBuf::from(&book.source_path);
-                for comp in Path::new(&page.rel_path).components() {
-                    if let Component::Normal(seg) = comp {
-                        target.push(seg);
-                    }
-                }
-                return reveal::reveal_path(&target);
-            }
-            if book.source_type == "images" {
-                return reveal::reveal_path(&PathBuf::from(&page.rel_path));
-            }
+        let row: Option<(String, String, String)> = state.db.read(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT COALESCE(c.source_type, b.source_type), COALESCE(c.source_path, b.source_path), p.rel_path
+                 FROM pages p
+                 JOIN books b ON b.id = p.book_id
+                 LEFT JOIN chapters c ON c.id = p.chapter_id
+                 WHERE p.id = ?1 AND p.book_id = ?2 AND p.is_trashed = 0",
+                rusqlite::params![pid, book_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(AppError::from)
+        })?;
+        if let Some((stype, spath, rel)) = row {
+            return reveal_by_source(&stype, &spath, Some(&rel));
         }
+    }
+
+    if matches!(book.source_type.as_str(), "collection" | "quick") {
+        let chapters = crate::db::repo_chapters::list_book_chapters(&state.db, &book_id)?;
+        let Some(first_ch) = chapters.first() else {
+            return Err(AppError::NotFound("当前容器书/快速工作区尚未添加任何章节原图".to_string()));
+        };
+        if first_ch.source_type == "images" {
+            let pages = repo_books::list_pages(&state.db, &book_id)?;
+            let first_rel = pages.iter().find(|p| p.chapter_id.as_deref() == Some(first_ch.id.as_str())).map(|p| p.rel_path.as_str());
+            return reveal_by_source("images", &first_ch.source_path, first_rel);
+        }
+        return reveal_by_source(&first_ch.source_type, &first_ch.source_path, None);
     }
 
     if book.source_type == "images" {
         let pages = repo_books::list_pages(&state.db, &book_id)?;
-        if let Some(first) = pages.first() {
-            return reveal::reveal_path(&PathBuf::from(&first.rel_path));
-        }
-        return Err(AppError::NotFound("散图集合没有可定位的页面".to_string()));
+        let first_rel = pages.first().map(|p| p.rel_path.as_str());
+        return reveal_by_source("images", &book.source_path, first_rel);
     }
 
-    reveal::reveal_path(&PathBuf::from(&book.source_path))
+    reveal_by_source(&book.source_type, &book.source_path, None)
 }

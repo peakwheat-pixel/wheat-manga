@@ -1,3 +1,5 @@
+import type { BrushStrokePoint } from '@/lib/types';
+
 export type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 export const RESIZE_HANDLES: { dir: HandleDir; cls: string; cursor: string }[] = [
@@ -14,6 +16,7 @@ export const RESIZE_HANDLES: { dir: HandleDir; cls: string; cursor: string }[] =
 export type DragSession =
   | { kind: 'pan'; startX: number; startY: number; origTx: number; origTy: number }
   | { kind: 'draw'; sx: number; sy: number; cx: number; cy: number }
+  | { kind: 'brush'; points: BrushStrokePoint[] }
   | { kind: 'move'; id: string; startX: number; startY: number; orig: [number, number, number, number] }
   | { kind: 'resize'; id: string; dir: HandleDir; startX: number; startY: number; orig: [number, number, number, number] };
 

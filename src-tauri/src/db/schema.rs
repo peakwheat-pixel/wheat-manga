@@ -3,24 +3,40 @@ use rusqlite::{params, Connection};
 
 use crate::error::AppResult;
 
-/// 阶段 1 即定型的 SQLite v1 DDL（严格对齐 DB_SCHEMA.md）
+/// 阶段 1 即定型的 SQLite v1 DDL（已兼容 P1-A 章节/标签/容器书/快速工作区升级）
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS books (
-  id             TEXT PRIMARY KEY,
-  title          TEXT NOT NULL,
-  source_type    TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images')),
-  source_path    TEXT NOT NULL UNIQUE,
-  language_hint  TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko')),
-  page_count     INTEGER NOT NULL DEFAULT 0,
-  cover_page_id  TEXT,
-  sfx_policy     TEXT NOT NULL DEFAULT 'skip' CHECK (sfx_policy IN ('skip', 'translate')),
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
+  id                 TEXT PRIMARY KEY,
+  title              TEXT NOT NULL,
+  source_type        TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images', 'collection', 'quick')),
+  source_path        TEXT NOT NULL UNIQUE,
+  language_hint      TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko')),
+  page_count         INTEGER NOT NULL DEFAULT 0,
+  cover_page_id      TEXT,
+  sfx_policy         TEXT NOT NULL DEFAULT 'skip' CHECK (sfx_policy IN ('skip', 'translate')),
+  description        TEXT NOT NULL DEFAULT '',
+  is_quick_workspace INTEGER NOT NULL DEFAULT 0,
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chapters (
+  id          TEXT PRIMARY KEY,
+  book_id     TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  source_type TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images')),
+  source_path TEXT NOT NULL,
+  page_count  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chapters_book_order ON chapters(book_id, sort_order);
 
 CREATE TABLE IF NOT EXISTS pages (
   id                TEXT PRIMARY KEY,
   book_id           TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_id        TEXT REFERENCES chapters(id) ON DELETE CASCADE,
   page_index        INTEGER NOT NULL,
   rel_path          TEXT NOT NULL,
   width             INTEGER NOT NULL DEFAULT 0,
@@ -41,6 +57,21 @@ CREATE TABLE IF NOT EXISTS pages (
   UNIQUE(book_id, page_index)
 );
 CREATE INDEX IF NOT EXISTS idx_pages_book_status ON pages(book_id, status);
+CREATE INDEX IF NOT EXISTS idx_pages_chapter ON pages(chapter_id, page_index);
+
+CREATE TABLE IF NOT EXISTS tags (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  color      TEXT NOT NULL DEFAULT '#64748b',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS book_tags (
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  tag_id  TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY(book_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_book_tags_tag ON book_tags(tag_id);
 
 CREATE TABLE IF NOT EXISTS regions (
   id                  TEXT PRIMARY KEY,
@@ -132,6 +163,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 /// 初始化建表与幂等内置数据（3 套 Prompt 模板 + 默认非敏感设置）
 pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
+    super::schema_migrate::migrate_if_needed(conn)?;
     conn.execute_batch(SCHEMA_SQL)?;
     let now = Utc::now().to_rfc3339();
 
@@ -206,5 +238,6 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
         )?;
     }
 
+    super::schema_migrate::check_foreign_keys(conn)?;
     Ok(())
 }

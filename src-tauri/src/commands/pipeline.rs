@@ -4,12 +4,13 @@ use tauri::{AppHandle, State};
 
 use crate::ai::glossary;
 use crate::ai::registry::scan_models_dir;
-use crate::db::models::PromptTemplateItem;
+use crate::db::models::{PageItem, PromptTemplateItem};
 use crate::db::models_pipeline::{
     GlossaryTermItem, PipelineRunSummary, RegionItem, SaveGlossaryInput, SavePromptTemplateInput,
 };
 use crate::db::{repo_glossary, repo_regions};
 use crate::error::{AppError, AppResult};
+use crate::pipeline::brush_ops::{restore_clean_brush_sync, BrushStrokePoint};
 use crate::pipeline::orchestrator::{
     ocr_single_region as run_ocr_single_region, re_inpaint_single_region, resolve_llm_config,
     retranslate_single_region, run_book_pages, BookPipelineParams,
@@ -44,6 +45,7 @@ async fn execute_pipeline_run(
     state: &AppState,
     book_id: &str,
     only_page_id: Option<&str>,
+    page_indices: Option<&[usize]>,
     retry_failed_only: bool,
     only_branch: Option<OnlyBranch>,
     template_id: Option<&str>,
@@ -61,6 +63,7 @@ async fn execute_pipeline_run(
         BookPipelineParams {
             book_id,
             only_page_id,
+            page_indices,
             retry_failed_only,
             only_branch,
             template_id,
@@ -77,8 +80,22 @@ pub async fn run_book_pipeline(
     book_id: String,
     template_id: Option<String>,
     provider_id: Option<String>,
+    mode: Option<String>,
+    page_indices: Option<Vec<usize>>,
 ) -> AppResult<PipelineRunSummary> {
-    execute_pipeline_run(&app, &state, &book_id, None, false, None, template_id.as_deref(), provider_id.as_deref()).await
+    let branch = OnlyBranch::parse_mode(mode.as_deref())?;
+    execute_pipeline_run(
+        &app,
+        &state,
+        &book_id,
+        None,
+        page_indices.as_deref(),
+        false,
+        branch,
+        template_id.as_deref(),
+        provider_id.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -91,16 +108,13 @@ pub async fn run_page_pipeline(
     template_id: Option<String>,
     provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
-    let branch = match only_branch.as_deref() {
-        None | Some("") => None,
-        Some("inpaint") => Some(OnlyBranch::Inpaint),
-        Some(other) => return Err(AppError::Validation(format!("无效的分支参数 only_branch: {other}"))),
-    };
+    let branch = OnlyBranch::parse_mode(only_branch.as_deref())?;
     execute_pipeline_run(
         &app,
         &state,
         &book_id,
         Some(&page_id),
+        None,
         false,
         branch,
         template_id.as_deref(),
@@ -117,7 +131,18 @@ pub async fn retry_failed_pages(
     template_id: Option<String>,
     provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
-    execute_pipeline_run(&app, &state, &book_id, None, true, None, template_id.as_deref(), provider_id.as_deref()).await
+    execute_pipeline_run(
+        &app,
+        &state,
+        &book_id,
+        None,
+        None,
+        true,
+        None,
+        template_id.as_deref(),
+        provider_id.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -173,6 +198,20 @@ pub async fn release_vram(state: State<'_, AppState>) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || hub.release_vram())
         .await
         .map_err(|e| AppError::Channel(e.to_string()))
+}
+
+#[tauri::command]
+pub async fn restore_clean_brush(
+    state: State<'_, AppState>,
+    page_id: String,
+    strokes: Vec<BrushStrokePoint>,
+    radius_norm: f32,
+) -> AppResult<PageItem> {
+    let _guard = state.try_acquire_lock("还原笔刷", "执行擦除还原")?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || restore_clean_brush_sync(&db, &page_id, &strokes, radius_norm))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]

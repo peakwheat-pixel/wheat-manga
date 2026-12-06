@@ -260,7 +260,7 @@ pub fn import_images(
 
 const MAX_SCAN_DEPTH: usize = 32;
 
-fn collect_images_recursive(
+pub(crate) fn collect_images_recursive(
     dir: &Path,
     depth: usize,
     visited: &mut HashSet<PathBuf>,

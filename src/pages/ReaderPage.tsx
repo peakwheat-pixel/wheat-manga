@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, MapPin, Minimize2 } from 'lucide-react';
 import { ExportBookModal } from '@/components/export/ExportBookModal';
 import { ReaderPageView } from '@/components/reader/ReaderPageView';
@@ -12,6 +12,8 @@ import type { BookSummary, IssueKind } from '@/lib/types';
 interface ReaderPageProps {
   books: BookSummary[];
   selectedBookId: string | null;
+  targetPage?: { bookId: string; pageIndex: number; seq: number } | null;
+  onConsumeTargetPage?: () => void;
   onSelectBook: (bookId: string) => void;
   onOpenWorkbenchAtPage: (bookId: string, pageIndex: number) => void;
   onNotify: (kind: 'info' | 'error', text: string) => void;
@@ -20,6 +22,8 @@ interface ReaderPageProps {
 export function ReaderPage({
   books,
   selectedBookId,
+  targetPage,
+  onConsumeTargetPage,
   onSelectBook,
   onOpenWorkbenchAtPage,
   onNotify,
@@ -28,6 +32,12 @@ export function ReaderPage({
   const [pinKind, setPinKind] = useState<IssueKind>('typeset');
   const [pinNote, setPinNote] = useState('');
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
+
+  useEffect(() => {
+    if (!targetPage || targetPage.bookId !== selectedBookId || st.pages.length === 0 || !st.state) return;
+    st.jumpToPage(targetPage.pageIndex);
+    onConsumeTargetPage?.();
+  }, [targetPage?.seq, selectedBookId, st.pages.length, !!st.state, onConsumeTargetPage]);
 
   const handlePinAt = useCallback((pageId: string, pageIndex: number, posX: number, posY: number) => {
     st.setPendingPin({ pageId, pageIndex, posX, posY });
@@ -59,6 +69,8 @@ export function ReaderPage({
       {!st.immersive ? (
         <ReaderToolbar
           title={activeBook.title}
+          chapters={st.chapters}
+          activeChapterId={st.pages[st.pageIdx]?.chapter_id ?? null}
           pageCount={st.pages.length}
           pageIdx={st.pageIdx}
           state={st.state}

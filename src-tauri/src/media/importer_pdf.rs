@@ -10,14 +10,7 @@ use crate::error::{AppError, AppResult};
 use crate::media::importer::{normalize_path_str, webtoon_flag};
 use crate::media::pdf_raster::extract_pdf_page_raster;
 
-/// 只读导入 PDF 文档（逐页校验可完整提取整页位图，拒绝纯矢量或多图合成 PDF）
-pub fn import_pdf(
-    db: &DbManager,
-    pdf_path: &Path,
-    language_hint: String,
-    sfx_policy: String,
-) -> AppResult<BookSummary> {
-    let _source_guard = db.lock_source_commit();
+pub(crate) fn scan_pdf_source(db: &DbManager, pdf_path: &Path) -> AppResult<(String, String, Vec<NewPageInput>)> {
     db.paths().check_import_source(pdf_path)?;
     if !pdf_path.is_file() {
         return Err(AppError::Validation("所选 PDF 文件不存在".to_string()));
@@ -27,10 +20,8 @@ pub fn import_pdf(
     if page_map.is_empty() {
         return Err(AppError::Validation("PDF 文档不包含任何页面".to_string()));
     }
-
     let mut keys: Vec<u32> = page_map.keys().copied().collect();
     keys.sort_unstable();
-
     let mut pages = Vec::with_capacity(keys.len());
     for (idx, page_num) in keys.iter().enumerate() {
         let (_bytes, _mime, rw, rh) = extract_pdf_page_raster(&doc, page_map[page_num], *page_num)?;
@@ -44,19 +35,29 @@ pub fn import_pdf(
             is_webtoon_strip: webtoon_flag(w, h),
         });
     }
-
     let title = pdf_path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "未命名 PDF".to_string());
+    Ok((title, normalize_path_str(pdf_path), pages))
+}
 
+/// 只读导入 PDF 文档（逐页校验可完整提取整页位图，拒绝纯矢量或多图合成 PDF）
+pub fn import_pdf(
+    db: &DbManager,
+    pdf_path: &Path,
+    language_hint: String,
+    sfx_policy: String,
+) -> AppResult<BookSummary> {
+    let _source_guard = db.lock_source_commit();
+    let (title, source_path, pages) = scan_pdf_source(db, pdf_path)?;
     insert_scanned_book(
         db,
         NewBookInput {
             id: Uuid::new_v4().to_string(),
             title,
             source_type: "pdf".to_string(),
-            source_path: normalize_path_str(pdf_path),
+            source_path,
             language_hint,
             sfx_policy,
             pages,

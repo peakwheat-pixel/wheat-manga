@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -22,20 +22,32 @@ pub use crate::pipeline::region_ops::{
 pub struct BookPipelineParams<'a> {
     pub book_id: &'a str,
     pub only_page_id: Option<&'a str>,
+    pub page_indices: Option<&'a [usize]>,
     pub retry_failed_only: bool,
     pub only_branch: Option<OnlyBranch>,
     pub template_id: Option<&'a str>,
     pub provider_id: Option<&'a str>,
 }
 
-/// 筛选需要进入流水线的页面（纯函数便于单测覆盖：增量跳过 done、失败重跑涵盖中途中断页）
+/// 筛选需要进入流水线的页面（支持单页、指定页码范围不受 done 跳过限制、失败重试与整卷增量）
 pub(crate) fn select_target_pages(
     all_pages: &[PageItem],
     only_page_id: Option<&str>,
     retry_failed_only: bool,
+    page_indices: Option<&[usize]>,
+    _only_branch: Option<OnlyBranch>,
 ) -> (Vec<PageItem>, usize) {
     if let Some(pid) = only_page_id {
         let matched = all_pages.iter().filter(|p| p.id == pid).cloned().collect();
+        return (matched, 0);
+    }
+    if let Some(indices) = page_indices.filter(|v| !v.is_empty()) {
+        let wanted: HashSet<usize> = indices.iter().copied().collect();
+        let matched = all_pages
+            .iter()
+            .filter(|p| p.page_index >= 0 && wanted.contains(&(p.page_index as usize)))
+            .cloned()
+            .collect();
         return (matched, 0);
     }
     if retry_failed_only {
@@ -111,7 +123,13 @@ pub async fn run_book_pages(
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
-    let (pages, pre_skipped) = select_target_pages(&all_pages, params.only_page_id, params.retry_failed_only);
+    let (pages, pre_skipped) = select_target_pages(
+        &all_pages,
+        params.only_page_id,
+        params.retry_failed_only,
+        params.page_indices,
+        params.only_branch,
+    );
     let client = crate::security::endpoint::client()?;
 
     let cfg = PageRunConfig {
@@ -162,6 +180,8 @@ pub async fn run_book_pages(
         }
         // 整卷增量批翻遇到「已完成但底图缓存缺失」的页时仅补跑擦除分支，绝不覆盖译文
         let page_branch = if params.only_page_id.is_none()
+            && params.page_indices.is_none_or(|v| v.is_empty())
+            && params.only_branch.is_none()
             && !params.retry_failed_only
             && page.status == "done"
             && page.clean_file_missing

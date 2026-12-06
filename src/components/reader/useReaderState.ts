@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { clampPageIndex, stepSpreadIndex } from '@/lib/readerLayout';
 import { api } from '@/lib/tauri';
-import type { FontItem, IssueKind, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
+import type { ChapterSummary, FontItem, IssueKind, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
 
 function parseBookmarks(jsonStr: string): number[] {
   try {
@@ -19,6 +19,7 @@ export function useReaderState(
   onNotify: (kind: 'info' | 'error', text: string) => void,
 ) {
   const [pages, setPages] = useState<PageItem[]>([]);
+  const [chapters, setChapters] = useState<ChapterSummary[]>([]);
   const [state, setState] = useState<ReadingStateItem | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>([]);
   const [issues, setIssues] = useState<IssueMarkerItem[]>([]);
@@ -54,6 +55,7 @@ export function useReaderState(
     setPinMode(false);
     if (!selectedBookId) {
       setPages([]);
+      setChapters([]);
       setState(null);
       setIssues([]);
       return;
@@ -61,12 +63,14 @@ export function useReaderState(
     const targetBookId = selectedBookId;
     Promise.all([
       api.listBookPages(targetBookId),
+      api.listBookChapters(targetBookId),
       api.getReadingState(targetBookId),
       api.listIssueMarkers(targetBookId),
     ])
-      .then(([pList, rState, iss]) => {
+      .then(([pList, cList, rState, iss]) => {
         if (cancelled || activeBookRef.current !== targetBookId) return;
         setPages(pList);
+        setChapters(cList);
         setState(rState);
         setIssues(iss);
       })
@@ -204,7 +208,7 @@ export function useReaderState(
   }, [pages.length, saveState]);
 
   return {
-    pages, state, fonts, issues, regionsMap, pageIdx, bookmarks,
+    pages, chapters, state, fonts, issues, regionsMap, pageIdx, bookmarks,
     showTranslated, immersive, coverSingle, jumpTarget, pinMode, pendingPin, exportOpen,
     setShowTranslated, setImmersive, setCoverSingle, setPinMode, setPendingPin, setExportOpen,
     saveState, ensurePageRegions, toggleBookmark, stepPage, jumpToPage, submitPinIssue,

@@ -175,25 +175,39 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
         ));
     }
 
-    let (books, page_sources) = db.read(|conn| {
+    let (books, chapters, page_sources) = db.read(|conn| {
         let mut b_stmt = conn.prepare("SELECT source_type, source_path FROM books")?;
         let books = b_stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut c_stmt = conn.prepare(
+            "SELECT source_type, source_path FROM chapters WHERE source_type IN ('folder', 'zip', 'cbz', 'pdf')",
+        )?;
+        let chapters = c_stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
         let mut p_stmt = conn.prepare(
-            "SELECT b.source_type, b.source_path, p.rel_path
+            "SELECT COALESCE(c.source_type, b.source_type),
+                    COALESCE(c.source_path, b.source_path),
+                    p.rel_path
              FROM pages p
-             JOIN books b ON b.id = p.book_id",
+             JOIN books b ON b.id = p.book_id
+             LEFT JOIN chapters c ON c.id = p.chapter_id",
         )?;
         let pages = p_stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((books, pages))
+        Ok((books, chapters, pages))
     })?;
 
-    for (src_type, src_path) in books {
-        if src_type == "images" || src_path.starts_with("images://") {
+    for (src_type, src_path) in books.into_iter().chain(chapters) {
+        if matches!(src_type.as_str(), "images" | "collection" | "quick")
+            || src_path.starts_with("images://")
+            || src_path.starts_with("collection://")
+            || src_path.starts_with("quick://")
+        {
             continue;
         }
         if matches_protected_source(Path::new(&src_path), &target_key, target_id, target_is_network)? {

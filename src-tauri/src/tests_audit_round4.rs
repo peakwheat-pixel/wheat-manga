@@ -198,6 +198,6 @@ fn test_r4_join_error_panic_e2e_and_partial_missing_translation() {
     assert!(p_after.error_message.as_deref().is_some_and(|m| m.contains("漏翻")));
     assert_eq!(get_region(&db, &regs[0].id).unwrap().unwrap().translated_text, "甲");
     assert_eq!(get_region(&db, &regs[1].id).unwrap().unwrap().translated_text, "");
-    let (retry_list, _) = select_target_pages(&[p_after], None, true);
+    let (retry_list, _) = select_target_pages(&[p_after], None, true, None, None);
     assert_eq!(retry_list.len(), 1);
 }

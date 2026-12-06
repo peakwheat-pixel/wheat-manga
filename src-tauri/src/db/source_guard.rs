@@ -105,6 +105,17 @@ impl AppPaths {
         Ok(dir)
     }
 
+    pub(crate) fn checked_book_thumb_cache(&self, book_id: &str) -> AppResult<PathBuf> {
+        if !valid_id(book_id) {
+            return Err(AppError::Validation("非法书籍 ID".into()));
+        }
+        let dir = self.thumb_cache_dir.join(book_id);
+        for p in [&self.root.join("cache"), &self.thumb_cache_dir, &dir] {
+            plain_entry(p)?;
+        }
+        Ok(dir)
+    }
+
     pub fn checked_clean_target(&self, book_id: &str, page_id: &str) -> AppResult<PathBuf> {
         if !valid_id(page_id) {
             return Err(AppError::Validation("非法页面 ID".into()));
@@ -120,12 +131,31 @@ impl AppPaths {
         plain_entry(&dest)?;
         Ok(dest)
     }
+
+    pub fn checked_thumb_target(&self, book_id: &str, page_id: &str) -> AppResult<PathBuf> {
+        if !valid_id(page_id) {
+            return Err(AppError::Validation("非法页面 ID".into()));
+        }
+        let dir = self.checked_book_thumb_cache(book_id)?;
+        fs::create_dir_all(&dir)?;
+        self.checked_book_thumb_cache(book_id)?;
+        let canonical = fs::canonicalize(&dir)?;
+        if canonical.parent() != Some(fs::canonicalize(&self.thumb_cache_dir)?.as_path()) {
+            return Err(AppError::Validation("缩略图缓存目录越界".into()));
+        }
+        let dest = canonical.join(format!("{page_id}.jpg"));
+        plain_entry(&dest)?;
+        Ok(dest)
+    }
 }
 
 // 先只比较数据库中的路径。未经确认的备份来源（尤其是 UNC）不能触发任何文件访问。
 pub(super) fn sources(conn: &Connection) -> AppResult<HashSet<PathBuf>> {
     let mut stmt = conn.prepare(
-        "SELECT b.source_type,b.source_path,p.rel_path FROM books b LEFT JOIN pages p ON p.book_id=b.id",
+        "SELECT COALESCE(c.source_type, b.source_type), COALESCE(c.source_path, b.source_path), p.rel_path
+         FROM books b
+         LEFT JOIN pages p ON p.book_id = b.id
+         LEFT JOIN chapters c ON c.id = p.chapter_id",
     )?;
     let mut rows = stmt.query([])?;
     let mut out = HashSet::new();
@@ -143,11 +173,18 @@ pub(super) fn sources(conn: &Connection) -> AppResult<HashSet<PathBuf>> {
                 }
                 out.insert(root.join(p));
             }
-            ("images", None) => (),
+            ("images" | "collection" | "quick", None) => (),
             _ => {
                 out.insert(root);
             }
         }
+    }
+    let mut cstmt = conn.prepare(
+        "SELECT source_path FROM chapters WHERE source_type IN ('folder', 'zip', 'cbz', 'pdf')",
+    )?;
+    let mut crows = cstmt.query([])?;
+    while let Some(r) = crows.next()? {
+        out.insert(PathBuf::from(r.get::<_, String>(0)?));
     }
     Ok(out)
 }

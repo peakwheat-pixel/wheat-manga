@@ -4,6 +4,7 @@ pub mod pdf_builder;
 pub mod pdf_font;
 pub mod pdf_text;
 pub mod pdf_writer;
+pub mod quick_file;
 pub mod session;
 pub mod session_state;
 pub mod types;

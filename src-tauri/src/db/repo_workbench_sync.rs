@@ -23,34 +23,35 @@ pub fn set_page_locked(db: &DbManager, page_id: String, locked: bool) -> AppResu
             return Err(AppError::NotFound("目标页面不存在".to_string()));
         }
         conn.query_row(
-            "SELECT id, book_id, page_index, rel_path, width, height, is_webtoon_strip,
+            "SELECT id, book_id, chapter_id, page_index, rel_path, width, height, is_webtoon_strip,
                     status, translate_status, inpaint_status, error_stage, error_message,
                     page_locked, is_trashed, clean_image_path, updated_at
              FROM pages WHERE id = ?1",
             params![pid],
             |row| {
-                let clean: Option<String> = row.get(14)?;
+                let clean: Option<String> = row.get(15)?;
                 let missing = clean
                     .as_deref()
                     .is_some_and(|r| !paths.resolve_clean_image(r).is_some_and(|a| a.is_file()));
                 Ok(PageItem {
                     id: row.get(0)?,
                     book_id: row.get(1)?,
-                    page_index: row.get(2)?,
-                    rel_path: row.get(3)?,
-                    width: row.get(4)?,
-                    height: row.get(5)?,
-                    is_webtoon_strip: row.get::<_, i64>(6)? != 0,
-                    status: row.get(7)?,
-                    translate_status: row.get(8)?,
-                    inpaint_status: row.get(9)?,
-                    error_stage: row.get(10)?,
-                    error_message: row.get(11)?,
-                    page_locked: row.get::<_, i64>(12)? != 0,
-                    is_trashed: row.get::<_, i64>(13)? != 0,
+                    chapter_id: row.get(2)?,
+                    page_index: row.get(3)?,
+                    rel_path: row.get(4)?,
+                    width: row.get(5)?,
+                    height: row.get(6)?,
+                    is_webtoon_strip: row.get::<_, i64>(7)? != 0,
+                    status: row.get(8)?,
+                    translate_status: row.get(9)?,
+                    inpaint_status: row.get(10)?,
+                    error_stage: row.get(11)?,
+                    error_message: row.get(12)?,
+                    page_locked: row.get::<_, i64>(13)? != 0,
+                    is_trashed: row.get::<_, i64>(14)? != 0,
                     clean_image_path: clean,
                     clean_file_missing: missing,
-                    updated_at: row.get(15)?,
+                    updated_at: row.get(16)?,
                 })
             },
         )

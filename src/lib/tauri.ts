@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
+import { bookshelfApi } from './tauri_bookshelf';
 import type {
   AppInfo,
   BackupEntry,
   BeginExportInput,
   BookSummary,
+  BrushStrokePoint,
   CreateIssueMarkerInput,
   CreateRegionInput,
   ExportResult,
@@ -15,6 +17,7 @@ import type {
   ModelPluginInfo,
   PageItem,
   PdfTextRun,
+  PipelineMode,
   PipelineRunSummary,
   PromptTemplateItem,
   ProviderConfig,
@@ -45,6 +48,10 @@ export function nmPageCleanUrl(pageId: string, updatedAt: string): string {
   return nmUrl(`/page/${encodeURIComponent(pageId)}/clean?v=${encodeURIComponent(updatedAt)}`);
 }
 
+export function nmPageThumbUrl(pageId: string): string {
+  return nmUrl(`/page/${encodeURIComponent(pageId)}/thumb`);
+}
+
 export function nmBookCoverUrl(bookId: string): string {
   return nmUrl(`/book/${encodeURIComponent(bookId)}/cover`);
 }
@@ -54,6 +61,7 @@ export function nmCustomFontUrl(filename: string): string {
 }
 
 export const api = {
+  ...bookshelfApi,
   listBooks: () => invoke<BookSummary[]>('list_books'),
   importFolder: (path: string, languageHint?: LanguageHint, sfxPolicy?: SfxPolicy) =>
     invoke<BookSummary>('import_book_folder', {
@@ -120,18 +128,26 @@ export const api = {
     invoke<void>('open_app_subdir', { kind }),
 
   listPageRegions: (pageId: string) => invoke<RegionItem[]>('list_page_regions', { pageId }),
-  runBookPipeline: (bookId: string, templateId?: string, providerId?: string) =>
+  runBookPipeline: (
+    bookId: string,
+    templateId?: string,
+    providerId?: string,
+    mode?: PipelineMode,
+    pageIndices?: number[] | null,
+  ) =>
     invoke<PipelineRunSummary>('run_book_pipeline', {
       bookId,
       templateId: templateId ?? null,
       providerId: providerId ?? null,
+      mode: mode ?? null,
+      pageIndices: pageIndices ?? null,
     }),
   runPagePipeline: (
     bookId: string,
     pageId: string,
     templateId?: string,
     providerId?: string,
-    onlyBranch?: 'inpaint',
+    onlyBranch?: PipelineMode,
   ) =>
     invoke<PipelineRunSummary>('run_page_pipeline', {
       bookId,
@@ -158,6 +174,8 @@ export const api = {
       providerId: providerId ?? null,
     }),
   releaseVram: () => invoke<void>('release_vram'),
+  restoreCleanBrush: (pageId: string, strokes: BrushStrokePoint[], radiusNorm: number) =>
+    invoke<PageItem>('restore_clean_brush', { pageId, strokes, radiusNorm }),
   listGlossaryTerms: (bookId?: string) =>
     invoke<GlossaryTermItem[]>('list_glossary_terms', { bookId: bookId ?? null }),
   upsertGlossaryTerm: (input: SaveGlossaryInput) =>
@@ -239,4 +257,14 @@ export const api = {
     invoke<void>('save_http_plugin_secret', { modelId, apiKey, task: task ?? null }),
   deleteHttpPluginSecret: (modelId: string, task?: string) =>
     invoke<void>('delete_http_plugin_secret', { modelId, task: task ?? null }),
+  writeExportedFileBytes: (outputPath: string, bytes: Uint8Array) =>
+    invoke<number>('write_exported_file_bytes', bytes, {
+      headers: {
+        'x-output-path': encodeURIComponent(outputPath),
+      },
+    }),
+  writeExportedTextFile: (outputPath: string, content: string) =>
+    invoke<number>('write_exported_text_file', { outputPath, content }),
+  readImportTextFile: (inputPath: string) =>
+    invoke<string>('read_import_text_file', { inputPath }),
 };

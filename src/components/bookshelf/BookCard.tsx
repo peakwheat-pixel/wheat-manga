@@ -1,20 +1,21 @@
-import { BookOpen, Download, FolderSearch, Sparkles, Trash2 } from 'lucide-react';
+import { BookOpen, CheckSquare, FolderOpen, Layers, Pencil, Sparkles, Square, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
-import { Select } from '@/components/ui/Input';
 import { nmBookCoverUrl } from '@/lib/tauri';
-import type { BookSummary, LanguageHint, SfxPolicy } from '@/lib/types';
+import type { BookSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 interface BookCardProps {
   book: BookSummary;
   index: number;
+  batchMode: boolean;
+  checked: boolean;
+  onToggleChecked: (bookId: string) => void;
+  onOpenDetail: (book: BookSummary) => void;
   onOpenWorkbench: (bookId: string) => void;
   onOpenReader: (bookId: string) => void;
-  onUpdateOptions: (bookId: string, languageHint: LanguageHint, sfxPolicy: SfxPolicy) => void;
-  onRevealSource: (bookId: string) => void;
-  onExportBook: (book: BookSummary) => void;
+  onEditBook: (book: BookSummary) => void;
   onRequestDelete: (book: BookSummary) => void;
 }
 
@@ -24,19 +25,23 @@ const SOURCE_LABELS: Record<BookSummary['source_type'], string> = {
   cbz: 'CBZ',
   pdf: 'PDF',
   images: '散图集',
+  collection: '多章节',
+  quick: '快速区',
 };
 
 export function BookCard({
   book,
   index,
+  batchMode,
+  checked,
+  onToggleChecked,
+  onOpenDetail,
   onOpenWorkbench,
   onOpenReader,
-  onUpdateOptions,
-  onRevealSource,
-  onExportBook,
+  onEditBook,
   onRequestDelete,
 }: BookCardProps) {
-  const coverSrc = nmBookCoverUrl(book.id);
+  const coverSrc = book.cover_page_id ? nmBookCoverUrl(book.id) : null;
   const totalPages = Math.max(0, book.page_count);
   const donePages = Math.max(0, Math.min(book.done_count, totalPages));
   const progressPct = totalPages > 0 ? Math.round((donePages / totalPages) * 100) : 0;
@@ -45,37 +50,73 @@ export function BookCard({
     <Card
       className={cn(
         'flex flex-col overflow-hidden transition-shadow hover:shadow-md',
+        checked && 'ring-2 ring-[var(--accent)]',
         index >= 12 && 'shelf-card-deferred',
       )}
     >
-      <div className="relative aspect-[3/4] w-full overflow-hidden bg-[var(--surface-muted)]">
-        <img
-          src={coverSrc}
-          alt={book.title}
-          loading={index < 8 ? 'eager' : 'lazy'}
-          decoding="async"
-          className="h-full w-full object-cover"
-        />
-        <div className="absolute top-2 left-2 flex gap-1.5">
+      <div
+        onClick={() => (batchMode ? onToggleChecked(book.id) : onOpenDetail(book))}
+        className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden bg-[var(--surface-muted)]"
+        title={batchMode ? '点击勾选/取消' : '点击查看书籍详情与章节'}
+      >
+        {coverSrc ? (
+          <img
+            src={coverSrc}
+            alt={book.title}
+            loading={index < 8 ? 'eager' : 'lazy'}
+            decoding="async"
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[var(--ink-muted)]">
+            <Layers className="h-8 w-8 opacity-60" />
+            <span>暂无页面（点击添加章节）</span>
+          </div>
+        )}
+
+        <div className="absolute top-2 left-2 flex flex-wrap gap-1">
           <Badge tone="neutral">{SOURCE_LABELS[book.source_type]}</Badge>
           <Badge tone="accent">{book.page_count} 页</Badge>
+          {book.chapter_count > 0 && <Badge tone="neutral">{book.chapter_count} 章</Badge>}
         </div>
-        {book.failed_count > 0 && (
+
+        {batchMode ? (
+          <div className="absolute top-2 right-2 rounded bg-[var(--surface)]/90 p-1 shadow">
+            {checked ? <CheckSquare className="h-4 w-4 text-[var(--accent)]" /> : <Square className="h-4 w-4 text-[var(--ink-muted)]" />}
+          </div>
+        ) : book.failed_count > 0 ? (
           <div className="absolute top-2 right-2">
             <Badge tone="danger">失败 {book.failed_count} 页</Badge>
           </div>
-        )}
+        ) : null}
       </div>
 
-      <div className="flex flex-1 flex-col gap-3 p-3.5">
-        <div>
-          <h3 className="line-clamp-1 text-sm font-semibold text-[var(--ink)]" title={book.title}>
+      <div className="flex flex-1 flex-col gap-2.5 p-3.5">
+        <div onClick={() => onOpenDetail(book)} className="cursor-pointer">
+          <h3 className="line-clamp-1 text-sm font-semibold text-[var(--ink)] hover:text-[var(--accent)]" title={book.title}>
             {book.title}
           </h3>
           <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]" title={book.source_path}>
-            {book.source_path}
+            {book.description || book.source_path}
           </p>
         </div>
+
+        {book.tags.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {book.tags.slice(0, 4).map((t) => (
+              <span
+                key={t.id}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
+                {t.name}
+              </span>
+            ))}
+            {book.tags.length > 4 && (
+              <span className="text-[11px] text-[var(--ink-muted)]">+{book.tags.length - 4}</span>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
@@ -93,33 +134,8 @@ export function BookCard({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5">
-          <Select
-            className="h-8 text-xs"
-            value={book.language_hint}
-            onChange={(e) =>
-              onUpdateOptions(book.id, e.target.value as LanguageHint, book.sfx_policy)
-            }
-          >
-            <option value="auto">自动</option>
-            <option value="ja">日语</option>
-            <option value="ko">韩语</option>
-          </Select>
-
-          <Select
-            className="h-8 text-xs"
-            value={book.sfx_policy}
-            onChange={(e) =>
-              onUpdateOptions(book.id, book.language_hint, e.target.value as SfxPolicy)
-            }
-          >
-            <option value="skip">跳过拟声词</option>
-            <option value="translate">翻译拟声词</option>
-          </Select>
-        </div>
-
-        <div className="mt-auto flex items-center justify-between gap-1.5 border-t border-[var(--border)] pt-2.5">
-          <div className="flex gap-1.5">
+        <div className="mt-auto flex items-center justify-between gap-1 border-t border-[var(--border)] pt-2.5">
+          <div className="flex gap-1">
             <Button size="sm" variant="primary" onClick={() => onOpenWorkbench(book.id)}>
               <Sparkles className="h-3.5 w-3.5" />
               工作台
@@ -129,22 +145,12 @@ export function BookCard({
               阅读
             </Button>
           </div>
-          <div className="flex gap-1">
-            <Button
-              size="icon"
-              variant="ghost"
-              title="所见即所得导出 (ZIP / PDF)"
-              onClick={() => onExportBook(book)}
-            >
-              <Download className="h-4 w-4" />
+          <div className="flex gap-0.5">
+            <Button size="icon" variant="ghost" title="详情与章节" onClick={() => onOpenDetail(book)}>
+              <FolderOpen className="h-4 w-4" />
             </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              title="打开原图所在文件夹"
-              onClick={() => onRevealSource(book.id)}
-            >
-              <FolderSearch className="h-4 w-4" />
+            <Button size="icon" variant="ghost" title="编辑信息" onClick={() => onEditBook(book)}>
+              <Pencil className="h-4 w-4" />
             </Button>
             <Button
               size="icon"

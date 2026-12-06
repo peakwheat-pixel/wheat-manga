@@ -63,9 +63,13 @@ struct PageSourceRow {
 fn query_page_source(db: &DbManager, page_id: &str) -> AppResult<PageSourceRow> {
     db.read(|conn| {
         conn.query_row(
-            "SELECT b.source_type, b.source_path, p.rel_path, p.clean_image_path
+            "SELECT COALESCE(c.source_type, b.source_type),
+                    COALESCE(c.source_path, b.source_path),
+                    p.rel_path,
+                    p.clean_image_path
              FROM pages p
              JOIN books b ON b.id = p.book_id
+             LEFT JOIN chapters c ON c.id = p.chapter_id
              WHERE p.id = ?1 AND p.is_trashed = 0",
             params![page_id],
             |row| {

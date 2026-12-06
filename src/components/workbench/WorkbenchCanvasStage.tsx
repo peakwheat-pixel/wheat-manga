@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
+import { BrushOverlaySvg } from '@/components/workbench/BrushOverlaySvg';
 import {
   clampNum,
   computeResizedBox,
@@ -8,23 +9,28 @@ import {
   type HandleDir,
 } from '@/components/workbench/canvasGeometry';
 import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
-import { useCanvasViewport } from '@/components/workbench/useCanvasViewport';
-import type { FontItem, IssueMarkerItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
+import type { BrushStrokePoint, FontItem, IssueMarkerItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
 import { currentActivity } from '@/lib/workbenchActivity';
 import { cn } from '@/lib/utils';
 
 interface WorkbenchCanvasStageProps {
-  pageId: string;
+  viewportRef: React.RefObject<HTMLDivElement | null>;
+  natW: number;
+  natH: number;
+  setNatSize: (size: { w: number; h: number }) => void;
+  vp: { zoom: number; tx: number; ty: number };
+  setVp: React.Dispatch<React.SetStateAction<{ zoom: number; tx: number; ty: number }>>;
+  vpRef: React.RefObject<{ zoom: number; tx: number; ty: number }>;
+  spaceDown: boolean;
+  toNorm: (clientX: number, clientY: number) => [number, number];
   imageSrc: string;
-  pageWidth: number;
-  pageHeight: number;
   regions: RegionItem[];
   issues: IssueMarkerItem[];
   fonts: FontItem[];
   toolMode: WorkbenchToolMode;
+  brushRadiusNorm: number;
   selectedRegionIds: string[];
   focusedIssueId: string | null;
-  focusPoint: { pageId: string; x: number; y: number; seq: number } | null;
   pageLocked: boolean;
   running: boolean;
   showText: boolean;
@@ -33,29 +39,28 @@ interface WorkbenchCanvasStageProps {
   onSelectRegions: (ids: string[]) => void;
   onCommitRegionBox: (id: string, bbox: [number, number, number, number]) => void;
   onCreateRegionBox: (bbox: [number, number, number, number]) => void;
+  onCommitBrushStroke: (points: BrushStrokePoint[], radiusNorm: number) => void;
   onPinIssueAt: (nx: number, ny: number) => void;
   onFocusIssue: (issue: IssueMarkerItem) => void;
   onContextMenuAt: (clientX: number, clientY: number, nx: number, ny: number, region: RegionItem | null) => void;
-  onZoomChange?: (zoom: number, actions: { setZoom: (z: number) => void; fit: () => void }) => void;
 }
 
 export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
   const {
-    pageId, imageSrc, pageWidth, pageHeight, regions, issues, fonts, toolMode,
-    selectedRegionIds, focusedIssueId, focusPoint, pageLocked, running, showText,
+    viewportRef, natW, natH, setNatSize, vp, setVp, vpRef, spaceDown, toNorm,
+    imageSrc, regions, issues, fonts, toolMode, brushRadiusNorm,
+    selectedRegionIds, focusedIssueId, pageLocked, running, showText,
     showBoxes, showIssues, onSelectRegions, onCommitRegionBox, onCreateRegionBox,
-    onPinIssueAt, onFocusIssue, onContextMenuAt, onZoomChange,
+    onCommitBrushStroke, onPinIssueAt, onFocusIssue, onContextMenuAt,
   } = props;
 
-  const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragSession | null>(null);
   const [draftBox, setDraftBox] = useState<{ id: string; box: [number, number, number, number] } | null>(null);
   const [drawBox, setDrawBox] = useState<[number, number, number, number] | null>(null);
+  const [brushStroke, setBrushStroke] = useState<BrushStrokePoint[] | null>(null);
+  const [hoverNorm, setHoverNorm] = useState<BrushStrokePoint | null>(null);
   const editDisabled = pageLocked || running;
 
-  const { natW, natH, setNatSize, vp, setVp, vpRef, spaceDown, toNorm } = useCanvasViewport(
-    viewportRef, pageId, pageWidth, pageHeight, focusPoint, onZoomChange,
-  );
   const effectiveRegions = useMemo(() => {
     if (!draftBox) return regions;
     return regions.map((r) =>
@@ -64,6 +69,8 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
         : r,
     );
   }, [regions, draftBox]);
+
+  const brushRadiusPx = Math.max(2, brushRadiusNorm * Math.max(natW, natH));
 
   const onStagePointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button === 1 || (ev.button === 0 && spaceDown)) {
@@ -84,10 +91,24 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       setDrawBox([nx, ny, 0, 0]);
       return;
     }
+    if (toolMode === 'restore_brush' && !editDisabled) {
+      ev.currentTarget.setPointerCapture(ev.pointerId);
+      const pts: BrushStrokePoint[] = [{ x: nx, y: ny }];
+      dragRef.current = { kind: 'brush', points: pts };
+      setBrushStroke(pts);
+      return;
+    }
     onSelectRegions([]);
   };
 
   const onStagePointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (toolMode === 'restore_brush' && !spaceDown && !editDisabled) {
+      const [hx, hy] = toNorm(ev.clientX, ev.clientY);
+      setHoverNorm({ x: hx, y: hy });
+    } else if (hoverNorm) {
+      setHoverNorm(null);
+    }
+
     const d = dragRef.current;
     if (!d) return;
     if (d.kind === 'pan') {
@@ -99,6 +120,16 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       d.cx = nx;
       d.cy = ny;
       setDrawBox([Math.min(d.sx, nx), Math.min(d.sy, ny), Math.abs(nx - d.sx), Math.abs(ny - d.sy)]);
+      return;
+    }
+    if (d.kind === 'brush') {
+      const [nx, ny] = toNorm(ev.clientX, ev.clientY);
+      const last = d.points[d.points.length - 1];
+      const step = Math.hypot((nx - last.x) * natW, (ny - last.y) * natH);
+      if (step >= 1.5) {
+        d.points.push({ x: nx, y: ny });
+        setBrushStroke([...d.points]);
+      }
       return;
     }
     const dx = (ev.clientX - d.startX) / (natW * vpRef.current.zoom);
@@ -123,6 +154,12 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       const box = drawBox;
       setDrawBox(null);
       if (box && box[2] >= 0.01 && box[3] >= 0.01) onCreateRegionBox(box);
+      return;
+    }
+    if (d.kind === 'brush') {
+      const points = d.points;
+      setBrushStroke(null);
+      if (points.length > 0) onCommitBrushStroke(points, brushRadiusNorm);
       return;
     }
     if ((d.kind === 'move' || d.kind === 'resize') && draftBox && draftBox.id === d.id) {
@@ -150,11 +187,18 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       : { kind: 'move', id: r.id, startX: ev.clientX, startY: ev.clientY, orig };
   };
 
+  const cursorClass = spaceDown
+    ? 'cursor-grab'
+    : toolMode === 'restore_brush' && !editDisabled
+      ? 'cursor-none'
+      : toolMode === 'draw' || toolMode === 'issue'
+        ? 'cursor-crosshair'
+        : 'cursor-default';
+
   return (
     <div
       ref={viewportRef}
       onPointerDownCapture={(ev) => {
-        // pointerdown 先于浏览器默认失焦。先提交属性草稿，避免切换选框卸载输入框。
         const field = document.activeElement;
         if (field instanceof HTMLElement && field.matches('textarea, input, select')) field.blur();
         if (currentActivity() === 'saving') ev.stopPropagation();
@@ -163,6 +207,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       onPointerMove={onStagePointerMove}
       onPointerUp={onStagePointerUp}
       onPointerCancel={onStagePointerUp}
+      onPointerLeave={() => setHoverNorm(null)}
       onContextMenu={(ev) => {
         ev.preventDefault();
         const [nx, ny] = toNorm(ev.clientX, ev.clientY);
@@ -170,10 +215,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
         if (hit && !selectedRegionIds.includes(hit.id)) onSelectRegions([hit.id]);
         onContextMenuAt(ev.clientX, ev.clientY, nx, ny, hit);
       }}
-      className={cn(
-        'relative flex-1 overflow-hidden rounded-lg bg-slate-900/10 select-none touch-none',
-        spaceDown ? 'cursor-grab' : toolMode === 'draw' || toolMode === 'issue' ? 'cursor-crosshair' : 'cursor-default',
-      )}
+      className={cn('relative min-h-0 flex-1 overflow-hidden rounded-lg bg-slate-900/10 select-none touch-none', cursorClass)}
     >
       <div
         style={{ width: natW, height: natH, transform: `translate3d(${vp.tx}px, ${vp.ty}px, 0) scale(${vp.zoom})`, transformOrigin: '0 0', willChange: 'transform' }}
@@ -203,7 +245,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
               className={cn(
                 'absolute border-2 transition-colors',
                 sel ? 'border-amber-500 bg-amber-400/15 z-10' : 'border-blue-500/75 bg-blue-500/10 hover:border-blue-400',
-                !editDisabled && !r.region_locked && toolMode === 'select' ? 'cursor-move' : 'cursor-pointer',
+                toolMode === 'restore_brush' ? 'pointer-events-none' : (!editDisabled && !r.region_locked && toolMode === 'select' ? 'cursor-move' : 'cursor-pointer'),
               )}
             >
               <span className={cn('inline-flex items-center gap-0.5 px-1 text-[11px] font-bold text-white', sel ? 'bg-amber-500' : 'bg-blue-600')}>
@@ -220,6 +262,15 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
         {drawBox && (
           <div style={{ left: `${drawBox[0] * 100}%`, top: `${drawBox[1] * 100}%`, width: `${drawBox[2] * 100}%`, height: `${drawBox[3] * 100}%` }} className="pointer-events-none absolute border-2 border-dashed border-emerald-500 bg-emerald-400/15" />
         )}
+        <BrushOverlaySvg
+          natW={natW}
+          natH={natH}
+          zoom={vp.zoom}
+          brushRadiusPx={brushRadiusPx}
+          brushStroke={brushStroke}
+          hoverNorm={hoverNorm}
+          showCursor={toolMode === 'restore_brush' && !editDisabled}
+        />
         {showIssues && issues.filter((m) => m.pos_x !== null && m.pos_y !== null).map((m, i) => (
           <button
             key={m.id}

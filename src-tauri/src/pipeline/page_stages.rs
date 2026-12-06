@@ -5,8 +5,8 @@ use crate::ai::color::analyze_region_style;
 use crate::ai::traits::ImageBuffer;
 use crate::db::models_pipeline::RegionItem;
 use crate::db::repo_regions::{
-    batch_update_region_ocr_color, mark_page_failed, replace_unlocked_regions,
-    update_page_mid_status, DetectedRegionInsert,
+    batch_update_region_ocr_color, mark_page_failed, mark_partial_ocr_failure,
+    replace_unlocked_regions, update_page_mid_status, DetectedRegionInsert,
 };
 use crate::db::DbManager;
 use super::retry;
@@ -15,6 +15,28 @@ use crate::pipeline::mask_utils::crop_region_rgb;
 use crate::pipeline::page_runner::PageRunConfig;
 use crate::pipeline::region_ops::match_rle_to_saved_regions;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnlyBranch {
+    Detect,
+    OcrTranslate,
+    Translate,
+    Inpaint,
+}
+
+impl OnlyBranch {
+    /// 解析前端传入的流水线模式字符串（空或 "full" 返回 None 表示完整 7 阶段）
+    pub fn parse_mode(mode: Option<&str>) -> AppResult<Option<Self>> {
+        match mode.map(str::trim) {
+            None | Some("") | Some("full") => Ok(None),
+            Some("detect") => Ok(Some(Self::Detect)),
+            Some("ocr_translate") => Ok(Some(Self::OcrTranslate)),
+            Some("translate") => Ok(Some(Self::Translate)),
+            Some("inpaint") => Ok(Some(Self::Inpaint)),
+            Some(other) => Err(AppError::Validation(format!("无效的流水线模式参数: {other}"))),
+        }
+    }
+}
+
 pub(crate) struct DetectOcrOutput {
     pub regions: Vec<RegionItem>,
     pub rle_map: HashMap<String, Vec<u8>>,
@@ -22,80 +44,113 @@ pub(crate) struct DetectOcrOutput {
     pub ocr_error_msg: Option<String>,
 }
 
-async fn fail_stage(db: &Arc<DbManager>, page_id: &str, stage: &str, err: AppError) -> AppError {
+async fn fail_stage(
+    db: &Arc<DbManager>,
+    page_id: &str,
+    stage: &str,
+    err: AppError,
+    preserve_inpaint: bool,
+) -> AppError {
     let db_c = db.clone();
     let pid = page_id.to_string();
     let st = stage.to_string();
     let msg = err.to_string();
-    let _ = tokio::task::spawn_blocking(move || mark_page_failed(&db_c, pid, st, msg)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        if preserve_inpaint && st == "ocr" {
+            mark_partial_ocr_failure(&db_c, pid, msg)
+        } else {
+            mark_page_failed(&db_c, pid, st, msg)
+        }
+    })
+    .await;
     err
 }
 
-/// 执行阶段 1-3（检测 + 分框 + OCR + 颜色采样），局部 OCR 失败仅跳过对应框保护原像素
-pub(crate) async fn run_detect_and_ocr(
+/// 仅执行检测阶段：替换未锁定检测框并更新页面状态为 detected，结束后释放检测模型显存
+pub(crate) async fn run_detect_only(
     db: &Arc<DbManager>,
     page_id: &str,
     raw_rgb: &Arc<ImageBuffer>,
     sfx_skip: bool,
     cfg: &PageRunConfig<'_>,
-    resume: Option<Vec<RegionItem>>,
-) -> AppResult<DetectOcrOutput> {
-    let retry_ids = resume.as_ref().map(|rs| retry::marked(rs, "ocr_failed"));
-    let (saved_regions, rle_map) = if let Some(saved) = resume {
-        (saved, HashMap::new())
-    } else {
-        let detector = match cfg.hub.get_detector_with_pref(cfg.registry, cfg.active_detector) {
-            Ok(d) => d,
-            Err(e) => return Err(fail_stage(db, page_id, "detect", e).await),
-        };
-        let det_rgb = raw_rgb.clone();
-        let lang = cfg.book.language_hint.clone();
-        let detected = match tokio::task::spawn_blocking(move || detector.detect(&det_rgb, &lang)).await {
-            Ok(Ok(d)) => d,
-            Ok(Err(e)) => return Err(fail_stage(db, page_id, "detect", e).await),
-            Err(je) => {
-                return Err(fail_stage(db, page_id, "detect", AppError::Channel(format!("检测任务异常退出: {je}"))).await);
-            }
-        };
-
-        let inserts: Vec<DetectedRegionInsert> = detected
-            .iter()
-            .enumerate()
-            .map(|(i, d)| DetectedRegionInsert {
-                sort_order: i as i64,
-                panel_index: d.panel_index.map(|v| v as i64),
-                bbox_x: d.bbox[0] as f64,
-                bbox_y: d.bbox[1] as f64,
-                bbox_w: d.bbox[2] as f64,
-                bbox_h: d.bbox[3] as f64,
-                polygon_json: d.polygon.clone().and_then(|p| serde_json::to_string(&p).ok()),
-                in_bubble: d.in_bubble,
-                is_sfx: d.is_sfx,
-                writing_mode: if cfg.book.language_hint == "ko" || d.bbox[2] > d.bbox[3] * 1.15 { "horizontal" } else { "vertical" }.into(),
-            })
-            .collect();
-
-        let saved_regions = tokio::task::spawn_blocking({
-            let db_c = db.clone();
-            let pid = page_id.to_string();
-            move || replace_unlocked_regions(&db_c, pid, inserts)
-        })
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))??;
-
-        let rle_map = match_rle_to_saved_regions(&detected, &saved_regions);
-        tokio::task::spawn_blocking({
-            let db_c = db.clone();
-            let pid = page_id.to_string();
-            move || update_page_mid_status(&db_c, pid, "detected".into())
-        })
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))??;
-
-        (saved_regions, rle_map)
+) -> AppResult<(Vec<RegionItem>, HashMap<String, Vec<u8>>)> {
+    let detector = match cfg.hub.get_detector_with_pref(cfg.registry, cfg.active_detector) {
+        Ok(d) => d,
+        Err(e) => return Err(fail_stage(db, page_id, "detect", e, false).await),
     };
-    cfg.hub.release_detector();
+    let det_rgb = raw_rgb.clone();
+    let lang = cfg.book.language_hint.clone();
+    let detected = match tokio::task::spawn_blocking(move || detector.detect(&det_rgb, &lang)).await {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => return Err(fail_stage(db, page_id, "detect", e, false).await),
+        Err(je) => {
+            return Err(
+                fail_stage(db, page_id, "detect", AppError::Channel(format!("检测任务异常退出: {je}")), false).await,
+            );
+        }
+    };
 
+    let inserts: Vec<DetectedRegionInsert> = detected
+        .iter()
+        .enumerate()
+        .map(|(i, d)| DetectedRegionInsert {
+            sort_order: i as i64,
+            panel_index: d.panel_index.map(|v| v as i64),
+            bbox_x: d.bbox[0] as f64,
+            bbox_y: d.bbox[1] as f64,
+            bbox_w: d.bbox[2] as f64,
+            bbox_h: d.bbox[3] as f64,
+            polygon_json: d.polygon.clone().and_then(|p| serde_json::to_string(&p).ok()),
+            in_bubble: d.in_bubble,
+            is_sfx: d.is_sfx,
+            writing_mode: if cfg.book.language_hint == "ko" || d.bbox[2] > d.bbox[3] * 1.15 {
+                "horizontal"
+            } else {
+                "vertical"
+            }
+            .into(),
+        })
+        .collect();
+
+    let saved_regions = tokio::task::spawn_blocking({
+        let db_c = db.clone();
+        let pid = page_id.to_string();
+        move || replace_unlocked_regions(&db_c, pid, inserts)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))??;
+
+    let rle_map = match_rle_to_saved_regions(&detected, &saved_regions);
+    tokio::task::spawn_blocking({
+        let db_c = db.clone();
+        let pid = page_id.to_string();
+        move || update_page_mid_status(&db_c, pid, "detected".into())
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))??;
+
+    let ids = saved_regions
+        .iter()
+        .filter(|r| !r.inpaint_locked && !(sfx_skip && r.is_sfx))
+        .map(|r| r.id.clone())
+        .collect();
+    retry::set_flags(db, ids, &["inpaint_pending"], true).await?;
+    cfg.hub.release_detector();
+    Ok((saved_regions, rle_map))
+}
+
+/// 仅执行 OCR 与颜色分析阶段；`preserve_inpaint_status = true` 时保留页面既有擦除进度与底图状态
+pub(crate) async fn run_ocr_stage(
+    db: &Arc<DbManager>,
+    page_id: &str,
+    raw_rgb: &Arc<ImageBuffer>,
+    sfx_skip: bool,
+    cfg: &PageRunConfig<'_>,
+    saved_regions: Vec<RegionItem>,
+    rle_map: HashMap<String, Vec<u8>>,
+    retry_ids: Option<HashSet<String>>,
+    preserve_inpaint_status: bool,
+) -> AppResult<DetectOcrOutput> {
     let ocr_targets: Vec<RegionItem> = saved_regions
         .iter()
         .filter(|r| {
@@ -111,17 +166,12 @@ pub(crate) async fn run_detect_and_ocr(
     let mut ocr_failed_ids = HashSet::new();
     let mut ocr_error_msg: Option<String> = None;
 
-    if retry_ids.is_none() {
-        let ids = saved_regions.iter().filter(|r| !r.inpaint_locked && !(sfx_skip && r.is_sfx))
-            .map(|r| r.id.clone()).collect();
-        retry::set_flags(db, ids, &["inpaint_pending"], true).await?;
-    }
     if !ocr_targets.is_empty() {
         let ids = ocr_targets.iter().map(|r| r.id.clone()).collect();
         retry::set_flags(db, ids, &["ocr_failed", "translation_pending"], true).await?;
         let ocr = match cfg.hub.get_ocr_with_pref(cfg.registry, cfg.active_ocr) {
             Ok(o) => o,
-            Err(e) => return Err(fail_stage(db, page_id, "ocr", e).await),
+            Err(e) => return Err(fail_stage(db, page_id, "ocr", e, preserve_inpaint_status).await),
         };
 
         let crops: Vec<_> = ocr_targets
@@ -131,27 +181,53 @@ pub(crate) async fn run_detect_and_ocr(
         let lang_clone = cfg.book.language_hint.clone();
         let checked = match tokio::task::spawn_blocking(move || ocr.recognize_batch_checked(&crops, &lang_clone)).await {
             Ok(Ok(t)) => t,
-            Ok(Err(e)) => return Err(fail_stage(db, page_id, "ocr", e).await),
+            Ok(Err(e)) => return Err(fail_stage(db, page_id, "ocr", e, preserve_inpaint_status).await),
             Err(je) => {
-                return Err(fail_stage(db, page_id, "ocr", AppError::Channel(format!("OCR 任务异常退出: {je}"))).await);
+                return Err(fail_stage(
+                    db,
+                    page_id,
+                    "ocr",
+                    AppError::Channel(format!("OCR 任务异常退出: {je}")),
+                    preserve_inpaint_status,
+                )
+                .await);
             }
         };
 
         if checked.len() != ocr_targets.len() {
-            return Err(fail_stage(db, page_id, "ocr", AppError::Validation("OCR 返回框数不匹配".into())).await);
+            return Err(fail_stage(
+                db,
+                page_id,
+                "ocr",
+                AppError::Validation("OCR 返回框数不匹配".into()),
+                preserve_inpaint_status,
+            )
+            .await);
         }
         let mut updates = Vec::new();
         for (r, res) in ocr_targets.iter().zip(checked.into_iter()) {
-            match res.and_then(|txt| if txt.trim().is_empty() {
-                Err("OCR 返回空白文本".to_owned())
-            } else { Ok(txt) }) {
+            match res.and_then(|txt| {
+                if txt.trim().is_empty() {
+                    Err("OCR 返回空白文本".to_owned())
+                } else {
+                    Ok(txt)
+                }
+            }) {
                 Ok(txt) => {
                     let style = analyze_region_style(
                         raw_rgb,
                         [r.bbox_x as f32, r.bbox_y as f32, r.bbox_w as f32, r.bbox_h as f32],
                         &cfg.book.language_hint,
                     );
-                    updates.push((r.id.clone(), txt, style.text_color, style.stroke_color, style.bg_color, style.font_size, style.writing_mode));
+                    updates.push((
+                        r.id.clone(),
+                        txt,
+                        style.text_color,
+                        style.stroke_color,
+                        style.bg_color,
+                        style.font_size,
+                        style.writing_mode,
+                    ));
                 }
                 Err(msg) => {
                     ocr_failed_ids.insert(r.id.clone());
@@ -163,27 +239,52 @@ pub(crate) async fn run_detect_and_ocr(
         }
         if updates.is_empty() {
             let e = AppError::Validation("OCR 引擎未能识别出任何有效文本（可能显存不足或模型异常）".to_string());
-            return Err(fail_stage(db, page_id, "ocr", e).await);
+            return Err(fail_stage(db, page_id, "ocr", e, preserve_inpaint_status).await);
         }
-        if !updates.is_empty() {
-            tokio::task::spawn_blocking({
-                let db_c = db.clone();
-                move || batch_update_region_ocr_color(&db_c, updates)
-            })
-            .await
-            .map_err(|e| AppError::Channel(e.to_string()))??;
-        }
+        tokio::task::spawn_blocking({
+            let db_c = db.clone();
+            move || batch_update_region_ocr_color(&db_c, updates)
+        })
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))??;
     }
 
-    tokio::task::spawn_blocking({
-        let db_c = db.clone();
-        let pid = page_id.to_string();
-        move || update_page_mid_status(&db_c, pid, "ocr_done".into())
-    })
-    .await
-    .map_err(|e| AppError::Channel(e.to_string()))??;
+    if !preserve_inpaint_status {
+        tokio::task::spawn_blocking({
+            let db_c = db.clone();
+            let pid = page_id.to_string();
+            move || update_page_mid_status(&db_c, pid, "ocr_done".into())
+        })
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))??;
+    }
 
     let regions = retry::load(db, page_id).await?;
     ocr_failed_ids.extend(retry::marked(&regions, "ocr_failed"));
-    Ok(DetectOcrOutput { regions, rle_map, ocr_failed_ids, ocr_error_msg })
+    Ok(DetectOcrOutput {
+        regions,
+        rle_map,
+        ocr_failed_ids,
+        ocr_error_msg,
+    })
+}
+
+/// 执行阶段 1-3（检测 + 分框 + OCR + 颜色采样），局部 OCR 失败仅跳过对应框保护原像素
+pub(crate) async fn run_detect_and_ocr(
+    db: &Arc<DbManager>,
+    page_id: &str,
+    raw_rgb: &Arc<ImageBuffer>,
+    sfx_skip: bool,
+    cfg: &PageRunConfig<'_>,
+    resume: Option<Vec<RegionItem>>,
+) -> AppResult<DetectOcrOutput> {
+    let retry_ids = resume.as_ref().map(|rs| retry::marked(rs, "ocr_failed"));
+    let (saved_regions, rle_map) = match resume {
+        Some(saved) => {
+            cfg.hub.release_detector();
+            (saved, HashMap::new())
+        }
+        None => run_detect_only(db, page_id, raw_rgb, sfx_skip, cfg).await?,
+    };
+    run_ocr_stage(db, page_id, raw_rgb, sfx_skip, cfg, saved_regions, rle_map, retry_ids, false).await
 }

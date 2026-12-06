@@ -2,7 +2,35 @@ export type NavTab = 'bookshelf' | 'workbench' | 'reader' | 'settings';
 
 export type LanguageHint = 'auto' | 'ja' | 'ko';
 export type SfxPolicy = 'skip' | 'translate';
-export type SourceType = 'folder' | 'zip' | 'cbz' | 'pdf' | 'images';
+export type SourceType = 'folder' | 'zip' | 'cbz' | 'pdf' | 'images' | 'collection' | 'quick';
+export type PipelineMode = 'full' | 'detect' | 'ocr_translate' | 'translate' | 'inpaint';
+
+export interface BrushStrokePoint {
+  x: number;
+  y: number;
+}
+
+export interface TagItem {
+  id: string;
+  name: string;
+  color: string;
+  created_at: string;
+}
+
+export interface ChapterSummary {
+  id: string;
+  book_id: string;
+  title: string;
+  sort_order: number;
+  source_type: Exclude<SourceType, 'collection' | 'quick'>;
+  source_path: string;
+  page_count: number;
+  done_count: number;
+  failed_count: number;
+  first_page_index: number | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface BookSummary {
   id: string;
@@ -13,6 +41,10 @@ export interface BookSummary {
   page_count: number;
   cover_page_id: string | null;
   sfx_policy: SfxPolicy;
+  description: string;
+  is_quick_workspace: boolean;
+  chapter_count: number;
+  tags: TagItem[];
   done_count: number;
   failed_count: number;
   created_at: string;
@@ -22,6 +54,7 @@ export interface BookSummary {
 export interface PageItem {
   id: string;
   book_id: string;
+  chapter_id: string | null;
   page_index: number;
   rel_path: string;
   width: number;

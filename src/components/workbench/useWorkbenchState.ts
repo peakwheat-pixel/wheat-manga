@@ -7,8 +7,8 @@ import { currentActivity, setActivity, useActivity } from '@/lib/workbenchActivi
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { api } from '@/lib/tauri';
 import type {
-  FontItem, PageItem, PipelineProgressEvent, PromptTemplateItem,
-  ProviderConfig, RegionItem, WorkbenchToolMode,
+  BrushStrokePoint, ChapterSummary, FontItem, PageItem, PipelineMode, PipelineProgressEvent,
+  PromptTemplateItem, ProviderConfig, RegionItem, WorkbenchToolMode,
 } from '@/lib/types';
 
 export interface PipelineProgressState {
@@ -23,6 +23,7 @@ export function useWorkbenchState(
   onNotify: (kind: 'info' | 'error', text: string) => void,
 ) {
   const [pages, setPages] = useState<PageItem[]>([]);
+  const [chapters, setChapters] = useState<ChapterSummary[]>([]);
   const [loaded, setLoaded] = useState<{ id: string; rows: RegionItem[] } | null>(null);
   const [liveRegionOverride, setLiveRegionOverride] = useState<RegionItem | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>([]);
@@ -30,6 +31,9 @@ export function useWorkbenchState(
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [templateId, setTemplateId] = useState('');
   const [providerId, setProviderId] = useState('');
+  const [pipelineMode, setPipelineMode] = useState<PipelineMode>('full');
+  const [pageRangeText, setPageRangeText] = useState('');
+  const [brushRadiusNorm, setBrushRadiusNorm] = useState(0.025);
   const [activePageIdx, changePage] = useState(0);
   const [viewMode, setViewMode] = useState<'raw' | 'clean'>('clean');
   const [toolMode, setToolMode] = useState<WorkbenchToolMode>('select');
@@ -79,8 +83,11 @@ export function useWorkbenchState(
   const loadBookPages = useCallback(async (bid: string) => {
     const seq = ++pagesSeq.current;
     try {
-      const list = await api.listBookPages(bid);
-      if (seq === pagesSeq.current) setPages(list);
+      const [list, chs] = await Promise.all([api.listBookPages(bid), api.listBookChapters(bid)]);
+      if (seq === pagesSeq.current) {
+        setPages(list);
+        setChapters(chs);
+      }
     } catch (err) { onNotify('error', String(err)); }
   }, [onNotify]);
 
@@ -94,16 +101,11 @@ export function useWorkbenchState(
         setLoaded({ id: pid, rows: list });
         if (autoSelectFirstRef.current) {
           autoSelectFirstRef.current = false;
-          if (list.length > 0) {
+          if (list[0]) {
             const first = list[0];
             setSelectedRegionIds([first.id]);
             setRightTab('inspector');
-            setFocusPoint({
-              pageId: first.page_id,
-              x: first.bbox_x + first.bbox_w / 2,
-              y: first.bbox_y + first.bbox_h / 2,
-              seq: ++focusSeqRef.current,
-            });
+            setFocusPoint({ pageId: first.page_id, x: first.bbox_x + first.bbox_w / 2, y: first.bbox_y + first.bbox_h / 2, seq: ++focusSeqRef.current });
           }
         }
       }
@@ -234,14 +236,19 @@ export function useWorkbenchState(
     } catch (err) { onNotify('error', String(err)); }
   };
 
+  const handleCommitBrushStroke = async (points: BrushStrokePoint[], radiusNorm: number) => {
+    if (!activePage || currentActivity() || activePage.page_locked) return;
+    setActivity('region');
+    try {
+      const updated = await api.restoreCleanBrush(activePage.id, points, radiusNorm);
+      history.clearHistory(activePage.id);
+      setPages((cur) => cur.map((p) => (p.id === updated.id ? updated : p)));
+    } catch (err) { onNotify('error', String(err)); } finally { setActivity(null); }
+  };
+
   const focusRegion = useCallback((r: RegionItem) => {
     setSelectedRegionIds([r.id]);
-    setFocusPoint({
-      pageId: r.page_id,
-      x: r.bbox_x + r.bbox_w / 2,
-      y: r.bbox_y + r.bbox_h / 2,
-      seq: ++focusSeqRef.current,
-    });
+    setFocusPoint({ pageId: r.page_id, x: r.bbox_x + r.bbox_w / 2, y: r.bbox_y + r.bbox_h / 2, seq: ++focusSeqRef.current });
   }, [setFocusPoint]);
 
   const stepPage = useCallback((delta: -1 | 1) => {
@@ -271,16 +278,15 @@ export function useWorkbenchState(
   }, [flushInspector, regions, selectedRegionIds, activePageIdx, pages.length, setActivePageIdx, focusRegion]);
 
   return {
-    pages, regions, displayRegions, fonts, templates, providers, templateId, providerId,
-    activePageIdx, activePage, viewMode, toolMode, rightTab, selectedRegionIds,
-    running, progressText, pipelineProgress, busyRegionId, blocked: !ready || !!activity,
-    canUndo: history.canUndo(activePage?.id ?? null),
-    canRedo: history.canRedo(activePage?.id ?? null),
-    clearPageHistory: history.clearHistory,
-    setLiveRegionOverride, registerInspectorFlush, flushInspector, focusRegion, stepPage, stepRegion,
-    setTemplateId, setProviderId, setActivePageIdx, setViewMode, setToolMode,
-    setRightTab, setSelectedRegionIds, setBusyRegionId,
-    loadBookPages, loadRegions, runPipeline, ...edits,
-    handleTogglePageLock, ...issueCtrl,
+    pages, chapters, regions, displayRegions, fonts, templates, providers, templateId, providerId,
+    pipelineMode, pageRangeText, brushRadiusNorm, activePageIdx, activePage, viewMode, toolMode,
+    rightTab, selectedRegionIds, running, progressText, pipelineProgress, busyRegionId,
+    blocked: !ready || !!activity, canUndo: history.canUndo(activePage?.id ?? null),
+    canRedo: history.canRedo(activePage?.id ?? null), clearPageHistory: history.clearHistory,
+    pushPageHistory: history.pushHistory, setLiveRegionOverride, registerInspectorFlush, flushInspector,
+    focusRegion, stepPage, stepRegion, setTemplateId, setProviderId, setPipelineMode,
+    setPageRangeText, setBrushRadiusNorm, setActivePageIdx, setViewMode, setToolMode, setRightTab,
+    setSelectedRegionIds, setBusyRegionId, loadBookPages, loadRegions, runPipeline, ...edits,
+    handleTogglePageLock, handleCommitBrushStroke, ...issueCtrl,
   };
 }

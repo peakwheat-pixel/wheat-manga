@@ -1,6 +1,30 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagItem {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChapterSummary {
+    pub id: String,
+    pub book_id: String,
+    pub title: String,
+    pub sort_order: i64,
+    pub source_type: String,
+    pub source_path: String,
+    pub page_count: i64,
+    pub done_count: i64,
+    pub failed_count: i64,
+    pub first_page_index: Option<i64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookSummary {
     pub id: String,
     pub title: String,
@@ -10,6 +34,10 @@ pub struct BookSummary {
     pub page_count: i64,
     pub cover_page_id: Option<String>,
     pub sfx_policy: String,
+    pub description: String,
+    pub is_quick_workspace: bool,
+    pub chapter_count: i64,
+    pub tags: Vec<TagItem>,
     pub done_count: i64,
     pub failed_count: i64,
     pub created_at: String,
@@ -20,6 +48,7 @@ pub struct BookSummary {
 pub struct PageItem {
     pub id: String,
     pub book_id: String,
+    pub chapter_id: Option<String>,
     pub page_index: i64,
     pub rel_path: String,
     pub width: i64,
