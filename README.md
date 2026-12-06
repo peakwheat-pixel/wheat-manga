@@ -132,3 +132,9 @@ npx tauri build --features cuda --bundles nsis,msi
 - 数据库表结构设计：[DB_SCHEMA.md](DB_SCHEMA.md)
 - 架构与开发红线规范：[AGENTS.md](AGENTS.md)
 - 模型精度与性能对拍套件：[tools/model-bench/README.md](tools/model-bench/README.md)
+
+---
+
+## 六、开源协议
+
+本项目采用 [GNU General Public License v3.0](LICENSE)（GPL-3.0）开源。
