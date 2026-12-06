@@ -60,3 +60,17 @@ class GateTests(unittest.TestCase):
         report = json.loads((self.out / "bench_report.json").read_text(encoding="utf-8"))
         self.assertFalse(report["all_passed"])
         self.assertIsNone(report["dataset_cer_diff"])
+
+    def test_enforce_strict_fp32_disables_cuda_tf32(self):
+        import types
+        import torch
+        import gen_pytorch_ref
+        fake_matmul = types.SimpleNamespace(allow_tf32=True)
+        fake_cudnn = types.SimpleNamespace(allow_tf32=True)
+        with patch.object(torch.backends.cuda, "matmul", fake_matmul), patch.object(torch.backends, "cudnn", fake_cudnn):
+            gen_pytorch_ref._enforce_strict_fp32(torch.device("cpu"))
+            self.assertTrue(fake_matmul.allow_tf32)
+            self.assertTrue(fake_cudnn.allow_tf32)
+            gen_pytorch_ref._enforce_strict_fp32(torch.device("cuda"))
+            self.assertFalse(fake_matmul.allow_tf32)
+            self.assertFalse(fake_cudnn.allow_tf32)

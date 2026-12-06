@@ -11,5 +11,14 @@ fn main() {
             }
         }
     }
+    println!("cargo:rerun-if-env-changed=VC_REDIST_CRT_DIR");
+    println!("cargo:rerun-if-changed=../tools/stage_win_crt.mjs");
+    if cfg!(target_os = "windows") && !std::path::Path::new("gen/win-crt/msvcp140.dll").exists() {
+        let status = std::process::Command::new("node")
+            .arg("../tools/stage_win_crt.mjs")
+            .status()
+            .expect("调用 node ../tools/stage_win_crt.mjs 失败，请确认已安装 Node.js");
+        assert!(status.success(), "暂存 Windows MSVC CRT 运行库失败，请检查 VC_REDIST_CRT_DIR 或 VS Build Tools");
+    }
     tauri_build::build()
 }

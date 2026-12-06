@@ -52,6 +52,7 @@
 - **路径过长报错**：在管理员 PowerShell 开启 Windows 长路径支持（`LongPathsEnabled = 1`）。
 - **显存与 Ollama 抢占**：在 Ollama 环境变量中设置 `OLLAMA_MAX_LOADED_MODELS=1`，避免多个大模型同时常驻把 16 GB 显存占满。
 - **自定义漫画字体**：无需安装到系统，直接把 `.ttf` / `.otf` 字体拖进 `%APPDATA%\NewMangaV2\fonts\` 即可在工作台下拉列表出现。
+- **Windows 安装包 MSVC CRT 运行库随包交付**：构建 NSIS/MSI 安装包时，会通过 `tools/stage_win_crt.mjs`（以及 `src-tauri/build.rs` 兜底）自动从本机 Visual Studio Build Tools 提取 x64 MSVC CRT 运行库暂存至 `src-tauri/gen/win-crt/` 并映射到安装目录根目录（随包交付，未提交入 Git）；如需指定自定义运行库目录，可设置环境变量 `VC_REDIST_CRT_DIR`。
 
 ## 5. 开发期门禁（不随应用分发）
 - **双层 PDF 真实阅读器检索门禁**：安装 `pip install pymupdf pypdfium2` 后运行，样本由测试生成并交给 `tools/check_pdf_search.py`，要求 MuPDF 与 PDFium 都能检索出全部文字且 MuPDF 无告警。

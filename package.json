@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test:web": "node --test \"tools/web-tests/**/*.test.ts\"",
+    "stage:win-crt": "node tools/stage_win_crt.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

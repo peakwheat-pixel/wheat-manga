@@ -156,7 +156,6 @@ class PyBigLama(nn.Module):
             torch.cuda.empty_cache()
         return Image.fromarray(np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8))
 
-
 def _tiled_detect(img: Image.Image, tile_size: int, infer_tile_fn):
     w, h = img.size
     cands = []
@@ -184,7 +183,6 @@ def _tiled_detect(img: Image.Image, tile_size: int, infer_tile_fn):
             kept.append(item)
     return kept
 
-
 def _rfdetr_tile(sess, tile: Image.Image):
     t_in = torch.from_numpy(np.asarray(tile, dtype=np.float32)).permute(2, 0, 1)[None] / 255.0
     arr = F.interpolate(t_in, size=(1152, 1152), mode="bilinear", align_corners=False, antialias=True)[0].permute(1, 2, 0).numpy()
@@ -208,7 +206,6 @@ def _rfdetr_tile(sess, tile: Image.Image):
                 out.append((best_cls, best_sc, [x, y, x1 - x, y1 - y]))
     return out
 
-
 def _rtdetr_tile_pt(pt_model, proc, dev, tile: Image.Image, conf: float = 0.35):
     w, h = tile.size
     t_in = torch.from_numpy(np.asarray(tile, dtype=np.float32)).permute(2, 0, 1)[None] / 255.0
@@ -221,6 +218,12 @@ def _rtdetr_tile_pt(pt_model, proc, dev, tile: Image.Image, conf: float = 0.35):
             x1, y1, x2, y2 = max(0.0, bx[0] / w), max(0.0, bx[1] / h), min(1.0, bx[2] / w), min(1.0, bx[3] / h)
             out.append((int(lbl), float(sc), [x1, y1, max(0.0, x2 - x1), max(0.0, y2 - y1)]))
     return out
+
+def _enforce_strict_fp32(dev: torch.device) -> None:
+    """与 Rust 端 ORT `.with_tf32(false)` 对齐，禁用 CUDA TF32 防止导入库重写标量精度。"""
+    if dev.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
 
 
 def main() -> None:
@@ -249,13 +252,13 @@ def main() -> None:
     else:
         p.error("rfdetr-seg-2xl 需要独立的 PyTorch 参考实现：请用 --rfdetr-pt-loader module:fn 提供；"
                 "--allow-cross-check-ref 仅退回 ONNX Runtime 自比对，不能作为验收依据")
-
+    _enforce_strict_fp32(dev)
     if not args.detect_only:
         ocr_model = AutoModel.from_pretrained(HAYAI_REPO, trust_remote_code=True).eval().float().to(dev)
         ocr_proc = AutoImageProcessor.from_pretrained(HAYAI_REPO, trust_remote_code=True)
         tok = Tokenizer.from_file(str(DEFAULT_MODELS / "ocr/hayai-v2.7-onnx/hayai-ocr-tokenizer.json"))
         lama = PyBigLama(DEFAULT_MODELS / "inpaint/lama-manga/lama-manga.safetensors", dev)
-
+    _enforce_strict_fp32(dev)
     for img_path in sorted(f for f in in_dir.iterdir() if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")):
         stem = img_path.stem
         case_out = out_dir / stem
@@ -263,7 +266,7 @@ def main() -> None:
         (case_out / "timing.json").write_text('{"complete": false}', encoding="utf-8")
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
-
+        _enforce_strict_fp32(dev)
         t0 = time.perf_counter()
         dets = detect_fn(img)
         det_ms = int((time.perf_counter() - t0) * 1000)
@@ -290,7 +293,6 @@ def main() -> None:
             lama_ms = int((time.perf_counter() - t2) * 1000)
         (case_out / "timing.json").write_text(json.dumps({"complete": mask_sha is not None, "mask_sha256": mask_sha, "source_sha256": hashlib.sha256(img_path.read_bytes()).hexdigest(), "detector_reference_backend": det_backend, "det_ms": det_ms, "ocr_ms": ocr_ms, "lama_ms": lama_ms, "total_ms": det_ms + ocr_ms + lama_ms}, indent=2), encoding="utf-8")
         print(f"[ref:{stem}] boxes={len(ref_rows)} det={det_ms}ms ocr={ocr_ms}ms lama={lama_ms}ms")
-
 
 if __name__ == "__main__":
     main()
