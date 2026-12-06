@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { usePageHistory } from '@/components/workbench/usePageHistory';
 import { useWorkbenchIssues } from '@/components/workbench/useWorkbenchIssues';
@@ -11,12 +11,20 @@ import type {
   ProviderConfig, RegionItem, WorkbenchToolMode,
 } from '@/lib/types';
 
+export interface PipelineProgressState {
+  current: number;
+  total: number;
+  percent: number;
+  stage: string;
+}
+
 export function useWorkbenchState(
   selectedBookId: string | null,
   onNotify: (kind: 'info' | 'error', text: string) => void,
 ) {
   const [pages, setPages] = useState<PageItem[]>([]);
   const [loaded, setLoaded] = useState<{ id: string; rows: RegionItem[] } | null>(null);
+  const [liveRegionOverride, setLiveRegionOverride] = useState<RegionItem | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>([]);
   const [templates, setTemplates] = useState<PromptTemplateItem[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
@@ -30,25 +38,43 @@ export function useWorkbenchState(
   const activity = useActivity();
   const running = activity === 'pipeline';
   const [retry, setRetry] = useState(0);
-  const setActivePageIdx = useCallback((idx: number) => {
-    if (currentActivity() === 'saving' || currentActivity() === 'region') return;
-    changePage(idx);
-    setRetry((n) => n + 1);
-  }, []);
   const [progressText, setProgressText] = useState<string | null>(null);
+  const [pipelineProgress, setPipelineProgress] = useState<PipelineProgressState | null>(null);
   const [busyRegionId, setBusyRegionId] = useState<string | null>(null);
 
   const lastReloadAtRef = useRef(0);
   const pagesSeq = useRef(0);
   const activePageIdRef = useRef<string | null>(null);
   const regionsReqSeqRef = useRef(0);
+  const flushInspectorRef = useRef<(() => Promise<void>) | null>(null);
+  const focusSeqRef = useRef(1);
+  const autoSelectFirstRef = useRef(false);
   const history = usePageHistory();
   const activePage = pages[activePageIdx] ?? null;
   activePageIdRef.current = activePage?.id ?? null;
 
+  const registerInspectorFlush = useCallback((fn: (() => Promise<void>) | null) => {
+    flushInspectorRef.current = fn;
+  }, []);
+
+  const flushInspector = useCallback(async () => {
+    await flushInspectorRef.current?.();
+  }, []);
+
+  const setActivePageIdx = useCallback((idx: number) => {
+    void (async () => {
+      await flushInspectorRef.current?.();
+      if (currentActivity() === 'saving' || currentActivity() === 'region') return;
+      setLiveRegionOverride(null);
+      changePage(idx);
+      setRetry((n) => n + 1);
+    })();
+  }, []);
+
   const issueCtrl = useWorkbenchIssues(
     selectedBookId, activePage, pages, setActivePageIdx, setSelectedRegionIds, setToolMode, onNotify,
   );
+  const setFocusPoint = issueCtrl.setFocusPoint;
 
   const loadBookPages = useCallback(async (bid: string) => {
     const seq = ++pagesSeq.current;
@@ -66,11 +92,25 @@ export function useWorkbenchState(
       const list = await api.listPageRegions(pid);
       if (activePageIdRef.current === pid && regionsReqSeqRef.current === seq) {
         setLoaded({ id: pid, rows: list });
+        if (autoSelectFirstRef.current) {
+          autoSelectFirstRef.current = false;
+          if (list.length > 0) {
+            const first = list[0];
+            setSelectedRegionIds([first.id]);
+            setRightTab('inspector');
+            setFocusPoint({
+              pageId: first.page_id,
+              x: first.bbox_x + first.bbox_w / 2,
+              y: first.bbox_y + first.bbox_h / 2,
+              seq: ++focusSeqRef.current,
+            });
+          }
+        }
       }
     } catch (err) {
       if (activePageIdRef.current === pid) onNotify('error', String(err));
     }
-  }, [onNotify]);
+  }, [onNotify, setFocusPoint]);
 
   useEffect(() => {
     Promise.all([api.listPromptTemplates(), api.listProviders(), api.getSettingsMap(), api.listFonts()])
@@ -91,6 +131,7 @@ export function useWorkbenchState(
 
   useEffect(() => {
     history.clearAll();
+    setLiveRegionOverride(null);
     if (!selectedBookId) {
       setPages([]);
       issueCtrl.resetIssuesState();
@@ -104,6 +145,7 @@ export function useWorkbenchState(
 
   useEffect(() => {
     setSelectedRegionIds([]);
+    setLiveRegionOverride(null);
     issueCtrl.setPendingIssuePin(null);
     if (!activePage) {
       setLoaded(null);
@@ -115,6 +157,11 @@ export function useWorkbenchState(
 
   const ready = !!activePage && loaded?.id === activePage.id && issueCtrl.issuesLoaded;
   const regions = ready ? loaded.rows : [];
+  const displayRegions = useMemo(() => {
+    if (!liveRegionOverride) return regions;
+    return regions.map((r) => (r.id === liveRegionOverride.id ? liveRegionOverride : r));
+  }, [regions, liveRegionOverride]);
+
   const refreshIssues = async () => { if (selectedBookId) await issueCtrl.loadIssues(selectedBookId); };
   const edits = useRegionEdits({
     page: activePage, ready, regions, issues: issueCtrl.issues, history, selected: selectedRegionIds,
@@ -132,9 +179,13 @@ export function useWorkbenchState(
   useEffect(() => {
     const unlistenPromise = listen<PipelineProgressEvent>('pipeline:progress', (ev) => {
       setProgressText(ev.payload.message);
+      const isEnd = ev.payload.stage === 'finished' || ev.payload.stage === 'canceled';
+      const total = Math.max(0, ev.payload.total_pages);
+      const current = Math.max(0, Math.min(ev.payload.page_index, total));
+      const percent = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+      setPipelineProgress(isEnd ? null : { current, total, percent, stage: ev.payload.stage });
       if (selectedBookId && ev.payload.book_id === selectedBookId) {
         const now = Date.now();
-        const isEnd = ev.payload.stage === 'finished' || ev.payload.stage === 'canceled';
         if (isEnd || now - lastReloadAtRef.current >= 300) {
           lastReloadAtRef.current = now;
           void loadBookPages(selectedBookId);
@@ -150,6 +201,7 @@ export function useWorkbenchState(
 
   const runPipeline = async (fn: () => Promise<{ succeeded: number; failed: number; skipped: number }>) => {
     if (!selectedBookId || currentActivity()) return;
+    await flushInspector();
     setActivity('pipeline');
     try {
       const res = await fn();
@@ -157,7 +209,7 @@ export function useWorkbenchState(
       await loadBookPages(selectedBookId);
       if (activePage) await loadRegions(activePage.id);
       onNotify('info', `流水线结束：成功 ${res.succeeded} 页，失败 ${res.failed} 页，跳过 ${res.skipped} 页`);
-    } catch (err) { onNotify('error', String(err)); } finally { setActivity(null); }
+    } catch (err) { onNotify('error', String(err)); } finally { setActivity(null); setPipelineProgress(null); }
   };
 
   const wasPipeline = useRef(running);
@@ -182,13 +234,50 @@ export function useWorkbenchState(
     } catch (err) { onNotify('error', String(err)); }
   };
 
+  const focusRegion = useCallback((r: RegionItem) => {
+    setSelectedRegionIds([r.id]);
+    setFocusPoint({
+      pageId: r.page_id,
+      x: r.bbox_x + r.bbox_w / 2,
+      y: r.bbox_y + r.bbox_h / 2,
+      seq: ++focusSeqRef.current,
+    });
+  }, [setFocusPoint]);
+
+  const stepPage = useCallback((delta: -1 | 1) => {
+    if (pages.length === 0) return;
+    const target = Math.max(0, Math.min(pages.length - 1, activePageIdx + delta));
+    if (target !== activePageIdx) setActivePageIdx(target);
+  }, [pages.length, activePageIdx, setActivePageIdx]);
+
+  const stepRegion = useCallback(async (delta: -1 | 1, crossPageOnEnd = false) => {
+    await flushInspector();
+    if (currentActivity() === 'saving' || currentActivity() === 'region') return;
+    if (regions.length === 0) {
+      if (crossPageOnEnd && delta > 0 && activePageIdx < pages.length - 1) {
+        autoSelectFirstRef.current = true;
+        setActivePageIdx(activePageIdx + 1);
+      }
+      return;
+    }
+    const curIdx = selectedRegionIds.length > 0 ? regions.findIndex((r) => r.id === selectedRegionIds[0]) : -1;
+    if (crossPageOnEnd && delta > 0 && curIdx === regions.length - 1 && activePageIdx < pages.length - 1) {
+      autoSelectFirstRef.current = true;
+      setActivePageIdx(activePageIdx + 1);
+      return;
+    }
+    const nextIdx = curIdx < 0 ? (delta > 0 ? 0 : regions.length - 1) : (curIdx + delta + regions.length) % regions.length;
+    focusRegion(regions[nextIdx]);
+  }, [flushInspector, regions, selectedRegionIds, activePageIdx, pages.length, setActivePageIdx, focusRegion]);
+
   return {
-    pages, regions, fonts, templates, providers, templateId, providerId,
+    pages, regions, displayRegions, fonts, templates, providers, templateId, providerId,
     activePageIdx, activePage, viewMode, toolMode, rightTab, selectedRegionIds,
-    running, progressText, busyRegionId, blocked: !ready || !!activity,
+    running, progressText, pipelineProgress, busyRegionId, blocked: !ready || !!activity,
     canUndo: history.canUndo(activePage?.id ?? null),
     canRedo: history.canRedo(activePage?.id ?? null),
     clearPageHistory: history.clearHistory,
+    setLiveRegionOverride, registerInspectorFlush, flushInspector, focusRegion, stepPage, stepRegion,
     setTemplateId, setProviderId, setActivePageIdx, setViewMode, setToolMode,
     setRightTab, setSelectedRegionIds, setBusyRegionId,
     loadBookPages, loadRegions, runPipeline, ...edits,

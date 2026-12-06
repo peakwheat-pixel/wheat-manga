@@ -15,8 +15,8 @@ use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
 pub use crate::pipeline::region_ops::{
-    re_inpaint_single_region, resolve_active_models, resolve_inpaint_strategy, resolve_llm_config,
-    resolve_template, retranslate_single_region,
+    ocr_single_region, re_inpaint_single_region, resolve_active_models, resolve_inpaint_strategy,
+    resolve_llm_config, resolve_template, retranslate_single_region,
 };
 
 pub struct BookPipelineParams<'a> {

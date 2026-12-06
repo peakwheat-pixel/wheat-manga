@@ -8,6 +8,7 @@ use crate::db::models_pipeline::RegionItem;
 use crate::db::models_workbench::{CreateRegionInput, MergeRegionsInput, UpdateRegionInput};
 use crate::db::pool::DbManager;
 use crate::db::repo_regions::{get_region, list_page_regions};
+use crate::db::typeset_defaults::read_typeset_defaults;
 use crate::error::{AppError, AppResult};
 
 pub(crate) fn ensure_page_unlocked(conn: &Connection, page_id: &str) -> AppResult<()> {
@@ -59,6 +60,7 @@ pub fn create_region(db: &DbManager, input: CreateRegionInput) -> AppResult<Regi
     let rid_q = rid.clone();
     db.write(move |conn| {
         ensure_page_unlocked(conn, &input.page_id)?;
+        let defaults = read_typeset_defaults(conn);
         let now = Utc::now().to_rfc3339();
         let next_order: i64 = conn.query_row(
             "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM regions WHERE page_id = ?1",
@@ -67,14 +69,16 @@ pub fn create_region(db: &DbManager, input: CreateRegionInput) -> AppResult<Regi
         )?;
         conn.execute(
             "INSERT INTO regions (id, page_id, sort_order, bbox_x, bbox_y, bbox_w, bbox_h,
-                                  in_bubble, is_sfx, source_text, translated_text, writing_mode,
-                                  text_color, line_height, text_align, inpaint_mode, manual_edited, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, '#000000', 1.25, 'center', 'lama', 1, ?13)",
+                                  in_bubble, is_sfx, source_text, translated_text, font_family,
+                                  writing_mode, text_color, stroke_color, stroke_width,
+                                  line_height, text_align, inpaint_mode, manual_edited, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '#000000', ?14, ?15, ?16, ?17, 'lama', 1, ?18)",
             params![
                 rid, input.page_id, next_order, bx, by, bw, bh,
                 i64::from(input.in_bubble), i64::from(input.is_sfx),
                 input.source_text.unwrap_or_default(), input.translated_text.unwrap_or_default(),
-                input.writing_mode, now
+                defaults.font_family, input.writing_mode, defaults.stroke_color, defaults.stroke_width,
+                defaults.line_height, defaults.text_align, now
             ],
         )?;
         Ok(())

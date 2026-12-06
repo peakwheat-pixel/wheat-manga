@@ -55,6 +55,8 @@ mod tests_final_audit_r7_misc;
 mod tests_phase4_export;
 #[cfg(test)]
 mod tests_phase4_fixes;
+#[cfg(test)]
+mod tests_p0_workflow;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -172,6 +174,8 @@ pub fn run() {
             commands::settings::save_provider,
             commands::settings::delete_provider,
             commands::settings::delete_provider_secret,
+            commands::settings::test_provider_connection,
+            commands::settings::fetch_provider_models,
             commands::settings::create_backup,
             commands::settings::list_backups,
             commands::settings::restore_backup,
@@ -183,6 +187,7 @@ pub fn run() {
             commands::pipeline::retry_failed_pages,
             commands::pipeline::cancel_pipeline,
             commands::pipeline::re_inpaint_region,
+            commands::pipeline::ocr_single_region,
             commands::pipeline::retranslate_region,
             commands::pipeline::release_vram,
             commands::pipeline::list_glossary_terms,

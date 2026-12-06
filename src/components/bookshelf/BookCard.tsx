@@ -37,6 +37,9 @@ export function BookCard({
   onRequestDelete,
 }: BookCardProps) {
   const coverSrc = nmBookCoverUrl(book.id);
+  const totalPages = Math.max(0, book.page_count);
+  const donePages = Math.max(0, Math.min(book.done_count, totalPages));
+  const progressPct = totalPages > 0 ? Math.round((donePages / totalPages) * 100) : 0;
 
   return (
     <Card
@@ -57,6 +60,11 @@ export function BookCard({
           <Badge tone="neutral">{SOURCE_LABELS[book.source_type]}</Badge>
           <Badge tone="accent">{book.page_count} 页</Badge>
         </div>
+        {book.failed_count > 0 && (
+          <div className="absolute top-2 right-2">
+            <Badge tone="danger">失败 {book.failed_count} 页</Badge>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-1 flex-col gap-3 p-3.5">
@@ -67,6 +75,22 @@ export function BookCard({
           <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]" title={book.source_path}>
             {book.source_path}
           </p>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
+            <span>已完成 {donePages} / {totalPages} 页</span>
+            <span className="font-mono">{progressPct}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+            <div
+              className={cn(
+                'h-full rounded-full transition-all',
+                progressPct === 100 && book.failed_count === 0 ? 'bg-[var(--success)]' : 'bg-[var(--accent)]',
+              )}
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">

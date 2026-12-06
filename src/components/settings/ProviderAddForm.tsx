@@ -1,0 +1,130 @@
+import { useState } from 'react';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import type { ProviderConfig, SaveProviderInput } from '@/lib/types';
+
+interface ProviderAddFormProps {
+  existingProviders: ProviderConfig[];
+  vlmSendNote: string;
+  onSaveProvider: (input: SaveProviderInput) => Promise<boolean>;
+  onCancel: () => void;
+}
+
+const PROVIDER_PRESETS = [
+  {
+    id: 'ollama-local',
+    label: 'Ollama 本地',
+    name: '本地 Ollama',
+    base_url: 'http://127.0.0.1:11434/v1',
+    model: 'qwen3.5:9b',
+    vlm_enabled: true,
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    name: 'DeepSeek 云端',
+    base_url: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    vlm_enabled: false,
+  },
+  {
+    id: 'siliconflow',
+    label: 'SiliconFlow',
+    name: 'SiliconFlow 云端',
+    base_url: 'https://api.siliconflow.cn/v1',
+    model: 'Qwen/Qwen2.5-72B-Instruct',
+    vlm_enabled: false,
+  },
+  {
+    id: 'gemini-openai',
+    label: 'Gemini OpenAI 兼容',
+    name: 'Gemini (OpenAI 兼容)',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+    vlm_enabled: false,
+  },
+] as const;
+
+export function ProviderAddForm({
+  existingProviders,
+  vlmSendNote,
+  onSaveProvider,
+  onCancel,
+}: ProviderAddFormProps) {
+  const [form, setForm] = useState({
+    provider_id: '',
+    name: '',
+    base_url: 'https://api.openai.com/v1',
+    model: '',
+    vlm_enabled: false,
+    api_key: '',
+  });
+
+  const existingIds = new Set(existingProviders.map((p) => p.provider_id));
+  const duplicate = existingIds.has(form.provider_id.trim());
+
+  const applyPreset = (preset: (typeof PROVIDER_PRESETS)[number]) => {
+    let candidateId: string = preset.id;
+    let suffix = 2;
+    while (existingIds.has(candidateId)) {
+      candidateId = `${preset.id}-${suffix}`;
+      suffix += 1;
+    }
+    setForm((s) => ({
+      ...s,
+      provider_id: candidateId,
+      name: preset.name,
+      base_url: preset.base_url,
+      model: preset.model,
+      vlm_enabled: preset.vlm_enabled,
+    }));
+  };
+
+  const handleCreate = async () => {
+    const pid = form.provider_id.trim();
+    if (duplicate || !pid || !form.name.trim()) return;
+    const ok = await onSaveProvider({
+      provider_id: pid,
+      name: form.name.trim(),
+      base_url: form.base_url.trim(),
+      model: form.model.trim(),
+      vlm_enabled: form.vlm_enabled,
+      api_key: form.api_key.trim() ? form.api_key : null,
+    });
+    if (ok) onCancel();
+  };
+
+  return (
+    <div className="mt-3 space-y-2.5 rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg)] p-3.5">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <span className="text-[var(--ink-muted)]">常用预设一键填充：</span>
+        {PROVIDER_PRESETS.map((p) => (
+          <Button key={p.id} size="sm" variant="outline" onClick={() => applyPreset(p)}>
+            {p.label}
+          </Button>
+        ))}
+      </div>
+
+      <div className="grid gap-2 md:grid-cols-2">
+        <Input value={form.provider_id} onChange={(e) => setForm((s) => ({ ...s, provider_id: e.target.value }))} placeholder="唯一标识 (如 deepseek-v3)" />
+        <Input value={form.name} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} placeholder="显示名称 (如 DeepSeek 云端)" />
+      </div>
+      <div className="grid gap-2 md:grid-cols-3">
+        <Input value={form.base_url} onChange={(e) => setForm((s) => ({ ...s, base_url: e.target.value }))} placeholder="Base URL" />
+        <Input value={form.model} onChange={(e) => setForm((s) => ({ ...s, model: e.target.value }))} placeholder="模型名" />
+        <Input type="password" value={form.api_key} onChange={(e) => setForm((s) => ({ ...s, api_key: e.target.value }))} placeholder="API Key (可选)" />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={vlmSendNote}>
+          <input type="checkbox" checked={form.vlm_enabled} onChange={(e) => setForm((s) => ({ ...s, vlm_enabled: e.target.checked }))} />
+          启用 VLM 看图纠错
+        </label>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="ghost" onClick={onCancel}>取消</Button>
+          {duplicate && <span role="alert" className="text-xs text-[var(--danger)]">标识已存在，请改用新标识。</span>}
+          <Button size="sm" disabled={duplicate} variant="primary" onClick={() => void handleCreate()}>添加并保存</Button>
+        </div>
+      </div>
+    </div>
+  );
+}

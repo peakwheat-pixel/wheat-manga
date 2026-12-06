@@ -107,6 +107,10 @@ export const api = {
     invoke<ProviderConfig[]>('delete_provider', { providerId }),
   deleteProviderSecret: (providerId: string) =>
     invoke<void>('delete_provider_secret', { providerId }),
+  testProviderConnection: (providerId: string) =>
+    invoke<string>('test_provider_connection', { providerId }),
+  fetchProviderModels: (providerId: string) =>
+    invoke<string[]>('fetch_provider_models', { providerId }),
   createBackup: (includeCleanCache: boolean) =>
     invoke<BackupEntry>('create_backup', { includeCleanCache }),
   listBackups: () => invoke<BackupEntry[]>('list_backups'),
@@ -145,6 +149,8 @@ export const api = {
   cancelPipeline: () => invoke<void>('cancel_pipeline'),
   reInpaintRegion: (regionId: string, engine?: 'lama' | 'http_plugin') =>
     invoke<void>('re_inpaint_region', { regionId, engine: engine ?? null }),
+  ocrSingleRegion: (regionId: string) =>
+    invoke<RegionItem>('ocr_single_region', { regionId }),
   retranslateRegion: (regionId: string, templateId?: string, providerId?: string) =>
     invoke<string>('retranslate_region', {
       regionId,

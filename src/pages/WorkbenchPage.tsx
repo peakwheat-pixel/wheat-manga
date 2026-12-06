@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Layers, Lock } from 'lucide-react';
+import { Layers } from 'lucide-react';
 import { ExportBookModal } from '@/components/export/ExportBookModal';
-import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
@@ -9,13 +8,15 @@ import { GlossaryModal } from '@/components/workbench/GlossaryModal';
 import { IssueMarkersPanel } from '@/components/workbench/IssueMarkersPanel';
 import { RegionInspector } from '@/components/workbench/RegionInspector';
 import { RegionListPanel } from '@/components/workbench/RegionListPanel';
+import { useWorkbenchShortcuts } from '@/components/workbench/useWorkbenchShortcuts';
 import { useWorkbenchState } from '@/components/workbench/useWorkbenchState';
 import { WorkbenchCanvas } from '@/components/workbench/WorkbenchCanvas';
+import { WorkbenchPageList } from '@/components/workbench/WorkbenchPageList';
+import { WorkbenchShortcutsDialog } from '@/components/workbench/WorkbenchShortcutsDialog';
 import { WorkbenchToolbar } from '@/components/workbench/WorkbenchToolbar';
 import { currentActivity, setActivity, whenIdle } from '@/lib/workbenchActivity';
 import { api } from '@/lib/tauri';
 import type { BookSummary } from '@/lib/types';
-import { cn } from '@/lib/utils';
 
 interface WorkbenchPageProps {
   books: BookSummary[];
@@ -36,6 +37,7 @@ export function WorkbenchPage({
 }: WorkbenchPageProps) {
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [hasHttpInpaint, setHasHttpInpaint] = useState(false);
   const st = useWorkbenchState(selectedBookId, onNotify);
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
@@ -52,6 +54,17 @@ export function WorkbenchPage({
     st.setActivePageIdx(idx);
     onConsumeTargetPage?.();
   }, [targetPage?.seq, selectedBookId, st.pages.length, onConsumeTargetPage]);
+
+  useWorkbenchShortcuts({
+    enabled: !!activeBook,
+    pageLocked: st.activePage?.page_locked ?? false,
+    blocked: st.blocked,
+    onStepPage: st.stepPage,
+    onStepRegion: st.stepRegion,
+    onFlushInspector: st.flushInspector,
+    onToolModeChange: st.setToolMode,
+    onToggleViewMode: () => st.setViewMode((m) => (m === 'clean' ? 'raw' : 'clean')),
+  });
 
   if (!activeBook) {
     return (
@@ -93,6 +106,9 @@ export function WorkbenchPage({
   const handleReInpaintRegion = (rid: string, engine: 'lama' | 'http_plugin' = 'lama') =>
     regionJob(rid, () => api.reInpaintRegion(rid, engine), () => st.loadBookPages(activeBook.id),
       engine === 'http_plugin' ? '已完成单框 AI 重绘' : '已完成单框强制 LaMa 重擦');
+  const handleOcrRegion = (rid: string) =>
+    regionJob(rid, () => api.ocrSingleRegion(rid),
+      async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框 OCR 识别');
   const handleRetranslateRegion = (rid: string) =>
     regionJob(rid, () => api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined),
       async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框重译');
@@ -102,11 +118,15 @@ export function WorkbenchPage({
       <WorkbenchToolbar
         title={activeBook.title}
         progressText={st.progressText}
+        pipelineProgress={st.pipelineProgress}
         templates={st.templates}
         providers={st.providers}
         templateId={st.templateId}
         providerId={st.providerId}
         hasActivePage={st.activePage !== null}
+        pageIndex={st.activePageIdx}
+        pageCount={st.pages.length}
+        regionCount={st.regions.length}
         pageLocked={st.activePage?.page_locked ?? false}
         running={st.running}
         toolMode={st.toolMode}
@@ -118,6 +138,11 @@ export function WorkbenchPage({
         onRedo={() => void st.handleUndoRedo('redo')}
         onMergeSelected={() => void st.handleMergeSelected()}
         onTogglePageLock={() => void st.handleTogglePageLock()}
+        onPrevPage={() => st.stepPage(-1)}
+        onNextPage={() => st.stepPage(1)}
+        onPrevRegion={() => void st.stepRegion(-1)}
+        onNextRegion={() => void st.stepRegion(1)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onTemplateChange={st.setTemplateId}
         onProviderChange={st.setProviderId}
         onRunBook={() => void st.runPipeline(() => api.runBookPipeline(activeBook.id, st.templateId || undefined, st.providerId || undefined))}
@@ -132,43 +157,19 @@ export function WorkbenchPage({
       />
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[210px_1fr_340px]">
-        <Card className="overflow-y-auto p-2">
-          <div className="mb-2 px-2 text-xs font-semibold text-[var(--ink-muted)]">页面（{st.pages.length}）</div>
-          <div className="space-y-1">
-            {st.pages.map((p, idx) => {
-              const openIssues = openIssueCountByPage.get(p.id) ?? 0;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => st.setActivePageIdx(idx)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    void api.revealBookSource(activeBook.id, p.id).catch((err) => onNotify('error', String(err)));
-                  }}
-                  title="左键切页；右键打开原图所在文件夹"
-                  className={cn(
-                    'flex w-full items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-left text-xs cursor-pointer',
-                    idx === st.activePageIdx ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--surface-muted)]',
-                  )}
-                >
-                  <span className="flex items-center gap-1 truncate">
-                    {p.page_locked && <Lock className="h-3 w-3 shrink-0 text-amber-600" />}
-                    第 {p.page_index + 1} 页
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {openIssues > 0 && <Badge tone="danger">{openIssues}</Badge>}
-                    <Badge tone={p.status === 'done' ? 'success' : p.status === 'failed' ? 'danger' : 'neutral'}>{p.status}</Badge>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </Card>
+        <WorkbenchPageList
+          pages={st.pages}
+          activePageIdx={st.activePageIdx}
+          openIssueCountByPage={openIssueCountByPage}
+          onSelectPage={st.setActivePageIdx}
+          onRevealPageSource={(pid) => {
+            void api.revealBookSource(activeBook.id, pid).catch((err) => onNotify('error', String(err)));
+          }}
+        />
 
         <WorkbenchCanvas
           key={st.activePage?.id} activePage={st.activePage}
-          regions={st.regions}
+          regions={st.displayRegions}
           pageIssues={pageIssues}
           fonts={st.fonts}
           viewMode={st.viewMode}
@@ -231,10 +232,14 @@ export function WorkbenchPage({
               pageLocked={st.activePage?.page_locked ?? false}
               running={st.blocked}
               busyRegionId={st.busyRegionId}
-              onUpdateRegion={(next) => void st.handleUpdateRegion(next)}
+              onUpdateRegion={(next) => st.handleUpdateRegion(next)}
+              onLivePreviewChange={st.setLiveRegionOverride}
+              registerFlush={st.registerInspectorFlush}
+              onApplyStyleToPage={(region) => st.handleApplyStyleToPage(region)}
               onSmartBreak={(rid) => void st.handleSmartBreak(rid, false)}
               onStripBreaks={(rid) => void st.handleSmartBreak(rid, true)}
               onReInpaint={(rid, engine) => void handleReInpaintRegion(rid, engine)}
+              onOcrRegion={(rid) => void handleOcrRegion(rid)}
               onRetranslate={(rid) => void handleRetranslateRegion(rid)}
               hasHttpInpaint={hasHttpInpaint}
               onMergeSelected={() => void st.handleMergeSelected()}
@@ -252,6 +257,7 @@ export function WorkbenchPage({
               onMergeSelected={() => void st.handleMergeSelected()}
               onDeleteSelected={() => void st.handleDeleteRegions(st.selectedRegionIds)}
               onReInpaint={(rid) => void handleReInpaintRegion(rid)}
+              onOcrRegion={(rid) => void handleOcrRegion(rid)}
               onRetranslate={(rid) => void handleRetranslateRegion(rid)}
             />
           )}
@@ -286,6 +292,11 @@ export function WorkbenchPage({
         book={activeBook}
         onClose={() => setExportOpen(false)}
         onNotify={onNotify}
+      />
+
+      <WorkbenchShortcutsDialog
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
     </div>
   );

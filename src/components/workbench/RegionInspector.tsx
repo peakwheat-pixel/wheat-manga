@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
-import { Eraser, Languages, Lock, Merge, RotateCcw, Sparkles, Trash2, Unlock, WrapText } from 'lucide-react';
+import { CopyCheck, Eraser, Languages, Lock, Merge, RotateCcw, ScanText, Sparkles, Trash2, Unlock, WrapText } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
 import { RegionStyleFields } from '@/components/workbench/RegionStyleFields';
+import { useInspectorDraft } from '@/components/workbench/useInspectorDraft';
 import { BUILTIN_SYSTEM_FAMILIES, customFontCssFamily, ensureCustomFontLoaded, systemFontCssFamily } from '@/lib/fontLoader';
 import type { FontItem, RegionItem } from '@/lib/types';
 
@@ -14,10 +14,14 @@ interface RegionInspectorProps {
   pageLocked: boolean;
   running: boolean;
   busyRegionId: string | null;
-  onUpdateRegion: (next: RegionItem) => void;
+  onUpdateRegion: (next: RegionItem) => Promise<void> | void;
+  onLivePreviewChange: (region: RegionItem | null) => void;
+  registerFlush?: (fn: (() => Promise<void>) | null) => void;
+  onApplyStyleToPage: (region: RegionItem) => Promise<void> | void;
   onSmartBreak: (regionId: string) => void;
   onStripBreaks: (regionId: string) => void;
   onReInpaint: (regionId: string, engine?: 'lama' | 'http_plugin') => void;
+  onOcrRegion?: (regionId: string) => void;
   onRetranslate: (regionId: string) => void;
   hasHttpInpaint?: boolean;
   onMergeSelected: () => void;
@@ -27,28 +31,19 @@ interface RegionInspectorProps {
 export function RegionInspector(props: RegionInspectorProps) {
   const {
     regions, selectedIds, fonts, pageLocked, running, busyRegionId,
-    onUpdateRegion, onSmartBreak, onStripBreaks, onReInpaint, onRetranslate,
+    onUpdateRegion, onLivePreviewChange, registerFlush, onApplyStyleToPage,
+    onSmartBreak, onStripBreaks, onReInpaint, onOcrRegion, onRetranslate,
     hasHttpInpaint = false, onMergeSelected, onDeleteSelected,
   } = props;
 
   const selectedIndex = regions.findIndex((r) => r.id === selectedIds[0]);
   const region = selectedIds.length === 1 && selectedIndex >= 0 ? regions[selectedIndex] : null;
-  const [draftTr, setDraftTr] = useState('');
-  const [draftSrc, setDraftSrc] = useState('');
-  const [draftStyle, setDraftStyle] = useState({ fs: '', lh: '1.25', rot: '0', tc: '#000000', sc: '#ffffff', sw: '0' });
-
-  useEffect(() => {
-    setDraftTr(region?.translated_text ?? '');
-    setDraftSrc(region?.source_text ?? '');
-    setDraftStyle({
-      fs: region?.font_size != null ? String(region.font_size) : '',
-      lh: String(region?.line_height ?? 1.25),
-      rot: String(region?.rotation ?? 0),
-      tc: region?.text_color || '#000000',
-      sc: region?.stroke_color || '#ffffff',
-      sw: String(region?.stroke_width ?? 0),
-    });
-  }, [region?.id, region?.updated_at]);
+  const { draftTr, draftSrc, draftStyle, updateTranslation, updateSource, updateStyle, flush } = useInspectorDraft({
+    region,
+    onUpdateRegion,
+    onLivePreviewChange,
+    registerFlush,
+  });
 
   const disabled = pageLocked || running;
 
@@ -82,23 +77,13 @@ export function RegionInspector(props: RegionInspectorProps) {
 
   const busy = busyRegionId === region.id;
   const anyLock = region.translation_locked || region.inpaint_locked || region.region_locked;
-  const patch = (fields: Partial<RegionItem>) => onUpdateRegion({ ...region, manual_edited: true, ...fields });
+  const patch = async (fields: Partial<RegionItem>) => {
+    await flush();
+    await onUpdateRegion({ ...region, manual_edited: true, ...fields });
+  };
   const customFonts = fonts.filter((f) => f.source === 'custom');
   const systemFonts = fonts.filter((f) => f.source === 'system');
-  const commitStyle = () => {
-    const fs = draftStyle.fs.trim() ? Number(draftStyle.fs) : null;
-    const lh = Number(draftStyle.lh) || 1.25;
-    const rot = Number(draftStyle.rot) || 0;
-    const sw = Math.max(0, Number(draftStyle.sw) || 0);
-    const tc = draftStyle.tc || '#000000';
-    const sc = sw > 0 ? draftStyle.sc : region.stroke_color;
-    if (
-      fs !== region.font_size || lh !== region.line_height || rot !== region.rotation ||
-      sw !== region.stroke_width || tc !== region.text_color || sc !== region.stroke_color
-    ) {
-      patch({ font_size: fs, line_height: lh, rotation: rot, stroke_width: sw, text_color: tc, stroke_color: sc });
-    }
-  };
+  const syncableCount = regions.filter((r) => !r.region_locked).length;
 
   return (
     <div className="space-y-3 overflow-y-auto p-3 text-xs">
@@ -126,7 +111,7 @@ export function RegionInspector(props: RegionInspectorProps) {
                 size="sm"
                 variant={locked ? 'primary' : 'outline'}
                 disabled={disabled}
-                onClick={() => onUpdateRegion({ ...region, [key]: !locked })}
+                onClick={async () => { await flush(); await onUpdateRegion({ ...region, [key]: !locked }); }}
               >
                 {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                 {label}
@@ -140,11 +125,11 @@ export function RegionInspector(props: RegionInspectorProps) {
         <div className="flex items-center justify-between">
           <span className="font-medium text-[var(--ink)]">译文编辑</span>
           <div className="flex gap-1">
-            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onSmartBreak(region.id)} title="中文避头尾标点智能断行">
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={async () => { await flush(); onSmartBreak(region.id); }} title="中文避头尾标点智能断行">
               <WrapText className="h-3 w-3" />
               避头尾断行
             </Button>
-            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onStripBreaks(region.id)} title="清除手动换行">
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={async () => { await flush(); onStripBreaks(region.id); }} title="清除手动换行">
               <RotateCcw className="h-3 w-3" />
               去换行
             </Button>
@@ -152,16 +137,13 @@ export function RegionInspector(props: RegionInspectorProps) {
         </div>
         <textarea
           rows={4}
+          data-nm-translation-input="true"
           disabled={disabled}
           value={draftTr}
-          onChange={(e) => setDraftTr(e.target.value)}
-          onBlur={() => {
-            if (draftTr !== region.translated_text) {
-              patch({ translated_text: draftTr, manual_edited: true });
-            }
-          }}
+          onChange={(e) => updateTranslation(e.target.value)}
+          onBlur={() => void flush()}
           className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] p-2 text-xs text-[var(--ink)] focus:outline-2 focus:outline-[var(--accent)]"
-          placeholder="输入翻译文本..."
+          placeholder="输入翻译文本（Ctrl+Enter 保存并跳下一个）..."
         />
       </div>
 
@@ -171,12 +153,8 @@ export function RegionInspector(props: RegionInspectorProps) {
           rows={2}
           disabled={disabled}
           value={draftSrc}
-          onChange={(e) => setDraftSrc(e.target.value)}
-          onBlur={() => {
-            if (draftSrc !== region.source_text) {
-              patch({ source_text: draftSrc, manual_edited: true });
-            }
-          }}
+          onChange={(e) => updateSource(e.target.value)}
+          onBlur={() => void flush()}
           className="mt-1.5 w-full rounded border border-[var(--border)] bg-[var(--surface)] p-1.5 text-xs"
         />
       </details>
@@ -184,14 +162,14 @@ export function RegionInspector(props: RegionInspectorProps) {
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">排版方向</span>
-          <Select disabled={disabled} value={region.writing_mode} onChange={(e) => patch({ writing_mode: e.target.value as 'vertical' | 'horizontal' })}>
+          <Select disabled={disabled} value={region.writing_mode} onChange={(e) => void patch({ writing_mode: e.target.value as 'vertical' | 'horizontal' })}>
             <option value="vertical">竖排 (vertical-rl)</option>
             <option value="horizontal">横排 (horizontal)</option>
           </Select>
         </label>
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">对齐方式</span>
-          <Select disabled={disabled} value={region.text_align} onChange={(e) => patch({ text_align: e.target.value })}>
+          <Select disabled={disabled} value={region.text_align} onChange={(e) => void patch({ text_align: e.target.value })}>
             <option value="start">靠前对齐</option>
             <option value="center">居中对齐</option>
             <option value="end">靠后对齐</option>
@@ -199,58 +177,73 @@ export function RegionInspector(props: RegionInspectorProps) {
         </label>
       </div>
 
-      <label className="block space-y-1">
-        <span className="text-[var(--ink-muted)]">字体选择（支持 fonts/ 外置与系统字体）</span>
-        <Select
-          disabled={disabled}
-          value={region.font_family ?? ''}
-          onChange={async (e) => {
-            const val = e.target.value;
-            if (!val) {
-              patch({ font_family: null });
-              return;
-            }
-            const custom = customFonts.find((f) => customFontCssFamily(f) === val);
-            if (custom) {
-              await ensureCustomFontLoaded(custom).catch(() => undefined);
-            }
-            patch({ font_family: val });
+      <div className="grid grid-cols-2 gap-2">
+        <label className="space-y-1">
+          <span className="text-[var(--ink-muted)]">字体选择</span>
+          <Select
+            disabled={disabled}
+            value={region.font_family ?? ''}
+            onChange={async (e) => {
+              const val = e.target.value;
+              if (!val) { await patch({ font_family: null }); return; }
+              const custom = customFonts.find((f) => customFontCssFamily(f) === val);
+              if (custom) await ensureCustomFontLoaded(custom).catch(() => undefined);
+              await patch({ font_family: val });
+            }}
+          >
+            <option value="">默认黑体回退</option>
+            {customFonts.length > 0 && (
+              <optgroup label="外置自定义字体 (fonts/)">
+                {customFonts.map((f) => <option key={f.filename} value={customFontCssFamily(f)}>{f.name} ({f.format})</option>)}
+              </optgroup>
+            )}
+            <optgroup label="常用中文字体">
+              {BUILTIN_SYSTEM_FAMILIES.map((fam) => <option key={fam} value={fam}>{fam}</option>)}
+            </optgroup>
+            {systemFonts.length > 0 && (
+              <optgroup label="系统字体">
+                {systemFonts.map((f) => <option key={f.filename} value={systemFontCssFamily(f)}>{f.name}</option>)}
+              </optgroup>
+            )}
+          </Select>
+        </label>
+        <label className="space-y-1">
+          <span className="text-[var(--ink-muted)]">擦除模式</span>
+          <Select disabled={disabled} value={region.inpaint_mode} onChange={(e) => void patch({ inpaint_mode: e.target.value })}>
+            <option value="lama">lama（Candle LaMa）</option>
+            <option value="auto">auto（自动低方差快填）</option>
+            <option value="solid_fill">solid_fill（纯色快填）</option>
+            {region.inpaint_mode === 'custom' && <option value="custom">custom（自定义）</option>}
+          </Select>
+        </label>
+      </div>
+
+      <RegionStyleFields draftStyle={draftStyle} disabled={disabled} onChange={updateStyle} onCommit={() => void flush()} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 text-[var(--ink-secondary)]">
+          <label className="inline-flex items-center gap-1 cursor-pointer">
+            <input type="checkbox" disabled={disabled} checked={region.in_bubble} onChange={(e) => void patch({ in_bubble: e.target.checked })} />
+            气泡内
+          </label>
+          <label className="inline-flex items-center gap-1 cursor-pointer">
+            <input type="checkbox" disabled={disabled} checked={region.is_sfx} onChange={(e) => void patch({ is_sfx: e.target.checked })} />
+            拟声词
+          </label>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled || syncableCount === 0}
+          onClick={async () => {
+            await flush();
+            await onApplyStyleToPage(region);
           }}
+          title="将字体、字号、排版方向、对齐、行高、字距、字色与描边批量同步到本页所有未锁定气泡"
         >
-          <option value="">默认黑体回退</option>
-          {customFonts.length > 0 && (
-            <optgroup label="外置自定义字体 (fonts/)">
-              {customFonts.map((f) => (
-                <option key={f.filename} value={customFontCssFamily(f)}>{f.name} ({f.format})</option>
-              ))}
-            </optgroup>
-          )}
-          <optgroup label="常用中文字体">
-            {BUILTIN_SYSTEM_FAMILIES.map((fam) => (
-              <option key={fam} value={fam}>{fam}</option>
-            ))}
-          </optgroup>
-          {systemFonts.length > 0 && (
-            <optgroup label="系统字体">
-              {systemFonts.map((f) => (
-                <option key={f.filename} value={systemFontCssFamily(f)}>{f.name}</option>
-              ))}
-            </optgroup>
-          )}
-        </Select>
-      </label>
-
-      <RegionStyleFields draftStyle={draftStyle} disabled={disabled} onChange={setDraftStyle} onCommit={commitStyle} />
-
-      <div className="flex flex-wrap items-center gap-3 text-[var(--ink-secondary)]">
-        <label className="inline-flex items-center gap-1 cursor-pointer">
-          <input type="checkbox" disabled={disabled} checked={region.in_bubble} onChange={(e) => patch({ in_bubble: e.target.checked })} />
-          气泡内
-        </label>
-        <label className="inline-flex items-center gap-1 cursor-pointer">
-          <input type="checkbox" disabled={disabled} checked={region.is_sfx} onChange={(e) => patch({ is_sfx: e.target.checked })} />
-          拟声词
-        </label>
+          <CopyCheck className="h-3 w-3" />
+          应用样式到本页全部气泡
+        </Button>
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2">
@@ -262,6 +255,12 @@ export function RegionInspector(props: RegionInspectorProps) {
           <Button size="sm" variant="outline" disabled={disabled || busy || region.inpaint_locked} onClick={() => onReInpaint(region.id, 'http_plugin')}>
             <Sparkles className="h-3 w-3" />
             AI重绘
+          </Button>
+        )}
+        {onOcrRegion && (
+          <Button size="sm" variant="outline" disabled={disabled || busy || region.region_locked} onClick={() => onOcrRegion(region.id)}>
+            <ScanText className="h-3 w-3" />
+            单框识别 (OCR)
           </Button>
         )}
         <Button size="sm" variant="outline" disabled={disabled || busy || region.translation_locked} onClick={() => onRetranslate(region.id)}>

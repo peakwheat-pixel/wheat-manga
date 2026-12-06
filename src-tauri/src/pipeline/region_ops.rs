@@ -190,9 +190,13 @@ pub async fn re_inpaint_single_region(
     .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
-/// 单框重译（全库读写移入阻塞池，绝不阻塞 Tokio 异步工作线程）
+pub use crate::pipeline::region_ocr::ocr_single_region;
+
+/// 单框重译（全库读写移入阻塞池，绝不阻塞 Tokio 异步工作线程；原文为空时自动先跑单框 OCR）
 pub async fn retranslate_single_region(
     db: &Arc<DbManager>,
+    hub: &Arc<EngineHub>,
+    registry: &[ModelPluginInfo],
     region_id: &str,
     template_id: Option<&str>,
     provider_id: Option<&str>,
@@ -201,7 +205,7 @@ pub async fn retranslate_single_region(
     let tid = template_id.map(str::to_string);
     let pid_arg = provider_id.map(str::to_string);
     let db_r = db.clone();
-    let (target, cfg, template, glossary) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+    let (mut target, cfg, template, glossary) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let target = get_region(&db_r, &rid)?
             .ok_or_else(|| AppError::NotFound("未找到目标气泡".to_string()))?;
         if target.translation_locked {
@@ -222,6 +226,15 @@ pub async fn retranslate_single_region(
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))??;
+
+    if target.source_text.trim().is_empty() {
+        target = ocr_single_region(db, hub, registry, &target.id)
+            .await
+            .map_err(|e| AppError::Validation(format!("当前气泡原文为空且自动单框识别失败：{e}")))?;
+        if target.source_text.trim().is_empty() {
+            return Err(AppError::Validation("自动单框识别结果仍为空，请先手动填写原文后再重译".to_string()));
+        }
+    }
 
     let client = crate::security::endpoint::client()?;
     let input = vec![TranslateBubbleInput { id: target.id.clone(), index: 0, source_text: target.source_text.clone() }];

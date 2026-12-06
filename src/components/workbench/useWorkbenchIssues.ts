@@ -88,7 +88,7 @@ export function useWorkbenchIssues(
 
   return {
     issues, issuesLoaded, focusedIssueId, pendingIssuePin, focusPoint,
-    setPendingIssuePin, setFocusedIssueId, loadIssues, resetIssuesState,
+    setPendingIssuePin, setFocusedIssueId, setFocusPoint, loadIssues, resetIssuesState,
     handleCreateIssue, handleUpdateIssue, handleDeleteIssue, handleJumpToIssue,
   };
 }

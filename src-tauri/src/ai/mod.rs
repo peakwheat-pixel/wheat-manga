@@ -15,6 +15,7 @@ pub mod ocr_hayai_v27;
 mod ocr_hayai_v27_batch;
 pub mod ocr_rope;
 pub mod ort_util;
+pub mod provider_probe;
 pub mod registry;
 pub mod resize_util;
 pub mod traits;

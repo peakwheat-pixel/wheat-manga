@@ -199,6 +199,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         onSaveProvider={handleSaveProvider}
         onDeleteProvider={handleDeleteProvider}
         onDeleteSecret={handleDeleteSecret}
+        onNotify={onNotify}
       />
 
       <ConfirmDialog

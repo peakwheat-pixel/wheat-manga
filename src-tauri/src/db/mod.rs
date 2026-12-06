@@ -15,6 +15,7 @@ pub mod repo_settings;
 pub mod repo_workbench;
 pub mod repo_workbench_sync;
 pub mod schema;
+pub mod typeset_defaults;
 mod source_guard;
 mod restore_validation;
 pub(crate) mod restore_swap;

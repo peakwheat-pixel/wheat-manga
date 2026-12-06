@@ -1,4 +1,4 @@
-import { Eraser, Languages, Lock, Merge, Trash2 } from 'lucide-react';
+import { Eraser, Languages, Lock, Merge, ScanText, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import type { RegionItem } from '@/lib/types';
@@ -13,6 +13,7 @@ interface RegionListPanelProps {
   onMergeSelected: () => void;
   onDeleteSelected: () => void;
   onReInpaint: (regionId: string) => void;
+  onOcrRegion: (regionId: string) => void;
   onRetranslate: (regionId: string) => void;
 }
 
@@ -25,6 +26,7 @@ export function RegionListPanel({
   onMergeSelected,
   onDeleteSelected,
   onReInpaint,
+  onOcrRegion,
   onRetranslate,
 }: RegionListPanelProps) {
   if (regions.length === 0) {
@@ -97,10 +99,14 @@ export function RegionListPanel({
                 </div>
               </div>
 
-              <div className="mt-2 flex gap-1.5 border-t border-[var(--border)] pt-2" onClick={(e) => e.stopPropagation()}>
+              <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2" onClick={(e) => e.stopPropagation()}>
                 <Button size="sm" variant="outline" disabled={pageLocked || busy || r.inpaint_locked} onClick={() => onReInpaint(r.id)}>
                   <Eraser className="h-3 w-3" />
                   重擦
+                </Button>
+                <Button size="sm" variant="outline" disabled={pageLocked || busy || r.region_locked} onClick={() => onOcrRegion(r.id)}>
+                  <ScanText className="h-3 w-3" />
+                  单框识别 (OCR)
                 </Button>
                 <Button size="sm" variant="outline" disabled={pageLocked || busy || r.translation_locked} onClick={() => onRetranslate(r.id)}>
                   <Languages className="h-3 w-3" />

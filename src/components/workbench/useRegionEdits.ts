@@ -26,6 +26,23 @@ export function useRegionEdits({
   page, ready, regions, issues, history, selected, select, publish, refreshIssues, reload,
   setToolMode, inspect, escape, notify,
 }: Props) {
+  const pageRef = useRef(page);
+  const readyRef = useRef(ready);
+  const regionsRef = useRef(regions);
+  const issuesRef = useRef(issues);
+  pageRef.current = page;
+  readyRef.current = ready;
+  regionsRef.current = regions;
+  issuesRef.current = issues;
+
+  const pendingUpdatesRef = useRef<Map<string, RegionItem>>(new Map());
+  const drainingRef = useRef(false);
+  const drainWaitersRef = useRef<Array<() => void>>([]);
+
+  const snapshotFrom = (p: PageItem, rows: RegionItem[]): Snapshot => ({
+    regions: rows,
+    links: issuesRef.current.filter((m) => m.page_id === p.id).map(({ id, region_id }) => ({ id, region_id })),
+  });
   const snapshot = (): Snapshot => ({
     regions,
     links: issues.filter((m) => m.page_id === page?.id).map(({ id, region_id }) => ({ id, region_id })),
@@ -53,16 +70,91 @@ export function useRegionEdits({
     }
   }
 
-  const handleUpdateRegion = (next: RegionItem) => edit(async (p) => {
-    if (next.page_id !== p.id || !regions.some((r) => r.id === next.id && r.updated_at === next.updated_at)) {
-      throw new Error('气泡已变化，请在当前页重试。');
+  const waitForDrain = () => new Promise<void>((resolve) => {
+    if (!drainingRef.current) { resolve(); return; }
+    drainWaitersRef.current.push(resolve);
+  });
+
+  const drainRegionUpdates = async () => {
+    drainingRef.current = true;
+    setActivity('saving');
+    try {
+      while (pendingUpdatesRef.current.size > 0) {
+        const nextEntry = pendingUpdatesRef.current.entries().next();
+        if (nextEntry.done) break;
+        const [rid, draft] = nextEntry.value;
+        pendingUpdatesRef.current.delete(rid);
+        const curPage = pageRef.current;
+        if (!curPage || !readyRef.current || curPage.page_locked || curPage.id !== draft.page_id) continue;
+        const curRows = regionsRef.current;
+        const latest = curRows.find((r) => r.id === rid);
+        if (!latest) continue;
+        const prev = snapshotFrom(curPage, curRows);
+        const saved = await api.updateRegion({
+          ...draft,
+          updated_at: latest.updated_at,
+          text_align: (draft.text_align as 'start' | 'center' | 'end') || 'center',
+          inpaint_mode: (draft.inpaint_mode as 'lama' | 'auto' | 'solid_fill' | 'custom') || 'lama',
+        } as RegionItem & { text_align: 'start' | 'center' | 'end'; inpaint_mode: 'lama' | 'auto' | 'solid_fill' | 'custom' });
+        const nextRows = curRows.map((r) => (r.id === saved.id ? saved : r));
+        regionsRef.current = nextRows;
+        history.pushHistory(curPage.id, prev);
+        publish(curPage.id, nextRows);
+      }
+    } catch (err) {
+      pendingUpdatesRef.current.clear();
+      notify('error', String(err));
+    } finally {
+      drainingRef.current = false;
+      setActivity(null);
+      const waiters = drainWaitersRef.current.splice(0);
+      waiters.forEach((resolve) => resolve());
     }
-    const saved = await api.updateRegion({
-      ...next,
-      text_align: (next.text_align as 'start' | 'center' | 'end') || 'center',
-      inpaint_mode: (next.inpaint_mode as 'lama' | 'auto' | 'solid_fill' | 'custom') || 'lama',
-    });
-    return regions.map((r) => r.id === saved.id ? saved : r);
+  };
+
+  const handleUpdateRegion = (next: RegionItem): Promise<void> => {
+    const curPage = pageRef.current;
+    if (!curPage || !readyRef.current || curPage.page_locked) return Promise.resolve();
+    const act = currentActivity();
+    if (act === 'pipeline' || act === 'region') {
+      notify('info', '当前正在处理流水线或单框任务，请稍后重试');
+      return Promise.resolve();
+    }
+    if (act === 'saving' && !drainingRef.current) {
+      notify('info', '正在保存上一步修改，请稍后重试');
+      return Promise.resolve();
+    }
+    pendingUpdatesRef.current.set(next.id, next);
+    if (drainingRef.current) return waitForDrain();
+    return drainRegionUpdates();
+  };
+
+  const handleApplyStyleToPage = (styleSource: RegionItem) => edit(async (p, prev) => {
+    const targetCount = prev.regions.filter((r) => !r.region_locked).length;
+    if (targetCount === 0) {
+      notify('info', '本页没有可同步的未锁定气泡');
+      return prev.regions;
+    }
+    const nextRegions = prev.regions.map((r) => (
+      r.region_locked
+        ? r
+        : {
+            ...r,
+            font_family: styleSource.font_family,
+            font_size: styleSource.font_size,
+            writing_mode: styleSource.writing_mode,
+            text_align: styleSource.text_align,
+            line_height: styleSource.line_height,
+            letter_spacing: styleSource.letter_spacing,
+            text_color: styleSource.text_color,
+            stroke_color: styleSource.stroke_color,
+            stroke_width: styleSource.stroke_width,
+            manual_edited: true,
+          }
+    ));
+    const rows = await api.syncPageRegionsSnapshot(p.id, p.updated_at, nextRegions, prev.regions, prev.links, prev.links);
+    notify('info', `已将当前气泡样式同步到本页 ${targetCount} 个未锁定气泡`);
+    return rows;
   });
 
   const handleCreateRegionBox = ([x, y, w, h]: [number, number, number, number]) => edit(async (p) => {
@@ -150,5 +242,13 @@ export function useRegionEdits({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  return { handleUpdateRegion, handleCreateRegionBox, handleDeleteRegions, handleMergeSelected, handleSmartBreak, handleUndoRedo };
+  return {
+    handleUpdateRegion,
+    handleApplyStyleToPage,
+    handleCreateRegionBox,
+    handleDeleteRegions,
+    handleMergeSelected,
+    handleSmartBreak,
+    handleUndoRedo,
+  };
 }

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AppShell } from '@/components/AppShell';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppShell, type ToastItem } from '@/components/AppShell';
 import { currentActivity } from '@/lib/workbenchActivity';
 import { api } from '@/lib/tauri';
 import type { AppInfo, BookSummary, NavTab } from '@/lib/types';
@@ -14,10 +14,11 @@ export default function App() {
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
   const [workbenchTargetPage, setWorkbenchTargetPage] = useState<{ bookId: string; pageIndex: number; seq: number } | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
-  const [toast, setToast] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [toast, setToast] = useState<ToastItem | null>(null);
+  const toastSeqRef = useRef(0);
 
   const notify = useCallback((kind: 'info' | 'error', text: string) => {
-    setToast({ kind, text });
+    setToast({ id: ++toastSeqRef.current, kind, text });
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -63,6 +64,9 @@ export default function App() {
           return;
         }
         setActiveTab(tab);
+        if (tab === 'bookshelf') {
+          void refreshAll();
+        }
       }}
       appInfo={appInfo}
       toast={toast}

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
-import { Select } from '@/components/ui/Input';
+import { Input, Select } from '@/components/ui/Input';
+import { BUILTIN_SYSTEM_FAMILIES, customFontCssFamily, systemFontCssFamily } from '@/lib/fontLoader';
 import type { FontItem } from '@/lib/types';
 
 interface GeneralSectionProps {
@@ -25,6 +26,20 @@ export function GeneralSection({
   const inpaintStrategy = String(settingsMap['inpaint.strategy'] ?? 'lama');
   const defaultSfx = String(settingsMap['default.sfx_policy'] ?? 'skip');
   const timeoutSecs = Number(settingsMap['translation.timeout_secs'] ?? 120);
+
+  const defaultFontFamily = String(settingsMap['typeset.default_font_family'] ?? '');
+  const defaultLineHeight = String(settingsMap['typeset.default_line_height'] ?? '1.25');
+  const defaultStrokeWidth = String(settingsMap['typeset.default_stroke_width'] ?? '0');
+  const defaultStrokeColor = String(settingsMap['typeset.default_stroke_color'] ?? '#ffffff');
+  const defaultTextAlign = String(settingsMap['typeset.default_text_align'] ?? 'center');
+
+  const [lhDraft, setLhDraft] = useState(defaultLineHeight);
+  const [swDraft, setSwDraft] = useState(defaultStrokeWidth);
+  const [scDraft, setScDraft] = useState(defaultStrokeColor);
+
+  useEffect(() => { setLhDraft(defaultLineHeight); }, [defaultLineHeight]);
+  useEffect(() => { setSwDraft(defaultStrokeWidth); }, [defaultStrokeWidth]);
+  useEffect(() => { setScDraft(defaultStrokeColor); }, [defaultStrokeColor]);
 
   const customFonts = fonts.filter((f) => f.source === 'custom');
   const systemFonts = fonts.filter((f) => f.source === 'system');
@@ -78,6 +93,117 @@ export function GeneralSection({
               <option value="300">300 秒</option>
               <option value="600">600 秒</option>
             </Select>
+          </div>
+        </div>
+      </Card>
+
+      <Card className="p-5">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--ink)]">默认排版样式</h2>
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
+            应用于工作台手动新建气泡与流水线新识别气泡的初始默认样式（不影响已精修气泡）。
+          </p>
+        </div>
+        <div className="mt-3 grid gap-4 md:grid-cols-5">
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">默认字体</label>
+            <Select
+              className="mt-1.5 w-full"
+              value={defaultFontFamily}
+              onChange={(e) => void onSetSetting('typeset.default_font_family', e.target.value)}
+            >
+              <option value="">默认黑体回退</option>
+              {customFonts.length > 0 && (
+                <optgroup label="外置自定义字体 (fonts/)">
+                  {customFonts.map((f) => (
+                    <option key={f.filename} value={customFontCssFamily(f)}>{f.name} ({f.format})</option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="常用中文字体">
+                {BUILTIN_SYSTEM_FAMILIES.map((fam) => (
+                  <option key={fam} value={fam}>{fam}</option>
+                ))}
+              </optgroup>
+              {systemFonts.length > 0 && (
+                <optgroup label="系统字体">
+                  {systemFonts.map((f) => (
+                    <option key={f.filename} value={systemFontCssFamily(f)}>{f.name}</option>
+                  ))}
+                </optgroup>
+              )}
+            </Select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">默认对齐</label>
+            <Select
+              className="mt-1.5 w-full"
+              value={defaultTextAlign}
+              onChange={(e) => void onSetSetting('typeset.default_text_align', e.target.value)}
+            >
+              <option value="start">靠前对齐</option>
+              <option value="center">居中对齐</option>
+              <option value="end">靠后对齐</option>
+            </Select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">默认行高</label>
+            <Input
+              className="mt-1.5"
+              type="number"
+              step={0.05}
+              min={0.8}
+              max={2.5}
+              value={lhDraft}
+              onChange={(e) => setLhDraft(e.target.value)}
+              onBlur={() => {
+                const n = Number(lhDraft);
+                const clamped = Number.isFinite(n) ? Math.min(2.5, Math.max(0.8, n)) : 1.25;
+                setLhDraft(String(clamped));
+                if (String(clamped) !== defaultLineHeight) {
+                  void onSetSetting('typeset.default_line_height', clamped);
+                }
+              }}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">描边宽</label>
+              <Input
+                className="mt-1.5"
+                type="number"
+                step={0.5}
+                min={0}
+                max={10}
+                value={swDraft}
+                onChange={(e) => setSwDraft(e.target.value)}
+                onBlur={() => {
+                  const n = Number(swDraft);
+                  const clamped = Number.isFinite(n) ? Math.min(10, Math.max(0, n)) : 0;
+                  setSwDraft(String(clamped));
+                  if (String(clamped) !== defaultStrokeWidth) {
+                    void onSetSetting('typeset.default_stroke_width', clamped);
+                  }
+                }}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">描边色</label>
+              <input
+                type="color"
+                value={scDraft}
+                onChange={(e) => setScDraft(e.target.value)}
+                onBlur={() => {
+                  if (scDraft !== defaultStrokeColor) {
+                    void onSetSetting('typeset.default_stroke_color', scDraft);
+                  }
+                }}
+                className="mt-1.5 h-9 w-full cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5"
+              />
+            </div>
           </div>
         </div>
       </Card>

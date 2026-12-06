@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::db::models_pipeline::RegionItem;
 use crate::db::pool::DbManager;
+use crate::db::typeset_defaults::read_typeset_defaults;
 pub use crate::db::repo_page_status::{
     commit_page_translation, mark_page_failed, mark_partial_ocr_failure, update_page_branch_results, update_page_clean_path_only,
     update_page_inpaint_done, update_page_inpaint_result, update_page_mid_status,
@@ -133,10 +134,12 @@ pub fn replace_unlocked_regions(
             params![page_id],
             |r| r.get(0),
         )?;
+        let defaults = read_typeset_defaults(&tx);
         let mut stmt = tx.prepare(
             "INSERT INTO regions (id, page_id, sort_order, panel_index, bbox_x, bbox_y, bbox_w, bbox_h,
-                                  polygon_json, in_bubble, is_sfx, writing_mode, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                  polygon_json, in_bubble, is_sfx, font_family, writing_mode,
+                                  stroke_color, stroke_width, line_height, text_align, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         )?;
         for item in items {
             let cur_box = [item.bbox_x, item.bbox_y, item.bbox_w, item.bbox_h];
@@ -145,19 +148,10 @@ pub fn replace_unlocked_regions(
             }
             let rid = Uuid::new_v4().to_string();
             stmt.execute(params![
-                rid,
-                page_id,
-                base_order + item.sort_order,
-                item.panel_index,
-                item.bbox_x,
-                item.bbox_y,
-                item.bbox_w,
-                item.bbox_h,
-                item.polygon_json,
-                if item.in_bubble { 1 } else { 0 },
-                if item.is_sfx { 1 } else { 0 },
-                item.writing_mode,
-                now
+                rid, page_id, base_order + item.sort_order, item.panel_index,
+                item.bbox_x, item.bbox_y, item.bbox_w, item.bbox_h, item.polygon_json,
+                i64::from(item.in_bubble), i64::from(item.is_sfx), defaults.font_family, item.writing_mode,
+                defaults.stroke_color, defaults.stroke_width, defaults.line_height, defaults.text_align, now
             ])?;
         }
         drop(stmt);
@@ -173,7 +167,7 @@ const OCR_STYLE_JSON: &str = "CASE WHEN manual_edited = 1 AND trim(translated_te
 const OCR_WRITE_HEAD: &str = "UPDATE regions
      SET source_text = ?1,
          text_color = CASE WHEN manual_edited = 1 THEN text_color ELSE ?2 END,
-         stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE ?3 END,
+         stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE COALESCE(?3, stroke_color) END,
          bg_color = CASE WHEN manual_edited = 1 THEN bg_color ELSE ?4 END,
          font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE ?5 END,
          writing_mode = CASE WHEN manual_edited = 1 THEN writing_mode ELSE ?6 END,

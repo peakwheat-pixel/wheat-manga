@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::ai::ort_util::probe_runtime_cuda_status;
+use crate::ai::provider_probe::{fetch_provider_model_ids, probe_provider_connection};
 use crate::ai::registry::{scan_models_dir, ModelPluginInfo};
 use crate::db::backup;
 use crate::db::models::{
@@ -27,7 +28,7 @@ struct StoredProvider {
 }
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 8] = [
+    const ALLOWED: [&str; 13] = [
         "inpaint.strategy",
         "default.sfx_policy",
         "translation.active_provider_id",
@@ -36,6 +37,11 @@ pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
         "model.active.ocr",
         "model.active.inpaint",
         "model.active.upscale",
+        "typeset.default_font_family",
+        "typeset.default_line_height",
+        "typeset.default_stroke_width",
+        "typeset.default_stroke_color",
+        "typeset.default_text_align",
     ];
     if !ALLOWED.contains(&key) {
         return Err(AppError::Validation(format!("不允许写入的设置键: {key}")));
@@ -180,6 +186,16 @@ pub fn delete_provider(state: State<'_, AppState>, provider_id: String) -> AppRe
 pub fn delete_provider_secret(provider_id: String) -> AppResult<()> {
     let acc = credentials::provider_account(&provider_id);
     credentials::delete_secret(&acc)
+}
+
+#[tauri::command]
+pub async fn test_provider_connection(state: State<'_, AppState>, provider_id: String) -> AppResult<String> {
+    probe_provider_connection(&state.db, &provider_id).await
+}
+
+#[tauri::command]
+pub async fn fetch_provider_models(state: State<'_, AppState>, provider_id: String) -> AppResult<Vec<String>> {
+    fetch_provider_model_ids(&state.db, &provider_id).await
 }
 
 #[tauri::command]

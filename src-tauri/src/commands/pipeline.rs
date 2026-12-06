@@ -11,8 +11,8 @@ use crate::db::models_pipeline::{
 use crate::db::{repo_glossary, repo_regions};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::orchestrator::{
-    re_inpaint_single_region, resolve_llm_config, retranslate_single_region, run_book_pages,
-    BookPipelineParams,
+    ocr_single_region as run_ocr_single_region, re_inpaint_single_region, resolve_llm_config,
+    retranslate_single_region, run_book_pages, BookPipelineParams,
 };
 use crate::pipeline::page_runner::OnlyBranch;
 use crate::state::AppState;
@@ -137,6 +137,16 @@ pub async fn re_inpaint_region(
 }
 
 #[tauri::command]
+pub async fn ocr_single_region(
+    state: State<'_, AppState>,
+    region_id: String,
+) -> AppResult<RegionItem> {
+    let _guard = state.try_acquire_lock("单框识别", "执行单框 OCR")?;
+    let registry = snapshot_registry(&state)?;
+    run_ocr_single_region(&state.db, &state.engine_hub, &registry, &region_id).await
+}
+
+#[tauri::command]
 pub async fn retranslate_region(
     state: State<'_, AppState>,
     region_id: String,
@@ -144,8 +154,11 @@ pub async fn retranslate_region(
     provider_id: Option<String>,
 ) -> AppResult<String> {
     let _guard = state.try_acquire_lock("单框重译", "执行单框重译")?;
+    let registry = snapshot_registry(&state)?;
     retranslate_single_region(
         &state.db,
+        &state.engine_hub,
+        &registry,
         &region_id,
         template_id.as_deref(),
         provider_id.as_deref(),

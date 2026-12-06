@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { Check, KeyRound, Plus, Save, Trash2 } from 'lucide-react';
+import { Check, KeyRound, ListFilter, Plus, Save, Trash2, Wifi } from 'lucide-react';
+import { ProviderAddForm } from '@/components/settings/ProviderAddForm';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { Input } from '@/components/ui/Input';
+import { Input, Select } from '@/components/ui/Input';
+import { api } from '@/lib/tauri';
 import type { ProviderConfig, SaveProviderInput } from '@/lib/types';
 
 interface ProvidersSectionProps {
@@ -14,6 +16,7 @@ interface ProvidersSectionProps {
   onSaveProvider: (input: SaveProviderInput) => Promise<boolean>;
   onDeleteProvider: (providerId: string) => Promise<void>;
   onDeleteSecret: (providerId: string) => Promise<void>;
+  onNotify: (kind: 'info' | 'error', text: string) => void;
 }
 
 /** 开启「VLM 看图」的实际行为，供手动开启前知情 */
@@ -27,22 +30,19 @@ export function ProvidersSection({
   onSaveProvider,
   onDeleteProvider,
   onDeleteSecret,
+  onNotify,
 }: ProvidersSectionProps) {
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
   const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
   const [draftModels, setDraftModels] = useState<Record<string, string>>({});
   const [draftVlms, setDraftVlms] = useState<Record<string, boolean>>({});
+  const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
+  const [probeStatus, setProbeStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [busyProbePid, setBusyProbePid] = useState<string | null>(null);
+  const [busyModelsPid, setBusyModelsPid] = useState<string | null>(null);
   const [deletingPid, setDeletingPid] = useState<string | null>(null);
   const [clearingSecretPid, setClearingSecretPid] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [newForm, setNewForm] = useState({
-    provider_id: '',
-    name: '',
-    base_url: 'https://api.openai.com/v1',
-    model: '',
-    vlm_enabled: false,
-    api_key: '',
-  });
 
   const clearDraft = (id: string) => {
     for (const set of [setDraftKeys, setDraftUrls, setDraftModels]) {
@@ -50,22 +50,44 @@ export function ProvidersSection({
     }
     setDraftVlms((cur) => { const next = { ...cur }; delete next[id]; return next; });
   };
-  const duplicate = providers.some((p) => p.provider_id === newForm.provider_id.trim());
 
-  const handleCreate = async () => {
-    const pid = newForm.provider_id.trim();
-    if (duplicate || !pid || !newForm.name.trim()) return;
-    const ok = await onSaveProvider({
-      provider_id: pid,
-      name: newForm.name.trim(),
-      base_url: newForm.base_url.trim(),
-      model: newForm.model.trim(),
-      vlm_enabled: newForm.vlm_enabled,
-      api_key: newForm.api_key.trim() ? newForm.api_key : null,
-    });
-    if (ok) {
-      setNewForm({ provider_id: '', name: '', base_url: 'https://api.openai.com/v1', model: '', vlm_enabled: false, api_key: '' });
-      setAdding(false);
+  const hasUnsavedEndpoint = (p: ProviderConfig) =>
+    (draftUrls[p.provider_id] !== undefined && draftUrls[p.provider_id].trim() !== p.base_url) ||
+    Boolean(draftKeys[p.provider_id]?.trim());
+
+  const handleTest = async (p: ProviderConfig) => {
+    if (hasUnsavedEndpoint(p)) {
+      onNotify('info', '端点或密钥有未保存修改，请先点击「保存」后再测试连接');
+      return;
+    }
+    setBusyProbePid(p.provider_id);
+    try {
+      const msg = await api.testProviderConnection(p.provider_id);
+      setProbeStatus((prev) => ({ ...prev, [p.provider_id]: { ok: true, text: msg } }));
+      onNotify('info', `${p.name}：${msg}`);
+    } catch (err) {
+      const text = String(err);
+      setProbeStatus((prev) => ({ ...prev, [p.provider_id]: { ok: false, text } }));
+      onNotify('error', text);
+    } finally {
+      setBusyProbePid(null);
+    }
+  };
+
+  const handleFetchModels = async (p: ProviderConfig) => {
+    if (hasUnsavedEndpoint(p)) {
+      onNotify('info', '端点或密钥有未保存修改，请先点击「保存」后再拉取模型');
+      return;
+    }
+    setBusyModelsPid(p.provider_id);
+    try {
+      const list = await api.fetchProviderModels(p.provider_id);
+      setFetchedModels((prev) => ({ ...prev, [p.provider_id]: list }));
+      onNotify('info', list.length > 0 ? `已拉取 ${list.length} 个模型，可在下方下拉快捷选择` : '端点连通，但未返回模型列表');
+    } catch (err) {
+      onNotify('error', String(err));
+    } finally {
+      setBusyModelsPid(null);
     }
   };
 
@@ -77,7 +99,7 @@ export function ProvidersSection({
             翻译 API 与 Windows 凭据管理（keyring）
           </h2>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
-            API Key 由 Windows 凭据管理器保存。未绑定端点的旧凭据请重新输入，或清除后重新保存。修改地址或看图授权后，请点击保存。
+            API Key 由 Windows 凭据管理器保存。修改地址或看图授权后请先保存，再执行「测试连接」或「拉取模型」。
           </p>
         </div>
         <Button size="sm" variant="outline" onClick={() => setAdding((v) => !v)}>
@@ -87,28 +109,12 @@ export function ProvidersSection({
       </div>
 
       {adding && (
-        <div className="mt-3 rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-2">
-          <div className="grid gap-2 md:grid-cols-2">
-            <Input value={newForm.provider_id} onChange={(e) => setNewForm((s) => ({ ...s, provider_id: e.target.value }))} placeholder="唯一标识 (如 deepseek-v3)" />
-            <Input value={newForm.name} onChange={(e) => setNewForm((s) => ({ ...s, name: e.target.value }))} placeholder="显示名称 (如 DeepSeek 云端)" />
-          </div>
-          <div className="grid gap-2 md:grid-cols-3">
-            <Input value={newForm.base_url} onChange={(e) => setNewForm((s) => ({ ...s, base_url: e.target.value }))} placeholder="Base URL" />
-            <Input value={newForm.model} onChange={(e) => setNewForm((s) => ({ ...s, model: e.target.value }))} placeholder="模型名" />
-            <Input type="password" value={newForm.api_key} onChange={(e) => setNewForm((s) => ({ ...s, api_key: e.target.value }))} placeholder="API Key (可选)" />
-          </div>
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={VLM_SEND_NOTE}>
-              <input type="checkbox" checked={newForm.vlm_enabled} onChange={(e) => setNewForm((s) => ({ ...s, vlm_enabled: e.target.checked }))} />
-              启用 VLM 看图纠错
-            </label>
-            <div className="flex gap-2">
-              <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>取消</Button>
-              {duplicate && <span role="alert">标识已存在，请改用新标识。</span>}
-              <Button size="sm" disabled={duplicate} variant="primary" onClick={() => void handleCreate()}>添加并保存</Button>
-            </div>
-          </div>
-        </div>
+        <ProviderAddForm
+          existingProviders={providers}
+          vlmSendNote={VLM_SEND_NOTE}
+          onSaveProvider={onSaveProvider}
+          onCancel={() => setAdding(false)}
+        />
       )}
 
       <p className="mt-4 text-[11px] leading-relaxed text-[var(--ink-muted)]">{VLM_SEND_NOTE}</p>
@@ -120,11 +126,13 @@ export function ProvidersSection({
           const vlm = draftVlms[p.provider_id] ?? p.vlm_enabled;
           const apiKey = draftKeys[p.provider_id] ?? '';
           const isActive = activeProviderId === p.provider_id;
+          const modelList = fetchedModels[p.provider_id] ?? [];
+          const probe = probeStatus[p.provider_id];
 
           return (
             <div key={p.provider_id} className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-[var(--ink)]">{p.name}</span>
                   {isActive && <Badge tone="accent">默认</Badge>}
                   <Badge tone={p.has_secret ? 'success' : 'neutral'}>
@@ -140,7 +148,15 @@ export function ProvidersSection({
                     VLM 看图
                   </label>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  <Button size="sm" variant="outline" disabled={busyProbePid === p.provider_id} onClick={() => void handleTest(p)}>
+                    <Wifi className="h-3.5 w-3.5" />
+                    {busyProbePid === p.provider_id ? '探测中...' : '测试连接'}
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busyModelsPid === p.provider_id} onClick={() => void handleFetchModels(p)}>
+                    <ListFilter className="h-3.5 w-3.5" />
+                    {busyModelsPid === p.provider_id ? '拉取中...' : '拉取模型'}
+                  </Button>
                   {!isActive && (
                     <Button size="sm" variant="outline" onClick={() => void onSelectActiveProvider(p.provider_id)}>
                       <Check className="h-3.5 w-3.5" />
@@ -171,9 +187,7 @@ export function ProvidersSection({
                         vlm_enabled: vlm,
                         api_key: apiKey.trim() ? apiKey : null,
                       });
-                      if (ok) {
-                        clearDraft(p.provider_id);
-                      }
+                      if (ok) clearDraft(p.provider_id);
                     }}
                   >
                     <Save className="h-3.5 w-3.5" />
@@ -183,14 +197,44 @@ export function ProvidersSection({
               </div>
 
               {baseUrl.trim() !== p.base_url && <p role="status" className="mt-2 text-xs">端点已变更。请重新输入所需凭据，确认接收方后按需重新开启看图。</p>}
+              {probe && (
+                <p className={`mt-2 text-xs ${probe.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>
+                  {probe.text}
+                </p>
+              )}
+
               <div className="mt-3 grid gap-2 md:grid-cols-3">
-                <Input value={baseUrl} onChange={(e) => {
-                  const nextUrl = e.target.value;
-                  setDraftUrls((prev) => ({ ...prev, [p.provider_id]: nextUrl }));
-                  setDraftVlms((prev) => ({ ...prev, [p.provider_id]: false }));
-                  setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
-                }} placeholder="Base URL" />
-                <Input value={model} onChange={(e) => setDraftModels((prev) => ({ ...prev, [p.provider_id]: e.target.value }))} placeholder="模型名" />
+                <Input
+                  value={baseUrl}
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    setDraftUrls((prev) => ({ ...prev, [p.provider_id]: nextUrl }));
+                    setDraftVlms((prev) => ({ ...prev, [p.provider_id]: false }));
+                    setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
+                  }}
+                  placeholder="Base URL"
+                />
+                <div className="space-y-1.5">
+                  <Input
+                    value={model}
+                    onChange={(e) => setDraftModels((prev) => ({ ...prev, [p.provider_id]: e.target.value }))}
+                    placeholder="模型名"
+                  />
+                  {modelList.length > 0 && (
+                    <Select
+                      className="h-8 text-xs"
+                      value={modelList.includes(model) ? model : ''}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          setDraftModels((prev) => ({ ...prev, [p.provider_id]: e.target.value }));
+                        }
+                      }}
+                    >
+                      <option value="">选择已拉取模型（{modelList.length} 个）...</option>
+                      {modelList.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </Select>
+                  )}
+                </div>
                 <Input
                   type="password"
                   value={apiKey}
@@ -206,11 +250,7 @@ export function ProvidersSection({
       <ConfirmDialog
         open={deletingPid !== null}
         title="确认删除该翻译供应商？"
-        description={
-          deletingPid
-            ? `将移除供应商 ${deletingPid} 并同步清除 Windows 凭据管理器中保存的 API Key。`
-            : ''
-        }
+        description={deletingPid ? `将移除供应商 ${deletingPid} 并同步清除 Windows 凭据管理器中保存的 API Key。` : ''}
         confirmLabel="确认删除"
         cancelLabel="取消"
         destructive
