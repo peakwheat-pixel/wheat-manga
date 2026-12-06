@@ -1,5 +1,7 @@
 import { nmPageCleanUrl, nmPageRawUrl } from './tauri';
-import { loadExportPageBitmap } from './exportPageBitmap';
+import { loadExportPageBitmap, MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize } from './exportPageBitmap';
+
+export { MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize };
 import { drawPageRegionsOnCanvas, preloadRegionFonts } from './textTypesetter';
 import type { ExportImageFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
 
@@ -25,6 +27,7 @@ export async function rasterizePageToBytes(
       await preloadRegionFonts(regions, fonts, true);
     }
 
+    validateExportCanvasSize(bitmap.width, bitmap.height, page.page_index + 1);
     const canvas = document.createElement('canvas');
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;

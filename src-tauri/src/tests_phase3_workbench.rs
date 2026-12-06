@@ -1,9 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::RgbImage;
-use uuid::Uuid;
 
 use crate::db::models_workbench::{
     CreateIssueMarkerInput, CreateRegionInput, MergeRegionsInput, UpdateIssueMarkerInput,
@@ -22,9 +20,8 @@ use crate::db::DbManager;
 use crate::media::fonts::read_custom_font_bytes;
 use crate::media::importer::import_folder;
 
-fn tmp_p3(name: &str) -> (PathBuf, AppPaths, Arc<DbManager>, String, String) {
-    let root = std::env::temp_dir().join(format!("nmv2-p3-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root).unwrap();
+fn tmp_p3(name: &str) -> (crate::tests::TempDirGuard, AppPaths, Arc<DbManager>, String, String) {
+    let root = crate::tests::TempDirGuard::new(&format!("nmv2-p3-{name}"));
     let paths = AppPaths::from_root(root.clone(), false).unwrap();
     let db = Arc::new(DbManager::open(paths.clone()).unwrap());
     let src = root.join("manga");
@@ -37,7 +34,7 @@ fn tmp_p3(name: &str) -> (PathBuf, AppPaths, Arc<DbManager>, String, String) {
 
 #[test]
 fn test_phase3_region_crud_merge_and_lock_guards() {
-    let (root, _paths, db, book_id, page_id) = tmp_p3("crud");
+    let (_root, _paths, db, book_id, page_id) = tmp_p3("crud");
     let r1 = create_region(&db, CreateRegionInput {
         page_id: page_id.clone(), bbox_x: -0.2, bbox_y: 0.1, bbox_w: 0.3, bbox_h: 0.2,
         in_bubble: true, is_sfx: false, writing_mode: "vertical".into(),
@@ -103,12 +100,11 @@ fn test_phase3_region_crud_merge_and_lock_guards() {
         in_bubble: true, is_sfx: false, writing_mode: "vertical".into(), source_text: None, translated_text: None,
     }).unwrap();
     assert!(merge_regions(&db, MergeRegionsInput { page_id: page_id.clone(), region_ids: vec![m.id.clone(), r_extra.id] }).is_err());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn test_phase3_snapshot_undo_preserves_issue_fk_and_issue_crud() {
-    let (root, _paths, db, book_id, page_id) = tmp_p3("undo");
+    let (_root, _paths, db, book_id, page_id) = tmp_p3("undo");
     let r1 = create_region(&db, CreateRegionInput {
         page_id: page_id.clone(), bbox_x: 0.1, bbox_y: 0.1, bbox_w: 0.2, bbox_h: 0.2,
         in_bubble: true, is_sfx: false, writing_mode: "vertical".into(),
@@ -149,12 +145,11 @@ fn test_phase3_snapshot_undo_preserves_issue_fk_and_issue_crud() {
     assert!(reopened.resolved_at.is_none());
     delete_issue_marker(&db, m.id).unwrap();
     assert!(list_issue_markers(&db, &book_id, None, None).unwrap().is_empty());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn test_phase3_custom_font_route_security() {
-    let root = std::env::temp_dir().join(format!("nmv2-p3-font-{}", Uuid::new_v4()));
+    let root = crate::tests::TempDirGuard::new("nmv2-p3-font");
     let fonts_dir = root.join("fonts");
     fs::create_dir_all(&fonts_dir).unwrap();
     fs::write(fonts_dir.join("漫黑体.ttf"), b"TTF_FAKE_HEADER").unwrap();
@@ -167,5 +162,4 @@ fn test_phase3_custom_font_route_security() {
     assert!(read_custom_font_bytes(&fonts_dir, "../secret.ttf").is_err());
     assert!(read_custom_font_bytes(&fonts_dir, "notes.txt").is_err());
     assert!(read_custom_font_bytes(&fonts_dir, "").is_err());
-    let _ = fs::remove_dir_all(root);
 }

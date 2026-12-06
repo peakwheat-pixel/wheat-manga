@@ -35,8 +35,17 @@ pub fn apply_pragmas(conn: &Connection) -> rusqlite::Result<()> {
 type WriteTask = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
 
 struct WriterRuntime {
-    tx: mpsc::Sender<WriteTask>,
-    handle: JoinHandle<()>,
+    tx: Option<mpsc::Sender<WriteTask>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for WriterRuntime {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 pub(super) struct DbInner {
@@ -127,7 +136,10 @@ impl DbManager {
 
         Ok(DbInner {
             pool,
-            writer: WriterRuntime { tx, handle },
+            writer: WriterRuntime {
+                tx: Some(tx),
+                handle: Some(handle),
+            },
         })
     }
 
@@ -173,6 +185,8 @@ impl DbManager {
         inner
             .writer
             .tx
+            .as_ref()
+            .ok_or_else(|| AppError::Channel("写者通道已关闭".to_string()))?
             .send(job)
             .map_err(|e| AppError::Channel(format!("投递写任务失败: {e}")))?;
 
@@ -202,6 +216,8 @@ impl DbManager {
             inner
                 .writer
                 .tx
+                .as_ref()
+                .ok_or_else(|| AppError::Channel("写者通道已关闭".to_string()))?
                 .send(job)
                 .map_err(|e| AppError::Channel(format!("投递异步写任务失败: {e}")))?;
         }
@@ -220,8 +236,7 @@ impl DbManager {
             .take()
             .ok_or_else(|| AppError::Validation("请先处理未完成的数据库恢复".into()))?;
         drop(old.pool);
-        drop(old.writer.tx);
-        let _ = old.writer.handle.join();
+        drop(old.writer);
         let result = super::restore_swap::replace(&self.paths, stage, trust, &mut guard);
         // 先释放库的写锁再作废来源结论，保持「结论锁 -> 库锁」的单向锁序
         drop(guard);

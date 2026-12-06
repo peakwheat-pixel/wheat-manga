@@ -90,7 +90,6 @@ fn test_r5_p1_06_overlap_ocr_fail_and_branch_err_preserves_ocr_stage() {
     assert_eq!(p_after.error_stage.as_deref(), Some("ocr"));
     let regs = list_page_regions(&db, &page.id).unwrap();
     assert!(regs[1].style_json.contains("ocr_failed"));
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -183,7 +182,6 @@ fn test_r5_p1_07_two_round_missing_retry_and_legacy_done_warning() {
     assert_eq!(regs3[0].translated_text, "原文A");
     assert_eq!(regs3[1].translated_text, "补译文乙");
     assert_eq!(inp_cnt.load(Ordering::SeqCst), 1);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -261,5 +259,4 @@ fn test_r5_p2_01_inflight_append_p2_07_force_lama_and_p2_12_async_nonblocking() 
         cnt
     });
     assert!(ticks >= 3);
-    let _ = fs::remove_dir_all(root);
 }

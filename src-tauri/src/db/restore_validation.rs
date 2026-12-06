@@ -94,11 +94,15 @@ pub(super) fn verify_staged_backup_db(
         let _ = rows.next()?;
     }
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(super::schema::SCHEMA_SQL)?;
+    super::schema::init_schema_and_seeds(&expected)?;
     if schema(&check_conn)? != schema(&expected)? {
         return Err(AppError::Validation(
             "备份结构与应用不一致，拒绝附加触发器、视图或修改过的表".into(),
         ));
+    }
+    let expected_builtins = builtin_templates(&expected)?;
+    if builtin_templates(&check_conn)? != expected_builtins {
+        return Err(AppError::Validation("备份篡改了内置 Prompt 模板，已拒绝恢复".into()));
     }
     let mut ids = check_conn.prepare("SELECT id FROM books UNION ALL SELECT id FROM pages")?;
     for row in ids.query_map([], |r| r.get::<_, String>(0))? {
@@ -128,7 +132,40 @@ pub(super) fn verify_staged_backup_db(
             return Err(AppError::Validation("备份含不支持的图片路径".into()));
         }
     }
+    let mut geom = check_conn.prepare(
+        "SELECT bbox_x, bbox_y, bbox_w, bbox_h, font_size, stroke_width, rotation, line_height, letter_spacing FROM regions",
+    )?;
+    let mut grows = geom.query([])?;
+    while let Some(r) = grows.next()? {
+        let (bx, by, bw, bh): (f64, f64, f64, f64) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+        let (fsz, sw, rot, lh, ls): (Option<f64>, f64, f64, f64, f64) = (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?);
+        let valid_bbox = [bx, by, bw, bh].into_iter().all(f64::is_finite)
+            && (0.0..=1.0).contains(&bx) && (0.0..=1.0).contains(&by)
+            && bw > 0.0 && bw <= 1.0 && bh > 0.0 && bh <= 1.0
+            && bx + bw <= 1.001 && by + bh <= 1.001;
+        let valid_style = fsz.is_none_or(|v| v.is_finite() && (4.0..=512.0).contains(&v))
+            && sw.is_finite() && (0.0..=64.0).contains(&sw)
+            && rot.is_finite() && (-360.0..=360.0).contains(&rot)
+            && lh.is_finite() && (0.5..=5.0).contains(&lh)
+            && ls.is_finite() && (-50.0..=200.0).contains(&ls);
+        if !valid_bbox || !valid_style {
+            return Err(AppError::Validation("备份包含越界或非法的气泡几何/排版参数，已拒绝导入".into()));
+        }
+    }
+    let bad_marker: bool = check_conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM issue_markers WHERE (pos_x IS NOT NULL AND (pos_x < 0 OR pos_x > 1)) OR (pos_y IS NOT NULL AND (pos_y < 0 OR pos_y > 1)))",
+        [], |r| r.get(0),
+    )?;
+    if bad_marker {
+        return Err(AppError::Validation("备份包含越界的 issue_markers 坐标".into()));
+    }
     Ok(())
+}
+
+fn builtin_templates(c: &Connection) -> AppResult<Vec<(String, String, String, String, String)>> {
+    let mut q = c.prepare("SELECT id, name, category, system_prompt, user_prompt FROM prompt_templates WHERE is_builtin = 1 ORDER BY id")?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 fn schema(c: &Connection) -> AppResult<Vec<(String, String, String)>> {

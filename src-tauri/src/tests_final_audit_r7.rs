@@ -179,7 +179,6 @@ fn test_r7_p1_h_blank_ocr_box_is_protected_and_retry_is_incremental() {
     assert!(!regions[1].translated_text.trim().is_empty(), "空白框重试后应得到译文");
     assert!(regions.iter().all(|r| !r.style_json.contains("ocr_failed")));
     drop(hub);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 所有框都返回空白时同样不得擦除任何像素，整页失败
@@ -209,7 +208,6 @@ fn test_r7_p1_h_all_blank_ocr_erases_nothing() {
     assert_eq!(clean_pixel(&paths.clean_cache_dir, &after, 26, 16), ORIGINAL);
     assert!(list_page_regions(&db, &after.id).unwrap().iter().all(|r| r.style_json.contains("ocr_failed")));
     drop(hub);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 手工框「原文为空、已有译文」经 OCR 补上原文后不会再进入翻译，translation_pending 必须随之清除，
@@ -273,6 +271,4 @@ fn test_r7_manual_box_pending_flag_follows_translation_need() {
         "{:?}", rows.iter().map(|r| &r.style_json).collect::<Vec<_>>());
     assert_eq!(page(&db2, &book2.id).status, "done");
     drop(hub);
-    let _ = fs::remove_dir_all(root);
-    let _ = fs::remove_dir_all(root2);
 }

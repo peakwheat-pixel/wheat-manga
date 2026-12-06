@@ -162,6 +162,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       onPointerDown={onStagePointerDown}
       onPointerMove={onStagePointerMove}
       onPointerUp={onStagePointerUp}
+      onPointerCancel={onStagePointerUp}
       onContextMenu={(ev) => {
         ev.preventDefault();
         const [nx, ny] = toNorm(ev.clientX, ev.clientY);

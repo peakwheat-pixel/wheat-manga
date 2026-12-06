@@ -142,12 +142,15 @@ pub(crate) fn run_decoder_step(
 }
 
 pub(crate) fn argmax_last_logit(logits: &ArrayViewD<'_, f32>) -> i64 {
-    logits
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(i, _)| i as i64)
-        .unwrap_or(EOS_TOKEN_ID)
+    let mut best_idx: Option<usize> = None;
+    let mut best_val = f32::NEG_INFINITY;
+    for (i, &v) in logits.iter().enumerate() {
+        if best_idx.is_none() || (!v.is_nan() && (best_val.is_nan() || v > best_val)) {
+            best_val = v;
+            best_idx = Some(i);
+        }
+    }
+    best_idx.map(|i| i as i64).unwrap_or(EOS_TOKEN_ID)
 }
 
 impl HayaiOcrV27 {
@@ -160,9 +163,9 @@ impl HayaiOcrV27 {
                 return Err(AppError::NotFound(format!("缺少 Hayai v2.7 {label} 文件: {}", p.display())));
             }
         }
-        let max_patches = info.input.as_ref().and_then(|v| v.get("max_patches")).and_then(|v| v.as_u64()).unwrap_or(384) as u32;
-        let min_patches = info.input.as_ref().and_then(|v| v.get("min_patches")).and_then(|v| v.as_u64()).unwrap_or(64) as u32;
-        let max_new_tokens = info.defaults.as_ref().and_then(|v| v.get("max_new_tokens")).and_then(|v| v.as_u64()).unwrap_or(256) as usize;
+        let max_patches = (info.input.as_ref().and_then(|v| v.get("max_patches")).and_then(|v| v.as_u64()).unwrap_or(384) as u32).clamp(64, 1024);
+        let min_patches = (info.input.as_ref().and_then(|v| v.get("min_patches")).and_then(|v| v.as_u64()).unwrap_or(64) as u32).clamp(16, max_patches);
+        let max_new_tokens = (info.defaults.as_ref().and_then(|v| v.get("max_new_tokens")).and_then(|v| v.as_u64()).unwrap_or(256) as usize).clamp(16, 1024);
         let text_rope_offset = info.defaults.as_ref().and_then(|v| v.get("text_rope_offset")).and_then(|v| v.as_f64()).unwrap_or(64.0) as f32;
         let max_batch_size = info.defaults.as_ref().and_then(|v| v.get("max_batch_size")).and_then(|v| v.as_u64()).unwrap_or(8).clamp(1, 16) as usize;
 
@@ -181,9 +184,9 @@ impl HayaiOcrV27 {
             vision: Mutex::new(vision),
             decoder: Mutex::new(decoder),
             tokenizer,
-            max_patches: max_patches.max(64),
-            min_patches: min_patches.max(16),
-            max_new_tokens: max_new_tokens.max(16),
+            max_patches,
+            min_patches,
+            max_new_tokens,
             text_rope_offset,
             vision_dynamic_batch,
             decoder_dynamic_batch,

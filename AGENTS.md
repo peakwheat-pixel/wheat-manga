@@ -6,7 +6,7 @@
 
 * 架构原则：严格单进程。禁止引入 Python Sidecar、PyInstaller、host_bridge 或任何常驻子进程；禁止在主程序内置 GGUF/llama.cpp 推理引擎；禁止复刻旧版跨进程 HMAC 授权或 14 层历史数据库迁移。
 
-* 编译隔离（重要）：`Cargo.toml` 必须将 `cuda` 设为可选 Feature（默认纯 CPU 编译，确保阶段 1 无需 CUDA 环境即可秒编）；阶段 2 装齐 Windows 前置环境（Rustup + Node.js + VS C++ Build Tools + CUDA Toolkit 12.x + cuDNN）后使用 `--features cuda` 启用 GPU 推理。
+* 编译隔离（重要）：`Cargo.toml` 必须将 `cuda` 设为可选 Feature（默认纯 CPU 编译，确保阶段 1 无需 CUDA 环境即可秒编）；阶段 2 装齐 Windows 前置环境（Rustup + Node.js + VS C++ Build Tools + CUDA Toolkit 12.x / 13.x + cuDNN）后使用 `--features cuda` 启用 GPU 推理。
 
 * SQLite 并发防互锁（吸取旧版 [connection.py](https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk) TASK-060 教训）：强制开启 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=15000`、`PRAGMA foreign_keys=ON`，并使用独立单写者通道或线程安全连接池（严禁 UI 线程与后台流水线共用裸连接），防止事务互锁导致页面卡死在 `running`。
 

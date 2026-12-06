@@ -1,5 +1,3 @@
-use std::fs;
-
 use image::{ImageFormat, Rgb, RgbImage};
 use lopdf::Document;
 
@@ -182,5 +180,4 @@ fn test_r6_p1_04_embedded_font_program_conforms_to_opentype() {
     assert_eq!(map.len(), num_glyphs as usize * 2, "CIDToGIDMap 须覆盖 CID 0..=max_cid");
     let gids: Vec<u16> = map.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
     assert!(gids.iter().enumerate().all(|(cid, gid)| cid as u16 == *gid), "Identity 映射");
-    let _ = fs::remove_dir_all(root);
 }

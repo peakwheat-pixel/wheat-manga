@@ -16,10 +16,34 @@ use crate::db::DbManager;
 use crate::media::importer::{import_archive, import_folder, import_images};
 use crate::media::reader::{pdf_placeholder_svg, read_clean_or_raw};
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nmv2-test-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+pub(crate) struct TempDirGuard(pub PathBuf);
+
+impl TempDirGuard {
+    pub fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for TempDirGuard {
+    type Target = PathBuf;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if fs::remove_dir_all(&self.0).is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn temp_dir(name: &str) -> TempDirGuard {
+    TempDirGuard::new(&format!("nmv2-test-{name}"))
 }
 
 /// 生成合法的 1x1 像素 PNG 字节流
@@ -48,7 +72,6 @@ fn test_wal_schema_and_builtin_templates() {
     assert!(templates.len() >= 3);
     assert!(templates.iter().any(|t| t.name == "日漫自然口语" && t.is_builtin));
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -87,7 +110,6 @@ fn test_readonly_imports_and_safe_delete() {
     assert!(img1.is_file() && img2.is_file());
     assert_eq!(list_books(&db).unwrap().len(), 2);
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -120,7 +142,6 @@ fn test_backup_restore_and_corrupt_rejection() {
     }
     assert!(restore_backup(&db, "bad.zip").is_err());
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -171,7 +192,6 @@ fn test_models_scan_and_clean_cache_fallback() {
     let payload = read_clean_or_raw(&db, &pages[0].id).unwrap();
     assert_eq!(payload.bytes, tiny_png());
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -185,7 +205,6 @@ fn test_clean_image_path_security() {
     assert!(paths.resolve_clean_image("C:foo.png").is_none());
     assert!(paths.resolve_clean_image("/abs/path.png").is_none());
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -214,7 +233,6 @@ fn test_model_sha256_and_manifest_fields() {
     assert!(!bad_scan[0].weights_ready);
     assert_eq!(bad_scan[0].sha256_verified, Some(false));
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -239,5 +257,4 @@ fn test_backup_uniqueness_single_query_and_pdf_fallback() {
     assert_eq!(svg.mime, "image/svg+xml");
     assert!(String::from_utf8_lossy(&svg.bytes).contains("PDF 第 3 页"));
 
-    let _ = fs::remove_dir_all(root);
 }

@@ -33,6 +33,7 @@ export function ProvidersSection({
   const [draftModels, setDraftModels] = useState<Record<string, string>>({});
   const [draftVlms, setDraftVlms] = useState<Record<string, boolean>>({});
   const [deletingPid, setDeletingPid] = useState<string | null>(null);
+  const [clearingSecretPid, setClearingSecretPid] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [newForm, setNewForm] = useState({
     provider_id: '',
@@ -147,7 +148,7 @@ export function ProvidersSection({
                     </Button>
                   )}
                   {p.has_secret && (
-                    <Button size="sm" variant="ghost" onClick={() => onDeleteSecret(p.provider_id)}>
+                    <Button size="sm" variant="ghost" onClick={() => setClearingSecretPid(p.provider_id)}>
                       <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
                       清除 Key
                     </Button>
@@ -219,6 +220,20 @@ export function ProvidersSection({
           if (target) { clearDraft(target); await onDeleteProvider(target); }
         }}
         onCancel={() => setDeletingPid(null)}
+      />
+      <ConfirmDialog
+        open={clearingSecretPid !== null}
+        title="确认清除该供应商的 API Key？"
+        description={clearingSecretPid ? `将从 Windows 凭据管理器中移除 ${clearingSecretPid} 已保存的密钥。` : ''}
+        confirmLabel="确认清除"
+        cancelLabel="取消"
+        destructive
+        onConfirm={async () => {
+          const target = clearingSecretPid;
+          setClearingSecretPid(null);
+          if (target) await onDeleteSecret(target);
+        }}
+        onCancel={() => setClearingSecretPid(null)}
       />
     </Card>
   );

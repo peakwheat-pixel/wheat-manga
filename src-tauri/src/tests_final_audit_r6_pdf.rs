@@ -150,7 +150,6 @@ fn test_r6_p1_03_pdf_rejects_pages_not_equivalent_to_single_bitmap() {
         let err = extract(&doc).err().unwrap_or_else(|| panic!("{name} 应被拒绝"));
         assert!(err.contains(needle), "{name}: 期望含「{needle}」，实际「{err}」");
     }
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 能证明等价的页面放行：继承的资源与页面框、与 MediaBox 一致的 CropBox
@@ -166,7 +165,6 @@ fn test_r6_p1_03_pdf_accepts_inherited_resources_and_matching_crop_box() {
     same_crop.set("CropBox", rect(square));
     let doc = build_pdf(&root.join("same_crop.pdf"), &PageSpec { page_extra: same_crop, ..PageSpec::new(square, full, [8, 8]) });
     assert_eq!(extract(&doc).unwrap().0, 8);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 会改变像素、抽取逻辑却不理解的图像属性一律拒绝：/Decode 翻转分量，/SMask 与 /Mask 叠加透明度，
@@ -191,7 +189,6 @@ fn test_r7_p1_o_pdf_rejects_image_attributes_that_change_pixels() {
         let err = extract(&doc).err().unwrap_or_else(|| panic!("{name} 应被拒绝"));
         assert!(err.contains(needle), "{name}: 期望含「{needle}」，实际「{err}」");
     }
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 内容流里的旋转绘制与 /Rotate 都要折算进抽取结果，最终像素方向与页面外观一致
@@ -227,7 +224,6 @@ fn test_r6_p1_03_pdf_rotated_drawings_are_uprighted() {
     let doc = build_pdf(&root.join("both.pdf"), &PageSpec { page_extra: rotate90, ..PageSpec::new(portrait, counter_clockwise, [8, 4]) });
     let (w, h, img) = extract(&doc).unwrap();
     assert_eq!((w, h, px(&img, 0, 0), px(&img, 7, 0)), (8, 4, RED, GREEN));
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 写出一份 5 个对象的最小 PDF（1 catalog / 2 pages / 3 page / 4 contents），返回文件字节
@@ -250,8 +246,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 /// 未达阈值时沿用传统交叉引用表
 #[test]
 fn test_r6_p2_xref_stream_when_offset_field_would_overflow() {
-    let dir = std::env::temp_dir().join(format!("nmv2-xref-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::tests::TempDirGuard::new("nmv2-xref");
     let (classic_path, stream_path) = (dir.join("classic.pdf"), dir.join("stream.pdf"));
 
     let classic = write_minimal_pdf(&classic_path, PdfStreamWriter::create);
@@ -283,5 +278,4 @@ fn test_r6_p2_xref_stream_when_offset_field_would_overflow() {
     let digits: Vec<u8> = stream[marker + 10..].iter().copied().take_while(u8::is_ascii_digit).collect();
     let startxref: usize = std::str::from_utf8(&digits).unwrap().parse().unwrap();
     assert!(stream[startxref..].starts_with(b"5 0 obj"), "startxref 应指向交叉引用流自身");
-    let _ = fs::remove_dir_all(&dir);
 }

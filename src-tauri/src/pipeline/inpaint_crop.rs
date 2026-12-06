@@ -182,15 +182,23 @@ fn inpaint_local_crop(
     inpainter: &dyn InpaintEngine,
 ) -> AppResult<()> {
     let (w, h, pad) = (raw_rgb.width, raw_rgb.height, 96u32);
+    if w == 0 || h == 0 || targets.is_empty() { return Ok(()); }
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
     for r in targets {
-        min_x = min_x.min(((r.bbox_x as f32 * w as f32).floor() as u32).saturating_sub(pad));
-        min_y = min_y.min(((r.bbox_y as f32 * h as f32).floor() as u32).saturating_sub(pad));
-        max_x = max_x.max((((r.bbox_x + r.bbox_w) as f32 * w as f32).ceil() as u32 + pad).min(w));
-        max_y = max_y.max((((r.bbox_y + r.bbox_h) as f32 * h as f32).ceil() as u32 + pad).min(h));
+        let bx = if r.bbox_x.is_finite() { r.bbox_x.clamp(0.0, 1.0) } else { 0.0 };
+        let by = if r.bbox_y.is_finite() { r.bbox_y.clamp(0.0, 1.0) } else { 0.0 };
+        let bw = if r.bbox_w.is_finite() { r.bbox_w.clamp(0.0, 1.0) } else { 0.0 };
+        let bh = if r.bbox_h.is_finite() { r.bbox_h.clamp(0.0, 1.0) } else { 0.0 };
+        min_x = min_x.min(((bx as f32 * w as f32).floor() as u32).saturating_sub(pad));
+        min_y = min_y.min(((by as f32 * h as f32).floor() as u32).saturating_sub(pad));
+        max_x = max_x.max((((bx + bw) as f32 * w as f32).ceil() as u32).saturating_add(pad).min(w));
+        max_y = max_y.max((((by + bh) as f32 * h as f32).ceil() as u32).saturating_add(pad).min(h));
     }
-    let cw = max_x.saturating_sub(min_x).max(16).min(w - min_x);
-    let ch = max_y.saturating_sub(min_y).max(16).min(h - min_y);
+    let min_x = min_x.min(w.saturating_sub(1));
+    let min_y = min_y.min(h.saturating_sub(1));
+    let cw = max_x.saturating_sub(min_x).max(16).min(w.saturating_sub(min_x));
+    let ch = max_y.saturating_sub(min_y).max(16).min(h.saturating_sub(min_y));
+    if cw == 0 || ch == 0 { return Ok(()); }
 
     let mut crop_rgb = vec![0u8; (cw * ch * 3) as usize];
     let mut crop_mask = vec![0u8; (cw * ch) as usize];

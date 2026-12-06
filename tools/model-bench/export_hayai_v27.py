@@ -17,6 +17,7 @@ from tokenizers import Tokenizer
 from transformers import AutoImageProcessor, AutoModel
 
 REPO_ID = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
+HAYAI_REVISION = os.environ.get("HAYAI_REVISION", "90fc61482c33858ee9ea227cd797f6fdff33345c")
 APPDATA_ROOT = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData/Roaming"))
 DEFAULT_OUT = pathlib.Path(os.environ.get("NEW_MANGA_MODELS_DIR") or (APPDATA_ROOT / "NewMangaV2/models")) / "ocr/hayai-v2.7-onnx"
 
@@ -182,7 +183,7 @@ def verify_parity(pt_model: nn.Module, out_dir: pathlib.Path) -> None:
         assert diff < 1e-3, f"Prefill logits 偏差过大: {diff}"
 
     # 2. 异尺寸 B=2 动态 Batch 贪婪解码（同时覆盖 B=1 与 B=2）
-    ip = AutoImageProcessor.from_pretrained(REPO_ID, trust_remote_code=True)
+    ip = AutoImageProcessor.from_pretrained(REPO_ID, revision=HAYAI_REVISION, trust_remote_code=True)
     samples = []
     for size, txt in [((240, 80), "Hello 123!"), ((160, 120), "Test 456")]:
         im = Image.new("RGB", size, (255, 255, 255))
@@ -248,10 +249,10 @@ def main() -> None:
     verify_only = "--verify-only" in sys.argv
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     out_dir = pathlib.Path(args[0]) if args else DEFAULT_OUT
-    model = AutoModel.from_pretrained(REPO_ID, trust_remote_code=True).eval().float().requires_grad_(False)
+    model = AutoModel.from_pretrained(REPO_ID, revision=HAYAI_REVISION, trust_remote_code=True).eval().float().requires_grad_(False)
     if verify_only: return verify_parity(model, out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(hf_hub_download(REPO_ID, "tokenizer.json"), out_dir / "hayai-ocr-tokenizer.json")
+    shutil.copyfile(hf_hub_download(REPO_ID, "tokenizer.json", revision=HAYAI_REVISION), out_dir / "hayai-ocr-tokenizer.json")
     with torch.no_grad():
         hp, wp, b_exp = 5, 7, 2
         torch.onnx.export(

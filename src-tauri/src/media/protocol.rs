@@ -145,6 +145,5 @@ mod tests {
         assert_eq!(strict.status(), StatusCode::OK);
         assert_eq!(strict.into_body(), clean_bytes);
         drop(db);
-        let _ = fs::remove_dir_all(root);
     }
 }

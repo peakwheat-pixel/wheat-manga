@@ -16,35 +16,29 @@ pub fn sigmoid(x: f32) -> f32 {
 }
 
 pub fn bbox_iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    let ax2 = a[0] + a[2];
-    let ay2 = a[1] + a[3];
-    let bx2 = b[0] + b[2];
-    let by2 = b[1] + b[3];
-
-    let ix1 = a[0].max(b[0]);
-    let iy1 = a[1].max(b[1]);
-    let ix2 = ax2.min(bx2);
-    let iy2 = ay2.min(by2);
-    let inter = (ix2 - ix1).max(0.0) * (iy2 - iy1).max(0.0);
+    let inter = ((a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0])).max(0.0)
+        * ((a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1])).max(0.0);
     let union = (a[2] * a[3]).max(0.0) + (b[2] * b[3]).max(0.0) - inter;
-    if union <= 1e-9 {
-        0.0
-    } else {
-        inter / union
-    }
+    if union <= 1e-9 { 0.0 } else { inter / union }
 }
 
-/// 跨切片同类 NMS 去重
+fn bbox_contained(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let inter = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let inter_y = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    let min_area = (a[2].max(0.0) * a[3].max(0.0)).min(b[2].max(0.0) * b[3].max(0.0));
+    if min_area <= 1e-9 || inter <= 0.0 || inter_y <= 0.0 { 0.0 } else { (inter * inter_y) / min_area }
+}
+
+/// 跨切片同类 NMS 与高包含率嵌套框去重
 pub fn nms_candidates(mut items: Vec<RawCandidate>, iou_thresh: f32) -> Vec<RawCandidate> {
     items.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
     let mut kept: Vec<RawCandidate> = Vec::new();
     for item in items {
-        let suppressed = kept
-            .iter()
-            .any(|k| k.class_id == item.class_id && bbox_iou(&k.bbox, &item.bbox) > iou_thresh);
-        if !suppressed {
-            kept.push(item);
-        }
+        let suppressed = kept.iter().any(|k| {
+            k.class_id == item.class_id
+                && (bbox_iou(&k.bbox, &item.bbox) > iou_thresh || bbox_contained(&k.bbox, &item.bbox) >= 0.80)
+        });
+        if !suppressed { kept.push(item); }
     }
     kept
 }
@@ -247,17 +241,9 @@ pub fn decode_rle_to_mask(rle: &[u8], out_w: u32, out_h: u32, dilate_px: u32, ds
 /// 利用分镜框 panel_index 对检测区域做阅读顺序排序（支持 RTL/LTR/条漫）
 pub fn sort_regions_reading_order(regions: &mut [DetectedRegion], rtl: bool) {
     regions.sort_by(|a, b| {
-        let pa = a.panel_index.unwrap_or(u32::MAX);
-        let pb = b.panel_index.unwrap_or(u32::MAX);
-        pa.cmp(&pb).then_with(|| {
-            let ay_band = (a.bbox[1] * 12.0).round() as i32;
-            let by_band = (b.bbox[1] * 12.0).round() as i32;
-            ay_band.cmp(&by_band).then_with(|| {
-                if rtl {
-                    b.bbox[0].total_cmp(&a.bbox[0])
-                } else {
-                    a.bbox[0].total_cmp(&b.bbox[0])
-                }
+        a.panel_index.unwrap_or(u32::MAX).cmp(&b.panel_index.unwrap_or(u32::MAX)).then_with(|| {
+            ((a.bbox[1] * 12.0).round() as i32).cmp(&((b.bbox[1] * 12.0).round() as i32)).then_with(|| {
+                if rtl { b.bbox[0].total_cmp(&a.bbox[0]) } else { a.bbox[0].total_cmp(&b.bbox[0]) }
             })
         })
     });

@@ -1,9 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use image::RgbImage;
-use uuid::Uuid;
 
 use crate::ai::detector_post::{mask_to_polygon, mask_to_rle};
 use crate::ai::inpaint_lama_ffc::{irfft2_ortho_plane, rfft2_ortho_plane};
@@ -21,10 +19,8 @@ use crate::error::AppResult;
 use crate::pipeline::mask_utils::{run_page_inpaint, PageInpaintJob};
 use crate::pipeline::vlm_overlay::{render_numbered_boxes, VlmBoxLabel};
 
-fn tmp_root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nmv2-fix-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn tmp_root(name: &str) -> crate::tests::TempDirGuard {
+    crate::tests::TempDirGuard::new(&format!("nmv2-fix-{name}"))
 }
 
 #[test]
@@ -108,7 +104,6 @@ fn test_dedup_locks_and_preserve_translate_status_on_reinpaint() {
     assert_eq!(p.error_stage.as_deref(), Some("translate"));
     assert_eq!(p.error_message.as_deref(), Some("LLM timeout"));
 
-    let _ = fs::remove_dir_all(root);
 }
 
 struct MockCropCheckInpainter(Mutex<Vec<(u32, u32)>>);
@@ -184,7 +179,6 @@ fn test_local_crop_inpaint_preserves_locked_pixels_and_utf8_preview() {
     let err = parse_translation_json(&long_cjk, &[TranslateBubbleInput { id: "1".into(), index: 0, source_text: "x".into() }]).unwrap_err();
     assert!(err.to_string().contains("解析翻译 JSON 失败"));
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -253,7 +247,6 @@ fn test_rtdetr_plugin_manifest_mapping() {
     let found = reg.iter().find(|m| m.id == "rtdetr-v2").unwrap();
     assert!(found.weights_ready && found.arch == "rtdetr_v2");
     let _ = ModelFileManifest { role: "weights".into(), path: "detector.onnx".into(), sha256: None };
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

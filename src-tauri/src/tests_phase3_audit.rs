@@ -1,11 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::RgbImage;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use uuid::Uuid;
 
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::glossary::filter_confirmed_glossary;
@@ -26,10 +24,8 @@ use crate::error::AppResult;
 use crate::media::importer::import_folder;
 use crate::pipeline::page_runner::{run_single_page, PageRunConfig};
 
-fn tmp_p3a(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("nmv2-p3a-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&d).unwrap();
-    d
+fn tmp_p3a(name: &str) -> crate::tests::TempDirGuard {
+    crate::tests::TempDirGuard::new(&format!("nmv2-p3a-{name}"))
 }
 
 fn spawn_mock_llm(rt: &tokio::runtime::Runtime, reply_json: String) -> String {
@@ -110,7 +106,6 @@ fn test_phase3_audit_p1_snapshot_guards_cross_page_issue_and_auto_glossary() {
     assert_eq!(confirm_book_auto_glossary(&db, book.id.clone()).unwrap(), 1);
     let terms = list_glossary_terms(&db, Some(&book.id)).unwrap();
     assert_eq!(filter_confirmed_glossary(&terms).len(), 1);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -168,5 +163,4 @@ fn test_phase3_audit_p1_02_manual_blank_region_gets_ocr_and_translated() {
     assert_eq!((blank_after.source_text.as_str(), blank_after.translated_text.as_str()), ("ありがとう", "谢谢"));
     let edited_after = get_region(&db, &r_edited.id).unwrap().unwrap();
     assert_eq!((edited_after.source_text.as_str(), edited_after.translated_text.as_str()), ("手打原文", "手工精修译文"));
-    let _ = fs::remove_dir_all(root);
 }

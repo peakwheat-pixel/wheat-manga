@@ -1,10 +1,8 @@
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::RgbImage;
 use lopdf::{dictionary, Document};
-use uuid::Uuid;
 
 use crate::ai::detector_post::{decode_rle_to_mask, mask_to_polygon_sized, mask_to_rle_sized};
 use crate::ai::engine_hub::{select_ready_plugin, EngineHub};
@@ -27,10 +25,8 @@ use crate::media::importer::{import_folder, strip_verbatim_prefix};
 use crate::media::reader::read_bounded_bytes;
 use crate::pipeline::mask_utils::{parse_hex_rgb, run_page_inpaint, PageInpaintJob};
 
-fn tmp_root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nmv2-r3-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn tmp_root(name: &str) -> crate::tests::TempDirGuard {
+    crate::tests::TempDirGuard::new(&format!("nmv2-r3-{name}"))
 }
 
 #[test]
@@ -105,7 +101,6 @@ fn test_r3_manual_edited_and_corrupt_or_missing_clean_guard() {
     };
     run_page_inpaint(&db, &job_ok, || Ok(Arc::new(DummyInp))).unwrap();
     assert!(!fs::read_dir(&clean_dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".tmp.")));
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -157,7 +152,6 @@ fn test_r3_backup_rollback_and_busy_cache_preserves_old_generation() {
     assert!(res.unwrap().cache_restored);
     assert_eq!(crate::db::repo_books::list_books(&db).unwrap()[0].id, "b-rb");
     drop(_holder);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -234,5 +228,4 @@ fn test_r3_hub_poison_zip_limit_glossary_case_pdf_and_mask320() {
     RgbImage::from_pixel(32, 32, image::Rgb([10, 20, 30])).save(img_dir.join("01.png")).unwrap();
     let b = import_folder(&db, &img_dir, "ja".into(), "skip".into()).unwrap();
     assert_eq!(list_pages(&db, &b.id).unwrap().len(), 1);
-    let _ = fs::remove_dir_all(root);
 }

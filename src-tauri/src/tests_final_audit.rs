@@ -1,6 +1,5 @@
 use std::fs::{self, File};
 use std::io::{Cursor, Write};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::{ImageFormat, Rgb, RgbImage};
@@ -8,7 +7,6 @@ use lopdf::{dictionary, Document, Stream};
 use rusqlite::Connection;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -24,8 +22,10 @@ use crate::export::{BeginExportInput, ExportManager};
 use crate::media::importer::{import_archive, import_folder, import_pdf};
 use crate::media::reader::read_page_raw;
 
-pub(crate) fn tmp_fa(name: &str) -> (PathBuf, AppPaths, Arc<DbManager>) {
-    let root = std::env::temp_dir().join(format!("nmv2-fa-{name}-{}", Uuid::new_v4()));
+use crate::tests::TempDirGuard;
+
+pub(crate) fn tmp_fa(name: &str) -> (TempDirGuard, AppPaths, Arc<DbManager>) {
+    let root = TempDirGuard::new(&format!("nmv2-fa-{name}"));
     let app_dir = root.join("appdata");
     fs::create_dir_all(&app_dir).unwrap();
     let paths = AppPaths::from_root(app_dir, false).unwrap();
@@ -71,7 +71,6 @@ fn test_fa_p0_01_cross_book_zip_and_folder_file_protection() {
         output_path: img_a.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
     }).unwrap_err();
     assert!(err_child.to_string().contains("覆盖"));
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -114,7 +113,6 @@ fn test_fa_p1_01_secret_redaction_and_p1_02_restore_table_validation() {
     let h1 = std::thread::spawn(move || create_backup(&db_a, false, "conc").unwrap());
     let h2 = std::thread::spawn(move || create_backup(&db_b, false, "conc").unwrap());
     assert_ne!(h1.join().unwrap().filename, h2.join().unwrap().filename);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -188,5 +186,4 @@ fn test_fa_p1_03_pdf_import_flate_vs_vector_and_p1_04_p1_05_pdf_export() {
     mgr.finalize_session(&db, &s2).unwrap();
     let doc_yes = Document::load(&pdf_snap).unwrap();
     assert!(doc_yes.objects.values().any(|o| o.as_dict().ok().is_some_and(|d| d.has(b"FontFile2"))));
-    let _ = fs::remove_dir_all(root);
 }

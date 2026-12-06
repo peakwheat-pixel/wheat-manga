@@ -1,13 +1,11 @@
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::{ImageFormat, RgbImage};
 use lopdf::Document;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::ai::http_plugin::{HttpInpaintPlugin, HttpUpscalePlugin};
@@ -23,8 +21,8 @@ use crate::db::DbManager;
 use crate::export::{BeginExportInput, ExportManager};
 use crate::media::importer::import_folder;
 
-fn tmp_p4(name: &str) -> (PathBuf, AppPaths, Arc<DbManager>, String, Vec<crate::db::models::PageItem>) {
-    let root = std::env::temp_dir().join(format!("nmv2-p4-{name}-{}", Uuid::new_v4()));
+fn tmp_p4(name: &str) -> (crate::tests::TempDirGuard, AppPaths, Arc<DbManager>, String, Vec<crate::db::models::PageItem>) {
+    let root = crate::tests::TempDirGuard::new(&format!("nmv2-p4-{name}"));
     let app_dir = root.join("appdata");
     fs::create_dir_all(&app_dir).unwrap();
     let paths = AppPaths::from_root(app_dir, false).unwrap();
@@ -88,7 +86,6 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
     mgr.cancel_session(&sid_cancel);
     assert!(!cancel_tmp.exists());
     assert!(mgr.finalize_session(&db, &sid_cancel).is_err());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -136,12 +133,11 @@ fn test_phase4_searchable_pdf_with_cjk_tounicode() {
     assert!(found_tounicode);
     assert!(found_invisible_tr);
     assert!(found_dct_image);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn test_phase4_http_plugin_manifest_and_mock_e2e() {
-    let root = std::env::temp_dir().join(format!("nmv2-p4-http-{}", Uuid::new_v4()));
+    let root = crate::tests::TempDirGuard::new("nmv2-p4-http");
     let models_dir = root.join("models");
     let up_dir = models_dir.join("upscale").join("http-up");
     let inp_dir = models_dir.join("inpaint").join("http-gen");
@@ -189,12 +185,11 @@ fn test_phase4_http_plugin_manifest_and_mock_e2e() {
     assert_eq!((up_res.width, up_res.height, &up_res.rgb[0..3]), (8, 8, &[12_u8, 34, 56][..]));
     let inp_res = inp_plugin.inpaint(&src_img, &MaskBuffer { width: 4, height: 4, data: vec![255; 16] }).unwrap();
     assert_eq!((inp_res.width, inp_res.height, &inp_res.rgb[0..3]), (4, 4, &[78_u8, 90, 12][..]));
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn test_phase4_reading_state_scroll_double_and_bookmarks() {
-    let (root, _paths, db, book_id, _pages) = tmp_p4("read");
+    let (_root, _paths, db, book_id, _pages) = tmp_p4("read");
     let state = ReadingStateItem {
         book_id: book_id.clone(),
         current_page_index: 1,
@@ -211,5 +206,4 @@ fn test_phase4_reading_state_scroll_double_and_bookmarks() {
     assert_eq!(loaded.read_direction, "webtoon");
     assert_eq!(loaded.layout_mode, "double");
     assert_eq!(loaded.bookmarks_json, "[0,1]");
-    let _ = fs::remove_dir_all(root);
 }

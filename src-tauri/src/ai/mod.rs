@@ -6,6 +6,7 @@ pub mod engine_hub;
 pub mod glossary;
 pub mod http_plugin;
 pub mod inpaint_fft;
+mod inpaint_fft_gpu;
 pub mod inpaint_lama;
 pub mod inpaint_lama_ffc;
 pub mod inpaint_tiling;

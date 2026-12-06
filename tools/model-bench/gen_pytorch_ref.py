@@ -7,7 +7,6 @@ import os
 import pathlib
 import time
 import warnings
-
 import numpy as np
 import onnxruntime as ort
 import torch
@@ -17,14 +16,13 @@ from PIL import Image
 from safetensors.torch import load_file
 from tokenizers import Tokenizer
 from transformers import AutoImageProcessor, AutoModel, AutoModelForObjectDetection
-
 from bench import box_iou
-
 warnings.filterwarnings("ignore")
 
 _APPDATA = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData/Roaming"))
 DEFAULT_MODELS = pathlib.Path(os.environ.get("NEW_MANGA_MODELS_DIR") or (_APPDATA / "NewMangaV2/models"))
 HAYAI_REPO = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
+HAYAI_REVISION = os.environ.get("HAYAI_REVISION", "90fc61482c33858ee9ea227cd797f6fdff33345c")
 RTDETR_REPO = "ogkalu/comic-text-and-bubble-detector"
 
 class PyFourierUnit(nn.Module):
@@ -178,8 +176,12 @@ def _tiled_detect(img: Image.Image, tile_size: int, infer_tile_fn):
     nms_thr = 0.45 if is_long else 0.55
     cands.sort(key=lambda t: t[1], reverse=True)
     kept = []
+    def _overlap(a, b):
+        inter = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])) * max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+        ma = min(max(0.0, a[2] * a[3]), max(0.0, b[2] * b[3]))
+        return box_iou(a, b) >= nms_thr or (ma > 1e-9 and inter / ma >= 0.80)
     for item in cands:
-        if all(item[0] != k[0] or box_iou(item[2], k[2]) < nms_thr for k in kept):
+        if all(item[0] != k[0] or not _overlap(item[2], k[2]) for k in kept):
             kept.append(item)
     return kept
 
@@ -218,14 +220,11 @@ def _rtdetr_tile_pt(pt_model, proc, dev, tile: Image.Image, conf: float = 0.35):
             x1, y1, x2, y2 = max(0.0, bx[0] / w), max(0.0, bx[1] / h), min(1.0, bx[2] / w), min(1.0, bx[3] / h)
             out.append((int(lbl), float(sc), [x1, y1, max(0.0, x2 - x1), max(0.0, y2 - y1)]))
     return out
-
 def _enforce_strict_fp32(dev: torch.device) -> None:
     """与 Rust 端 ORT `.with_tf32(false)` 对齐，禁用 CUDA TF32 防止导入库重写标量精度。"""
     if dev.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
-
-
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--in-dir", default="tools/model-bench/golden_raw")
@@ -254,8 +253,8 @@ def main() -> None:
                 "--allow-cross-check-ref 仅退回 ONNX Runtime 自比对，不能作为验收依据")
     _enforce_strict_fp32(dev)
     if not args.detect_only:
-        ocr_model = AutoModel.from_pretrained(HAYAI_REPO, trust_remote_code=True).eval().float().to(dev)
-        ocr_proc = AutoImageProcessor.from_pretrained(HAYAI_REPO, trust_remote_code=True)
+        ocr_model = AutoModel.from_pretrained(HAYAI_REPO, revision=HAYAI_REVISION, trust_remote_code=True).eval().float().to(dev)
+        ocr_proc = AutoImageProcessor.from_pretrained(HAYAI_REPO, revision=HAYAI_REVISION, trust_remote_code=True)
         tok = Tokenizer.from_file(str(DEFAULT_MODELS / "ocr/hayai-v2.7-onnx/hayai-ocr-tokenizer.json"))
         lama = PyBigLama(DEFAULT_MODELS / "inpaint/lama-manga/lama-manga.safetensors", dev)
     _enforce_strict_fp32(dev)

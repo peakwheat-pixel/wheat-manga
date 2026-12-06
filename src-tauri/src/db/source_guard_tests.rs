@@ -34,7 +34,6 @@ fn clean_source_set_is_verified_once_not_per_page() {
     let cached = started.elapsed() / 20;
     assert!(cached * 50 < first, "后续保存应直接复用结论：首次 {first:?}，之后 {cached:?}");
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 结论曾是「干净」之后，只要来源集合变化就必须重新核对：
@@ -69,7 +68,6 @@ fn overlap_conclusion_is_rechecked_after_sources_change() {
     delete_book(&db, b.id).unwrap();
     db.checked_clean_target(&a.id, "p1").unwrap();
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 取出备份里的库、用 `tamper` 修改后原样打包，返回新包的文件名
@@ -121,7 +119,6 @@ fn backup_whose_sources_point_into_cache_is_rejected() {
     assert!(!paths.root.join(".restore-recovery").exists());
     db.checked_clean_target(&a.id, "p1").unwrap();
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -130,7 +127,7 @@ fn deleting_backup_preserves_legacy_book_archive() {
     use crate::db::repo_books::{insert_imported_book, NewBookInput, NewPageInput};
     use crate::media::reader::read_page_raw;
 
-    let (root, paths, db) = tmp_fa("legacy-backup-source");
+    let (_root, paths, db) = tmp_fa("legacy-backup-source");
     let archive = paths.backups_dir.join("manga.zip");
     let bytes = png_bytes(8, 8, [1, 2, 3]);
     let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
@@ -162,5 +159,4 @@ fn deleting_backup_preserves_legacy_book_archive() {
     delete_backup(&db, &backup.filename).unwrap();
     assert!(!paths.backups_dir.join(backup.filename).exists());
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }

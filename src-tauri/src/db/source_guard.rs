@@ -186,9 +186,9 @@ impl DbManager {
         Ok(path)
     }
 }
-/// 调用者持有来源提交锁。备份目标可能是旧版导入的漫画归档，不能使用擦除缓存结论。
+/// 调用者持有来源提交锁。本机备份归档不可能是网络共享文件，目标在本地时跳过离线 UNC 探测以免阻塞删除备份。
 pub(super) fn reject_referenced_backup(db: &DbManager, target: &Path) -> AppResult<()> {
-    reject_overlap(&db.read(sources)?, target, false)
+    reject_overlap(&db.read(sources)?, target, !is_network_path(target))
 }
 
 pub(super) fn reject_cache_overlap(paths: &HashSet<PathBuf>, target: &Path) -> AppResult<()> {

@@ -34,7 +34,6 @@ fn paths_and_referenced_cache_are_protected() {
     assert_eq!(fs::read(&file).unwrap(), b"precious");
     assert_eq!(list_books(&db).unwrap().len(), 1);
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -74,7 +73,6 @@ fn restore_requires_source_approval_and_preserves_previous_cache_in_snapshot() {
         b"precious"
     );
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -119,7 +117,6 @@ fn foreign_snapshot_id_cannot_change_locked_page() {
         "original"
     );
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -133,7 +130,6 @@ fn startup_does_not_create_empty_database_during_incomplete_recovery() {
     fs::create_dir(other.root.join(".restore-recovery")).unwrap();
     assert!(super::DbManager::open(other.clone()).is_err());
     assert!(!other.db_file.exists());
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 审计故障注入：新库文件已换入、缓存尚未换入时失败。旧库与旧缓存必须完整回到原位，
@@ -179,7 +175,6 @@ fn failed_swap_midway_restores_old_db_and_old_cache() {
     import_images(&db, &[second], "ja".into(), "skip".into()).unwrap();
     assert_eq!(list_books(&db).unwrap().len(), 2);
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 审计回归：缓存目录里混有 desktop.ini、Thumbs.db、崩溃遗留的临时文件时，
@@ -213,7 +208,6 @@ fn stray_files_in_clean_cache_do_not_break_backup_or_restore() {
     assert_eq!(fs::read(paths.clean_cache_dir.join(&a.id).join("page1.png")).unwrap(), b"png");
     assert_eq!(fs::read(paths.clean_cache_dir.join("legacy.png")).unwrap(), b"legacy");
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 审计 P0-C：恢复库里的书籍或页面 ID 不合法（盘符、路径分隔符等）时，必须在换库之前拒绝，
@@ -258,7 +252,6 @@ fn restore_rejects_backup_with_unsafe_ids_before_swapping() {
     assert!(err.to_string().contains("非法书籍或页面 ID"), "{err}");
     assert_eq!(list_books(&db).unwrap().len(), 1, "原库不得被换掉");
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 书架里存在离线 NAS 来源时，写缓存不得去探测网络路径：修复前每页都会等到网络超时后报错
@@ -283,5 +276,4 @@ fn offline_network_source_does_not_block_cache_writes() {
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "不应探测网络路径");
     assert!(target.ends_with("page.png"));
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }

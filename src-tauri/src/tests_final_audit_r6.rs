@@ -39,7 +39,7 @@ fn begin_zip_export(mgr: &ExportManager, db: &Arc<crate::db::DbManager>, book_id
 /// 整库恢复必须与导入落库、导出提交共用同一把提交边界锁：持锁期间恢复不得开始切换
 #[test]
 fn test_r6_p0_01_restore_waits_for_source_commit_lock() {
-    let (root, _paths, db) = tmp_fa("r6-lock");
+    let (_root, _paths, db) = tmp_fa("r6-lock");
     let snap = create_backup(&db, false, "lock").unwrap();
     let guard = db.lock_source_commit();
     let (tx, rx) = std::sync::mpsc::channel::<AppResult<crate::db::models::RestoreBackupResult>>();
@@ -51,7 +51,6 @@ fn test_r6_p0_01_restore_waits_for_source_commit_lock() {
     drop(guard);
     assert!(rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap().db_restored);
     worker.join().unwrap();
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 读不到导出目标的物理身份时必须拒绝，而不是退回路径字符串比较——那样硬链接别名就能绕过原件保护
@@ -80,7 +79,6 @@ fn test_r6_p0_01_unreadable_file_identity_blocks_export() {
     assert!(msg.contains("物理身份"), "{msg}");
     drop(holder);
     assert_eq!(fs::read(&alias_path).unwrap(), orig_bytes, "原件不得被改动");
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 带触发器的备份应在切换前被拒绝，旧库与旧缓存都必须原样保留
@@ -130,7 +128,6 @@ fn test_r6_p1_02_failed_restore_keeps_old_db_and_old_cache() {
         assert!(!n.starts_with(".clean-old-") && !n.starts_with(".clean-next-") && !n.ends_with(".rollback"), "{n}");
     }
     assert!(!names(&paths.backups_dir).iter().any(|n| n.starts_with(".restore-stage-")));
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -221,5 +218,4 @@ fn test_r6_p2_01_cancel_during_finalize_discards_staged_output() {
     assert_eq!(res.page_count, 1);
     mgr.cancel_session(&sid2);
     assert!(kept_out.is_file(), "已提交的导出不受事后取消影响");
-    let _ = fs::remove_dir_all(root);
 }

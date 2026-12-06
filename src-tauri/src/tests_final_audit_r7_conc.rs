@@ -73,7 +73,6 @@ fn test_r7_p1_a_import_entries_run_inside_source_barrier() {
     runs_inside_source_barrier(&db, move || import_pdf(&d, &src, "ja".into(), "skip".into())).unwrap();
     assert_eq!(list_books(&db).unwrap().len(), 4);
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 整库备份与删书、删备份都在同一把来源提交锁内：备份不会落在「底图已保存、页记录尚未更新」的窗口里
@@ -95,5 +94,4 @@ fn test_r7_p1_d_backup_and_deletes_run_inside_source_barrier() {
     runs_inside_source_barrier(&db, move || delete_book(&d, book.id.clone())).unwrap();
     assert!(list_books(&db).unwrap().is_empty());
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }

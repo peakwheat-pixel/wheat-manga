@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
-use std::path::PathBuf;
 
 use image::{ImageFormat, Rgb, RgbImage};
 use lopdf::content::Content;
@@ -28,7 +27,7 @@ fn run(text: &str, x: f32, y: f32, font_size: f32, vertical: bool, step_y: f32, 
 
 /// 走完整导出会话写出一页双层 PDF。`source` 是排版快照所在的源位图尺寸，`disk` 是落盘图像的实际像素尺寸
 /// （两者不同即模拟超分：超分只放大像素，不改变排版坐标系）
-fn export(source: (u32, u32), disk: (u32, u32), runs: Vec<PdfTextRun>) -> (PathBuf, Document) {
+fn export(source: (u32, u32), disk: (u32, u32), runs: Vec<PdfTextRun>) -> (crate::tests::TempDirGuard, Document) {
     let (root, _paths, db) = tmp_fa("r6-text");
     let src = root.join("src");
     fs::create_dir_all(&src).unwrap();
@@ -107,7 +106,7 @@ fn assert_close(actual: f32, expected: f32, what: &str) {
 #[test]
 fn test_r6_p1_05_horizontal_glyph_positions_follow_measured_advances() {
     // 字宽依次 8 / 12 / 36px：若退回「每字前进一个字号（15pt）」，三个字位会落到 37.5 / 52.5 / 67.5
-    let (root, doc) = export((100, 100), (100, 100), vec![run("ABC", 0.5, 0.5, 20.0, false, 24.0, &[8.0, 12.0, 36.0])]);
+    let (_root, doc) = export((100, 100), (100, 100), vec![run("ABC", 0.5, 0.5, 20.0, false, 24.0, &[8.0, 12.0, 36.0])]);
     let (glyphs, _, _) = text_layer(&doc);
     assert_eq!(glyphs.iter().map(|g| g.0).collect::<String>(), "ABC");
     for (i, expected_x) in [37.5, 43.5, 52.5].iter().enumerate() {
@@ -115,13 +114,12 @@ fn test_r6_p1_05_horizontal_glyph_positions_follow_measured_advances() {
         assert_close(glyphs[i].2, 37.5, "同一行 y");
         assert_close(glyphs[i].3, 15.0, "字号 20px → 15pt");
     }
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 落盘图像是源尺寸的 3 倍时，页面框、字号与步进仍按源尺寸换算，选区才能对上画面里的字
 #[test]
 fn test_r6_p1_05_upscaled_page_keeps_source_coordinate_system() {
-    let (root, doc) = export((100, 150), (300, 450), vec![run("你好", 0.1, 0.2, 20.0, false, 24.0, &[20.0, 20.0])]);
+    let (_root, doc) = export((100, 150), (300, 450), vec![run("你好", 0.1, 0.2, 20.0, false, 24.0, &[20.0, 20.0])]);
     let (glyphs, media, image_size) = text_layer(&doc);
     assert_eq!(image_size, (300, 450), "嵌入图像保持超分分辨率");
     for ((actual, expected), what) in media.iter().zip([0.0, 0.0, 75.0, 112.5]).zip(["llx", "lly", "urx", "ury"]) {
@@ -131,7 +129,6 @@ fn test_r6_p1_05_upscaled_page_keeps_source_coordinate_system() {
     assert_close(glyphs[0].2, 90.0, "你.y");
     assert_close(glyphs[1].1, 22.5, "好.x");
     assert_close(glyphs[0].3, 15.0, "字号不随超分倍率放大");
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 竖排按列步进逐字定位；非法或缺失的步进回退等宽；无 advances 字段的旧快照仍可反序列化
@@ -141,7 +138,7 @@ fn test_r6_p1_05_vertical_step_advances_fallback_and_legacy_snapshot() {
         run("あいう", 0.25, 0.1, 20.0, true, 24.0, &[24.0, 24.0, 24.0]),
         run("DEF", 0.0, 0.8, 20.0, false, 24.0, &[-1.0]),
     ];
-    let (root, doc) = export((100, 100), (100, 100), runs);
+    let (_root, doc) = export((100, 100), (100, 100), runs);
     let (glyphs, _, _) = text_layer(&doc);
     assert_eq!(glyphs.iter().map(|g| g.0).collect::<String>(), "あいうDEF");
     // 列锚点向左偏半个字号，字沿 y 轴每步 24px → 18pt
@@ -159,14 +156,13 @@ fn test_r6_p1_05_vertical_step_advances_fallback_and_legacy_snapshot() {
         "text": "A", "x": 0.0, "y": 0.0, "font_size": 10.0, "rotation": 0.0, "vertical": false, "step_y": 12.0,
     })).unwrap();
     assert!(legacy.advances.is_empty(), "缺少 advances 的旧快照应可反序列化");
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 完全落在页面外的字不进入文本层，也不被钳到页边；部分越界的字保持真实位置
 #[test]
 fn test_r7_p2_f_off_page_glyphs_are_dropped_instead_of_clamped() {
     // 100px 页面宽 75pt，每字步进 20px = 15pt：前 5 个字恰好排满页宽，后 2 个字完全在页外
-    let (root, doc) = export(
+    let (_root, doc) = export(
         (100, 100),
         (100, 100),
         vec![run("一二三四五六七", 0.0, 0.2, 16.0, false, 20.0, &[20f32; 7])],
@@ -174,18 +170,16 @@ fn test_r7_p2_f_off_page_glyphs_are_dropped_instead_of_clamped() {
     let (glyphs, _, _) = text_layer(&doc);
     assert_eq!(glyphs.iter().map(|g| g.0).collect::<String>(), "一二三四五");
     assert_close(glyphs[4].1, 60.0, "第 5 字保持真实位置");
-    let _ = fs::remove_dir_all(root);
 
     // 倒置文字的基线起点可以略低于页面下沿而字身仍在页内：不得被钳到页边；再低就完全在页外
     let upside_down = |text: &str, below: f32| PdfTextRun {
         text: text.into(), x: 0.5, y: (75.0 + below) / 75.0, font_size: 16.0, rotation: 180.0, vertical: false,
         step_y: 20.0, advances: vec![20.0],
     };
-    let (root, doc) = export((100, 100), (100, 100), vec![upside_down("甲", 1.6), upside_down("乙", 5.0)]);
+    let (_root2, doc) = export((100, 100), (100, 100), vec![upside_down("甲", 1.6), upside_down("乙", 5.0)]);
     let (glyphs, _, _) = text_layer(&doc);
     assert_eq!(glyphs.iter().map(|g| g.0).collect::<String>(), "甲");
     assert_close(glyphs[0].2, -1.6, "部分越界的字保持真实位置");
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 开发期真实阅读器门禁。只在显式运行该测试时调用 Python，不进入应用。
@@ -227,7 +221,5 @@ fn pdf_search_reader_gate() {
         roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>(),
         String::from_utf8_lossy(&status.stderr)
     );
-    for root in roots {
-        fs::remove_dir_all(root).unwrap();
-    }
+    let _roots = roots;
 }

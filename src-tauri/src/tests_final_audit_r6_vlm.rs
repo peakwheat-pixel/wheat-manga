@@ -102,7 +102,7 @@ fn test_r6_vlm_preview_image_sent_only_when_enabled_and_downscaled() {
 /// 内置预设的看图纠错默认值：本地回环端点开启，云端端点关闭
 #[test]
 fn test_r6_vlm_builtin_presets_default_by_endpoint_kind() {
-    let (root, _paths, db) = tmp_fa("r6-vlm-preset");
+    let (_root, _paths, db) = tmp_fa("r6-vlm-preset");
     let settings = crate::db::repo_settings::get_all_settings(&db).unwrap();
     let providers = settings["translation.providers"].as_array().cloned().unwrap_or_default();
     let enabled = |id: &str| {
@@ -116,5 +116,4 @@ fn test_r6_vlm_builtin_presets_default_by_endpoint_kind() {
     assert!(enabled("ollama-local"), "本地回环预设应默认开启看图纠错");
     assert!(!enabled("openai-compat"), "云端预设应默认关闭看图纠错");
     assert!(!enabled("sakura-local"), "Sakura 预设保持原有默认值");
-    let _ = std::fs::remove_dir_all(root);
 }

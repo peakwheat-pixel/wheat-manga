@@ -122,7 +122,6 @@ fn test_r5_p0_01_hardlink_and_mid_export_import_protection() {
     let _b2 = import_archive(&db, &mid_zip, "ja".into(), "skip".into()).unwrap();
     assert!(mgr.finalize_session(&db, &sid).is_err());
     assert_eq!(fs::read(&mid_zip).unwrap(), saved_mid);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -206,7 +205,6 @@ fn test_r5_p1_01_http200_malformed_json_and_p1_02_incomplete_schema_restore() {
         dst.finish().unwrap();
     }
     assert!(restore_backup(&db, "mismatch_manifest.zip").unwrap_err().to_string().contains("不一致"));
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -283,5 +281,4 @@ fn test_r5_p1_03_pdf_composite_rejection_and_p1_04_05_font_tounicode_extract() {
     assert!(cid_map_bytes.chunks_exact(2).all(|p| u16::from_be_bytes([p[0], p[1]]) < num_glyphs));
     assert!(import_pdf(&db, &out_pdf, "ja".into(), "skip".into()).is_ok());
 
-    let _ = fs::remove_dir_all(root);
 }

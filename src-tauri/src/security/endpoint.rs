@@ -72,7 +72,11 @@ pub fn provider(id: &str, url: &str, vlm: bool) -> AppResult<Option<String>> {
 }
 
 pub fn plugin(account: &str, url: &str) -> AppResult<Option<String>> {
-    authorize(credentials::read_record(account)?.as_deref(), url, false, true)
+    let loopback = Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| matches!(h, "127.0.0.1" | "localhost" | "::1" | "[::1]")))
+        .unwrap_or(false);
+    authorize(credentials::read_record(account)?.as_deref(), url, false, loopback)
 }
 
 #[cfg(test)]
@@ -89,6 +93,8 @@ mod tests {
         }
         assert!(authorize(Some("legacy"),url,false,true).is_err());
         assert!(authorize(None,url,true,false).is_err());
+        assert!(authorize(None,url,false,false).is_err());
+        assert!(plugin("missing-non-loopback-account", "https://remote.example.org/upscale").is_err());
         for bad in ["https://user:secret@example.org","https://example.org/?key=value","file:///a"] {
             assert!(canonical(bad).is_err());
         }

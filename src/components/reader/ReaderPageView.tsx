@@ -205,12 +205,13 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     return (
       <div
         ref={scrollRef}
+        tabIndex={0}
         onScroll={handleStripScroll}
         onWheel={markUserTookOver}
         onTouchStart={markUserTookOver}
         onPointerDown={handleStripPointerDown}
         onKeyDown={handleStripKeyDown}
-        className="relative flex-1 overflow-y-auto rounded-xl bg-slate-950 p-4"
+        className="relative flex-1 overflow-y-auto rounded-xl bg-slate-950 p-4 outline-none"
       >
         <div className="mx-auto flex max-w-3xl flex-col items-center gap-2">
           {pages.map((p) => (

@@ -24,6 +24,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   const [includeText, setIncludeText] = useState(true);
   const [upscaleEnabled, setUpscaleEnabled] = useState(false);
   const [hasUpscaler, setHasUpscaler] = useState(false);
+  const [httpUpscalerEndpoint, setHttpUpscalerEndpoint] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -47,7 +48,14 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       setNotice('');
       dlg.showModal();
       void api.scanModels().then((list) => {
-        setHasUpscaler(list.some((m) => m.task === 'upscale' && m.weights_ready));
+        const upscalers = list.filter((m) => m.task === 'upscale' && m.weights_ready);
+        setHasUpscaler(upscalers.length > 0);
+        const ortReady = upscalers.some((m) => m.backend === 'ort');
+        const httpUp = !ortReady ? upscalers.find((m) => m.backend === 'http_plugin') : undefined;
+        const ep = httpUp && typeof httpUp.defaults?.endpoint === 'string'
+          ? httpUp.defaults.endpoint
+          : (httpUp ? httpUp.name : null);
+        setHttpUpscalerEndpoint(ep);
       }).catch(() => undefined);
     } else if (!open && dlg.open) {
       dlg.close();
@@ -197,6 +205,11 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
           <input type="checkbox" disabled={exporting || !hasUpscaler} checked={upscaleEnabled && hasUpscaler} onChange={(e) => setUpscaleEnabled(e.target.checked)} />
           <span>启用超分模型放大（{hasUpscaler ? '已检测到可用超分插件' : '未检测到就绪超分插件，需放入 models/upscale/'}）</span>
         </label>
+        {upscaleEnabled && hasUpscaler && httpUpscalerEndpoint && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+            启用外部 HTTP 超分插件时，页面图像将发送至外部端点（{httpUpscalerEndpoint}），请确认已在本机授权。
+          </div>
+        )}
         {upscaleEnabled && hasUpscaler && imageFormat === 'webp' && (
           <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
             启用超分时 WebP 将采用无损编码（体积较大），如需更小体积建议改选 JPEG (q=92)。

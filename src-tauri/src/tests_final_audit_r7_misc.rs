@@ -53,7 +53,6 @@ fn test_r7_p1_y_export_session_and_pipeline_exclude_each_other() {
     let _running = state.try_acquire_lock("流水线", "运行流水线").unwrap();
     assert!(begin().is_err(), "流水线或编辑进行中不得开始导出");
     drop(db);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 async fn read_request(stream: &mut TcpStream) {
@@ -157,7 +156,6 @@ fn test_r7_p2_l_too_many_distinct_characters_is_reported_not_dropped() {
     let err = mgr.finalize_session(&db, &sid).err().expect("字符种类超限的导出必须失败");
     assert!(err.to_string().contains("65000"), "{err}");
     drop(db);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// 写回译文与落盘页面状态在同一事务里：页面状态这一步失败时，译文与待翻标志都必须原样保留，
@@ -193,5 +191,4 @@ fn test_r7_translation_writeback_and_page_state_commit_together() {
     assert!(!rows[0].style_json.contains("translation_pending"));
     assert_eq!(page(&db, &book.id).translate_status, "done");
     drop(db);
-    let _ = std::fs::remove_dir_all(root);
 }

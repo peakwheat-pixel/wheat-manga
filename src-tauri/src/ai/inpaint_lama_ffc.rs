@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use candle_core::{Device, Module, ModuleT, Tensor};
 use candle_nn::{
     batch_norm, conv2d_no_bias, ops, BatchNorm, BatchNormConfig, Conv2d, Conv2dConfig, VarBuilder,
@@ -6,8 +8,13 @@ use rustfft::{num_complex::Complex, FftPlanner};
 
 pub use crate::ai::inpaint_fft::{irfft2_ortho_plane, rfft2_ortho_plane};
 use crate::ai::inpaint_fft::{irfft2_ortho_plane_with, rfft2_ortho_plane_with};
+use crate::ai::inpaint_fft_gpu::{irfft2_ortho_tensor, rfft2_ortho_tensor};
 use crate::ai::inpaint_lama::reflection_pad2d;
 use crate::error::{AppError, AppResult};
+
+thread_local! {
+    static CPU_FFT_PLANNER: RefCell<FftPlanner<f32>> = RefCell::new(FftPlanner::<f32>::new());
+}
 
 fn candle_err(e: candle_core::Error) -> AppError {
     AppError::Validation(format!("Candle LaMa 推理异常: {e}"))
@@ -42,24 +49,31 @@ impl FourierUnit {
 
     pub fn forward(&self, x: &Tensor) -> AppResult<Tensor> {
         let (b, c, h, w) = x.dims4().map_err(candle_err)?;
+        if x.device().is_cuda() && h <= 1024 && w <= 1024 {
+            let f_tensor = rfft2_ortho_tensor(x)?;
+            let y = self.bn.forward_t(&self.conv_layer.forward(&f_tensor).map_err(candle_err)?, false).map_err(candle_err)?.relu().map_err(candle_err)?;
+            return irfft2_ortho_tensor(&y, h, w);
+        }
         let half_w = w / 2 + 1;
         let dev = x.device().clone();
         let data = x.to_device(&Device::Cpu).map_err(candle_err)?.flatten_all().map_err(candle_err)?.to_vec1::<f32>().map_err(candle_err)?;
 
         let mut freq_flat = vec![0.0_f32; b * c * 2 * h * half_w];
-        let mut planner = FftPlanner::<f32>::new();
-        for bi in 0..b {
-            for ci in 0..c {
-                let src_plane = (bi * c + ci) * h * w;
-                let half_spec = rfft2_ortho_plane_with(&mut planner, &data[src_plane..src_plane + h * w], h, w);
-                let re_base = (bi * (c * 2) + ci * 2) * h * half_w;
-                let im_base = (bi * (c * 2) + ci * 2 + 1) * h * half_w;
-                for (i, v) in half_spec.iter().enumerate() {
-                    freq_flat[re_base + i] = v.re;
-                    freq_flat[im_base + i] = v.im;
+        CPU_FFT_PLANNER.with(|cell| {
+            let mut planner = cell.borrow_mut();
+            for bi in 0..b {
+                for ci in 0..c {
+                    let src_plane = (bi * c + ci) * h * w;
+                    let half_spec = rfft2_ortho_plane_with(&mut planner, &data[src_plane..src_plane + h * w], h, w);
+                    let re_base = (bi * (c * 2) + ci * 2) * h * half_w;
+                    let im_base = (bi * (c * 2) + ci * 2 + 1) * h * half_w;
+                    for (i, v) in half_spec.iter().enumerate() {
+                        freq_flat[re_base + i] = v.re;
+                        freq_flat[im_base + i] = v.im;
+                    }
                 }
             }
-        }
+        });
 
         let f_tensor = Tensor::from_vec(freq_flat, (b, c * 2, h, half_w), &dev).map_err(candle_err)?;
         let y = self.bn.forward_t(&self.conv_layer.forward(&f_tensor).map_err(candle_err)?, false).map_err(candle_err)?.relu().map_err(candle_err)?;
@@ -68,18 +82,21 @@ impl FourierUnit {
 
         let mut out_flat = vec![0.0_f32; b * out_c * h * w];
         let mut half_spec = vec![Complex::new(0.0_f32, 0.0_f32); h * half_w];
-        for bi in 0..b {
-            for ci in 0..out_c {
-                let re_base = (bi * (out_c * 2) + ci * 2) * h * half_w;
-                let im_base = (bi * (out_c * 2) + ci * 2 + 1) * h * half_w;
-                for i in 0..(h * half_w) {
-                    half_spec[i] = Complex::new(y_flat[re_base + i], y_flat[im_base + i]);
+        CPU_FFT_PLANNER.with(|cell| {
+            let mut planner = cell.borrow_mut();
+            for bi in 0..b {
+                for ci in 0..out_c {
+                    let re_base = (bi * (out_c * 2) + ci * 2) * h * half_w;
+                    let im_base = (bi * (out_c * 2) + ci * 2 + 1) * h * half_w;
+                    for i in 0..(h * half_w) {
+                        half_spec[i] = Complex::new(y_flat[re_base + i], y_flat[im_base + i]);
+                    }
+                    let plane_out = irfft2_ortho_plane_with(&mut planner, &half_spec, h, w);
+                    let dst_base = (bi * out_c + ci) * h * w;
+                    out_flat[dst_base..dst_base + h * w].copy_from_slice(&plane_out);
                 }
-                let plane_out = irfft2_ortho_plane_with(&mut planner, &half_spec, h, w);
-                let dst_base = (bi * out_c + ci) * h * w;
-                out_flat[dst_base..dst_base + h * w].copy_from_slice(&plane_out);
             }
-        }
+        });
 
         Tensor::from_vec(out_flat, (b, out_c, h, w), &dev).map_err(candle_err)
     }

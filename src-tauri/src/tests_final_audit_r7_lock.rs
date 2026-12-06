@@ -1,6 +1,5 @@
 //! 第七轮：擦除锁范围（P1-I）与单框重擦状态（P1-L）的反例固化
 
-use std::fs;
 use std::sync::Arc;
 
 use crate::ai::engine_hub::EngineHub;
@@ -67,7 +66,6 @@ fn test_r7_p1_i_rle_matches_only_exact_unique_untouched_box() {
         assert!(ids(&[detected(0.1, Some(vec![1]))], &current).is_empty(), "{what}的框不再接受检测掩膜");
     }
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 擦除锁的保护范围必须覆盖锁定框的整个矩形：保存的多边形只覆盖左上角三角时，
@@ -128,7 +126,6 @@ fn test_r7_p1_i_locked_protection_covers_whole_box() {
     assert_eq!(clean_pixel(&paths.clean_cache_dir, &p, 26, 26), ERASED);
     assert_eq!(clean_pixel(&paths.clean_cache_dir, &p, 5, 5), ERASED);
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 多框页的底图文件丢失但库里仍记为 done：单框重擦只能补出这一框，其余框仍是原图，
@@ -168,5 +165,4 @@ fn test_r7_p1_l_single_re_inpaint_on_lost_clean_marks_page_failed() {
     assert_eq!(clean_pixel(&paths.clean_cache_dir, &after, 6, 16), ORIGINAL, "其余框仍是原图");
     drop(hub);
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }

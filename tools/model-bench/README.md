@@ -22,10 +22,11 @@
 ```powershell
 cargo run --manifest-path src-tauri/Cargo.toml --features cuda --example model_bench_export -- tools/model-bench/golden_raw tools/model-bench/rust_out ja
 ```
-2. 用同一批输入生成独立参考结果。默认 RF-DETR 需要提供本地 PyTorch 加载器，请将下面的 `my_loader:load` 替换为实际入口。
+2. 用同一批输入生成独立 PyTorch 参考结果。仓内已提供标准加载器入口 `rfdetr_pt_loader:load`（通过 `NM_RFDETR_PT_WEIGHTS` 指定本地 PyTorch RF-DETR `.safetensors` 权重，或改用 `--detector rtdetr-v2`）：
 
 ```powershell
-python tools/model-bench/gen_pytorch_ref.py --rfdetr-pt-loader my_loader:load
+$env:NM_RFDETR_PT_WEIGHTS = "C:\path\to\rfdetr-seg-2xl.safetensors"
+python tools/model-bench/gen_pytorch_ref.py --detector rfdetr-seg-2xl --rfdetr-pt-loader rfdetr_pt_loader:load
 ```
 
 3. 执行量化对拍评估与 4x 边缘放大对比图生成：

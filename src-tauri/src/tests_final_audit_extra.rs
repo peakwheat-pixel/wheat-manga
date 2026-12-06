@@ -100,7 +100,6 @@ fn test_fa_p1_08_lock_mask_5px_and_p2_07_single_re_inpaint_on_blank_cache() {
         translation_locked: false, inpaint_locked: false, region_locked: false, manual_edited: false,
     }).unwrap();
     assert!(moved.polygon_json.is_none());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -195,5 +194,4 @@ fn test_fa_p1_06_partial_ocr_and_p1_07_missing_trans_retry_and_p2_09_10() {
     assert_eq!(after[0].translated_text, "世界");
     assert_eq!(after[1].source_text, "补识别");
     assert!(!after[1].style_json.contains("ocr_failed"));
-    let _ = fs::remove_dir_all(root);
 }

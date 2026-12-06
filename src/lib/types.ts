@@ -89,6 +89,7 @@ export interface ModelPluginInfo {
   sha256_verified: boolean | null;
   total_bytes: number;
   has_secret?: boolean | null;
+  defaults?: Record<string, unknown> | null;
   error: string | null;
 }
 

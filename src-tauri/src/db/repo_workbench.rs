@@ -210,11 +210,12 @@ pub fn merge_regions(db: &DbManager, input: MergeRegionsInput) -> AppResult<Vec<
         ensure_page_unlocked(conn, &input.page_id)?;
         let tx = conn.transaction()?;
         let all = {
-            let mut stmt = tx.prepare("SELECT id, sort_order, bbox_x, bbox_y, bbox_w, bbox_h, in_bubble, is_sfx, source_text, translated_text, translation_locked, inpaint_locked, region_locked FROM regions WHERE page_id = ?1 ORDER BY sort_order ASC")?;
+            let mut stmt = tx.prepare("SELECT id, sort_order, bbox_x, bbox_y, bbox_w, bbox_h, in_bubble, is_sfx, source_text, translated_text, translation_locked, inpaint_locked, region_locked, style_json FROM regions WHERE page_id = ?1 ORDER BY sort_order ASC")?;
             let rows = stmt.query_map(params![input.page_id], |r| Ok((
                 r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?,
                 r.get::<_, f64>(4)?, r.get::<_, f64>(5)?, r.get::<_, i64>(6)? != 0, r.get::<_, i64>(7)? != 0,
-                r.get::<_, String>(8)?, r.get::<_, String>(9)?, r.get::<_, i64>(10)? != 0, r.get::<_, i64>(11)? != 0, r.get::<_, i64>(12)? != 0,
+                r.get::<_, String>(8)?, r.get::<_, String>(9)?, r.get::<_, i64>(10)? != 0, r.get::<_, i64>(11)? != 0,
+                r.get::<_, i64>(12)? != 0, r.get::<_, String>(13)?,
             )))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
@@ -234,10 +235,13 @@ pub fn merge_regions(db: &DbManager, input: MergeRegionsInput) -> AppResult<Vec<
         let merged_src = join_txt(targets.iter().map(|r| r.8.as_str()).collect());
         let merged_tr = join_txt(targets.iter().map(|r| r.9.as_str()).collect());
         let keep_id = &targets[0].0;
+        let mut keep_style = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&targets[0].13).unwrap_or_default();
+        if !merged_src.is_empty() { keep_style.remove("ocr_failed"); }
+        if !merged_tr.is_empty() { keep_style.remove("translation_pending"); }
         let now = Utc::now().to_rfc3339();
         tx.execute(
-            "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, polygon_json=NULL, in_bubble=?5, is_sfx=?6, source_text=?7, translated_text=?8, manual_edited=1, updated_at=?9 WHERE id=?10",
-            params![bx, by, bw, bh, i64::from(targets.iter().any(|r| r.6)), i64::from(targets.iter().all(|r| r.7)), merged_src, merged_tr, now, keep_id],
+            "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, polygon_json=NULL, in_bubble=?5, is_sfx=?6, source_text=?7, translated_text=?8, manual_edited=1, updated_at=?9, style_json=?11 WHERE id=?10",
+            params![bx, by, bw, bh, i64::from(targets.iter().any(|r| r.6)), i64::from(targets.iter().all(|r| r.7)), merged_src, merged_tr, now, keep_id, serde_json::Value::Object(keep_style).to_string()],
         )?;
         for dropped in &targets[1..] {
             tx.execute("UPDATE issue_markers SET region_id = ?1 WHERE region_id = ?2", params![keep_id, dropped.0])?;

@@ -1,7 +1,5 @@
 //! 第七轮：撤销快照守卫（P1-M）的反例固化
 
-use std::fs;
-
 use crate::db::models_pipeline::RegionItem;
 use crate::db::models_workbench::CreateRegionInput;
 use crate::db::repo_regions::list_page_regions;
@@ -70,5 +68,4 @@ fn test_r7_p1_m_stale_or_partial_snapshot_is_rejected_as_a_whole() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].translated_text, "改写");
     drop(db);
-    let _ = fs::remove_dir_all(root);
 }

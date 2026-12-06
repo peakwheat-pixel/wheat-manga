@@ -23,7 +23,7 @@ fn cache_does_not_cross_backend_or_endpoint() {
 
 #[test]
 fn partial_hash_is_not_verified_and_duplicate_ids_are_disabled() {
-    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let root = crate::tests::TempDirGuard::new("nmv2-cache-test");
     for dir in ["a", "b"] {
         let model = root.join("ocr").join(dir);
         fs::create_dir_all(&model).unwrap();
@@ -39,5 +39,4 @@ fn partial_hash_is_not_verified_and_duplicate_ids_are_disabled() {
     let models = scan_models_dir(&root).unwrap();
     assert_eq!(models.len(), 2);
     assert!(models.iter().all(|m| !m.weights_ready && m.sha256_verified.is_none()));
-    fs::remove_dir_all(root).unwrap();
 }

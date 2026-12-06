@@ -1,9 +1,5 @@
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-
-use uuid::Uuid;
 
 use crate::ai::color::analyze_region_style;
 use crate::ai::detector_post::{nms_candidates, overlap_ratio_in_bubble, RawCandidate};
@@ -21,10 +17,8 @@ use crate::db::repo_regions::{
 };
 use crate::db::DbManager;
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nmv2-p2-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(name: &str) -> crate::tests::TempDirGuard {
+    crate::tests::TempDirGuard::new(&format!("nmv2-p2-{name}"))
 }
 
 #[test]
@@ -48,6 +42,13 @@ fn test_detector_post_in_bubble_and_nms() {
     ];
     let kept = nms_candidates(dup, 0.5);
     assert_eq!(kept.len(), 2);
+
+    // 同文本嵌套大/小框（IoU 仅 ~0.28 < 0.5，但小框被大框覆盖 >= 80%）也应合并去重
+    let nested = vec![
+        RawCandidate { class_id: 0, confidence: 0.9, bbox: [0.1, 0.1, 0.2, 0.2], local_bbox: [0.1, 0.1, 0.2, 0.2], tile_y_offset: 0.0, tile_y_scale: 1.0, mask_288: None },
+        RawCandidate { class_id: 0, confidence: 0.36, bbox: [0.11, 0.11, 0.1, 0.1], local_bbox: [0.11, 0.11, 0.1, 0.1], tile_y_offset: 0.0, tile_y_scale: 1.0, mask_288: None },
+    ];
+    assert_eq!(nms_candidates(nested, 0.5).len(), 1);
 }
 
 #[test]
@@ -161,7 +162,6 @@ fn test_locks_glossary_and_branch_status() {
     assert_eq!(list_glossary_terms(&db, Some(&book.id)).unwrap().len(), 1);
     delete_glossary_term(&db, term.id).unwrap();
 
-    let _ = fs::remove_dir_all(root);
 }
 
 /// 真机 GPU 集成测试：使用本机 %APPDATA%\NewMangaV2\models\ 真实 3 套模型在 RTX 5070 Ti 上执行一次推理

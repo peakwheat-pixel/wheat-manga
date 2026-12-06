@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { estimateMaxCharsPerLine, smartBreakCjkText, stripManualLineBreaks } from '@/lib/cjkLineBreak';
 import { api } from '@/lib/tauri';
 import { currentActivity, setActivity } from '@/lib/workbenchActivity';
@@ -119,25 +119,36 @@ export function useRegionEdits({
     }, true, true);
   };
 
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.defaultPrevented || ev.isComposing || document.querySelector('dialog[open]')) return;
-      const el = ev.target as HTMLElement | null;
-      if (el?.closest('input, textarea, select, [contenteditable], [popover]')) return;
-      if (ev.key === 'Escape') { escape(); return; }
-      if (!ready || currentActivity()) return;
-      const key = ev.key.toLowerCase();
-      if ((ev.ctrlKey || ev.metaKey) && (key === 'z' || key === 'y')) {
-        ev.preventDefault();
-        void handleUndoRedo(key === 'y' || ev.shiftKey ? 'redo' : 'undo');
-      } else if (ev.key === 'Delete' && selected.length) {
-        ev.preventDefault();
-        void handleDeleteRegions(selected);
+  const keyHandlerRef = useRef<(ev: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (ev: KeyboardEvent) => {
+    if (ev.defaultPrevented || ev.isComposing || document.querySelector('dialog[open]')) return;
+    const el = ev.target as HTMLElement | null;
+    if (el?.closest('input, textarea, select, [contenteditable], [popover]')) return;
+    if (ev.key === 'Escape') { escape(); return; }
+    if (!ready || currentActivity()) return;
+    const key = ev.key.toLowerCase();
+    if ((ev.ctrlKey || ev.metaKey) && (key === 'z' || key === 'y')) {
+      ev.preventDefault();
+      void handleUndoRedo(key === 'y' || ev.shiftKey ? 'redo' : 'undo');
+    } else if (ev.key === 'Delete' && selected.length) {
+      ev.preventDefault();
+      const hasLocked = selected.some((id) => {
+        const r = regions.find((item) => item.id === id);
+        return r && (r.translation_locked || r.inpaint_locked || r.region_locked);
+      });
+      if (hasLocked) {
+        notify('error', '所选气泡包含已锁定项，请先解锁再删除');
+        return;
       }
-    };
+      void handleDeleteRegions(selected);
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => keyHandlerRef.current(ev);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   return { handleUpdateRegion, handleCreateRegionBox, handleDeleteRegions, handleMergeSelected, handleSmartBreak, handleUndoRedo };
 }

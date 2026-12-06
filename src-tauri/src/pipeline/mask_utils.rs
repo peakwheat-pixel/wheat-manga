@@ -26,12 +26,16 @@ pub fn decode_rgb_image(bytes: &[u8]) -> AppResult<ImageBuffer> {
 }
 
 pub fn crop_region_rgb(page: &ImageBuffer, bbox: [f32; 4], pad_px: u32) -> ImageBuffer {
-    let x0 = ((bbox[0] * page.width as f32).floor() as u32).saturating_sub(pad_px);
-    let y0 = ((bbox[1] * page.height as f32).floor() as u32).saturating_sub(pad_px);
-    let x1 = (((bbox[0] + bbox[2]) * page.width as f32).ceil() as u32 + pad_px).min(page.width);
-    let y1 = (((bbox[1] + bbox[3]) * page.height as f32).ceil() as u32 + pad_px).min(page.height);
-    let cw = x1.saturating_sub(x0).max(1);
-    let ch = y1.saturating_sub(y0).max(1);
+    let bx = if bbox[0].is_finite() { bbox[0].clamp(0.0, 1.0) } else { 0.0 };
+    let by = if bbox[1].is_finite() { bbox[1].clamp(0.0, 1.0) } else { 0.0 };
+    let bw = if bbox[2].is_finite() { bbox[2].clamp(0.0, 1.0) } else { 0.0 };
+    let bh = if bbox[3].is_finite() { bbox[3].clamp(0.0, 1.0) } else { 0.0 };
+    let x0 = ((bx * page.width as f32).floor() as u32).saturating_sub(pad_px).min(page.width.saturating_sub(1));
+    let y0 = ((by * page.height as f32).floor() as u32).saturating_sub(pad_px).min(page.height.saturating_sub(1));
+    let x1 = (((bx + bw) * page.width as f32).ceil() as u32).saturating_add(pad_px).min(page.width);
+    let y1 = (((by + bh) * page.height as f32).ceil() as u32).saturating_add(pad_px).min(page.height);
+    let cw = x1.saturating_sub(x0).max(1).min(page.width.saturating_sub(x0).max(1));
+    let ch = y1.saturating_sub(y0).max(1).min(page.height.saturating_sub(y0).max(1));
 
     let mut out = vec![0u8; (cw * ch * 3) as usize];
     for dy in 0..ch {

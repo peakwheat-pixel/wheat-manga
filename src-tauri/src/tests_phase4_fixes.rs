@@ -1,12 +1,10 @@
 use std::fs::{self, File};
 use std::io::Cursor;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::{ImageFormat, RgbImage, Rgba, RgbaImage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::ai::http_plugin::HttpInpaintPlugin;
@@ -22,8 +20,8 @@ use crate::db::DbManager;
 use crate::export::{BeginExportInput, ExportManager};
 use crate::media::importer::import_folder;
 
-fn tmp_fix(name: &str) -> (PathBuf, AppPaths, Arc<DbManager>, String, Vec<crate::db::models::PageItem>) {
-    let root = std::env::temp_dir().join(format!("nmv2-p4fix-{name}-{}", Uuid::new_v4()));
+fn tmp_fix(name: &str) -> (crate::tests::TempDirGuard, AppPaths, Arc<DbManager>, String, Vec<crate::db::models::PageItem>) {
+    let root = crate::tests::TempDirGuard::new(&format!("nmv2-p4fix-{name}"));
     let app_dir = root.join("appdata");
     fs::create_dir_all(&app_dir).unwrap();
     let paths = AppPaths::from_root(app_dir, false).unwrap();
@@ -73,7 +71,7 @@ fn test_upscale_feather_no_underflow_and_adaptive_x4_tiling() {
 
 #[test]
 fn test_p1_05_bbox_or_style_edit_sets_manual_edited_and_survives_rerun() {
-    let (root, _paths, db, _book_id, pages) = tmp_fix("p105");
+    let (_root, _paths, db, _book_id, pages) = tmp_fix("p105");
     let pid = pages[0].id.clone();
     let inserted = replace_unlocked_regions(&db, pid.clone(), vec![DetectedRegionInsert {
         sort_order: 0, panel_index: Some(0), bbox_x: 0.1, bbox_y: 0.1, bbox_w: 0.2, bbox_h: 0.2,
@@ -102,7 +100,6 @@ fn test_p1_05_bbox_or_style_edit_sets_manual_edited_and_survives_rerun() {
     let kept = after.iter().find(|item| item.id == r.id).expect("精修后的检测框不应被重跑删除");
     assert!((kept.bbox_x - 0.35).abs() < 1e-6);
     assert_eq!(kept.text_color, "#ff0000");
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -156,13 +153,11 @@ fn test_export_dedup_drop_cleanup_path_guard_and_alpha_pdf() {
     mgr.finalize_session(&db, &psid).unwrap();
     assert!(pdf_path.is_file());
     drop(db2);
-    let _ = fs::remove_dir_all(root);
-    let _ = fs::remove_dir_all(_r2);
 }
 
 #[test]
 fn test_http_inpaint_mismatch_error_and_registry_guards() {
-    let root = std::env::temp_dir().join(format!("nmv2-p4fix-http-{}", Uuid::new_v4()));
+    let root = crate::tests::TempDirGuard::new("nmv2-p4fix-http");
     let models_dir = root.join("models");
     let bad_id_dir = models_dir.join("inpaint").join("bad");
     let bad_combo_dir = models_dir.join("detector").join("det-http");
@@ -228,5 +223,32 @@ fn test_http_inpaint_mismatch_error_and_registry_guards() {
         weights_ready: true, sha256_verified: None, total_bytes: 0, files: vec![],
         input: None, defaults: Some(serde_json::json!({"endpoint": ep, "scale": 4})), has_secret: Some(false), error: None,
     }).unwrap();
-    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn test_offline_unc_source_does_not_block_local_export_or_backup_delete() {
+    let (root, _paths, db, _book_id, _pages) = tmp_fix("unc-export");
+    crate::db::repo_books::insert_imported_book(
+        &db,
+        crate::db::repo_books::NewBookInput {
+            id: "unc-book".into(),
+            title: "offline-nas".into(),
+            source_type: "folder".into(),
+            source_path: r"\\192.0.2.1\offline-share\manga".into(),
+            language_hint: "ja".into(),
+            sfx_policy: "skip".into(),
+            pages: vec![crate::db::repo_books::NewPageInput {
+                id: "unc-page".into(),
+                page_index: 0,
+                rel_path: "01.png".into(),
+                width: 100,
+                height: 100,
+                is_webtoon_strip: false,
+            }],
+        },
+    ).unwrap();
+    let dest = root.join("local-export.zip");
+    assert!(crate::export::export_fs::validate_export_output_path(&db, &dest).is_ok());
+    let bk = crate::db::backup::create_backup(&db, false, "unc-del").unwrap();
+    assert!(crate::db::backup::delete_backup(&db, &bk.filename).is_ok());
 }

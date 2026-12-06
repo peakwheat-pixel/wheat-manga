@@ -18,8 +18,8 @@ use crate::error::{AppError, AppResult};
 const DEFAULT_INPUT_SIZE: u32 = 1152;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
-// 与 onnx_config.json 对齐：text=0.25, onomatopoeia=0.20, bubble=0.50, panel=0.50
-const DEFAULT_THRESHOLDS: [f32; 4] = [0.25, 0.20, 0.50, 0.50];
+// 与 MODEL_PLUGIN_SPEC.md 及 PyTorch 参考生成器对齐：text=0.35, onomatopoeia=0.20, bubble=0.50, panel=0.50
+const DEFAULT_THRESHOLDS: [f32; 4] = [0.35, 0.20, 0.50, 0.50];
 
 pub struct RfDetrDetector {
     session: Mutex<Session>,
@@ -36,15 +36,15 @@ impl RfDetrDetector {
         let weights_path = resolve_plugin_file(info, "weights", ".onnx", "rfdetr-seg-2xlarge.onnx");
         let inp = info.input.as_ref();
         let def = info.defaults.as_ref();
-        let size = inp.and_then(|v| v.get("size")).and_then(|v| v.as_u64()).unwrap_or(DEFAULT_INPUT_SIZE as u64) as u32;
+        let size = (inp.and_then(|v| v.get("size")).and_then(|v| v.as_u64()).unwrap_or(DEFAULT_INPUT_SIZE as u64) as u32).clamp(256, 2048);
         let ratio = inp.and_then(|v| v.get("dynamic_tiling_ratio")).and_then(|v| v.as_f64()).unwrap_or(4.0) as f32;
-        let overlap = inp.and_then(|v| v.get("tile_overlap")).and_then(|v| v.as_u64()).unwrap_or(128) as u32;
+        let overlap = (inp.and_then(|v| v.get("tile_overlap")).and_then(|v| v.as_u64()).unwrap_or(128) as u32).min(size / 2);
         let mut thresholds = DEFAULT_THRESHOLDS;
         if let Some(conf) = def.and_then(|v| v.get("conf_threshold")).and_then(|v| v.as_f64()) {
             thresholds[0] = (conf as f32).clamp(0.15, 0.85);
         }
         let bubble_ratio = def.and_then(|v| v.get("bubble_contain_ratio")).and_then(|v| v.as_f64()).unwrap_or(0.80) as f32;
-        Self::load_with_cfg(&weights_path, size.max(256), ratio.max(1.5), overlap, thresholds, bubble_ratio.clamp(0.3, 0.98))
+        Self::load_with_cfg(&weights_path, size, ratio.clamp(1.5, 20.0), overlap, thresholds, bubble_ratio.clamp(0.3, 0.98))
     }
 
     fn load_with_cfg(

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use image::RgbImage;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use uuid::Uuid;
 
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::registry::{scan_models_dir, ModelFileManifest, ModelPluginInfo};
@@ -23,10 +22,8 @@ use crate::media::importer::import_folder;
 use crate::pipeline::orchestrator::select_target_pages;
 use crate::pipeline::page_runner::{run_single_page, PageRunConfig};
 
-fn tmp_r4(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("nmv2-r4-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&d).unwrap();
-    d
+fn tmp_r4(name: &str) -> crate::tests::TempDirGuard {
+    crate::tests::TempDirGuard::new(&format!("nmv2-r4-{name}"))
 }
 
 fn spawn_mock_llm_server(rt: &tokio::runtime::Runtime, reply_json: String) -> String {
@@ -158,7 +155,6 @@ fn test_r4_n_p1_01_detected_interrupted_reruns_ocr_and_n_p1_02_empty_ocr_fails()
     };
     assert!(rt.block_on(run_single_page(&db, &p_fail, &[], &paint_only)).is_err());
     assert!(!inp_called2.load(Ordering::Relaxed));
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -204,5 +200,4 @@ fn test_r4_join_error_panic_e2e_and_partial_missing_translation() {
     assert_eq!(get_region(&db, &regs[1].id).unwrap().unwrap().translated_text, "");
     let (retry_list, _) = select_target_pages(&[p_after], None, true);
     assert_eq!(retry_list.len(), 1);
-    let _ = fs::remove_dir_all(root);
 }

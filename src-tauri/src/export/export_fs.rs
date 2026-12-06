@@ -96,11 +96,25 @@ fn canonical_with_filename(target: &Path) -> AppResult<PathBuf> {
     Ok(canon_parent.join(file_name))
 }
 
+fn is_network_path(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        p.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
 fn matches_protected_source(
     src: &Path,
     target_key: &str,
     target_id: Option<(u64, u64)>,
+    target_is_network: bool,
 ) -> AppResult<bool> {
+    // 本机导出目标不可能是远程 UNC 共享原件的别名，跳过离线 NAS 文件系统探测以免阻塞全部本地导出
+    if !target_is_network && is_network_path(src) {
+        return Ok(norm_key(src) == target_key);
+    }
     // `try_exists` 区分「确实不存在」与「无权确认」：后者一律阻止导出（Fail-Closed）
     match src.try_exists() {
         Ok(false) => return Ok(norm_key(src) == target_key),
@@ -134,6 +148,7 @@ fn matches_protected_source(
 pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppResult<PathBuf> {
     let canon_target = canonical_with_filename(output_path)?;
     let target_key = norm_key(&canon_target);
+    let target_is_network = is_network_path(&canon_target);
     let target_exists = canon_target
         .try_exists()
         .map_err(|e| AppError::Validation(format!("无法确认导出目标是否已存在（已拒绝覆盖）: {e}")))?;
@@ -181,7 +196,7 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
         if src_type == "images" || src_path.starts_with("images://") {
             continue;
         }
-        if matches_protected_source(Path::new(&src_path), &target_key, target_id)? {
+        if matches_protected_source(Path::new(&src_path), &target_key, target_id, target_is_network)? {
             return Err(AppError::Validation(
                 "导出路径不可覆盖书架中的原始漫画文件、别名或硬链接".to_string(),
             ));
@@ -195,7 +210,7 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
             _ => None,
         };
         if let Some(p) = candidate {
-            if matches_protected_source(&p, &target_key, target_id)? {
+            if matches_protected_source(&p, &target_key, target_id, target_is_network)? {
                 return Err(AppError::Validation(
                     "导出路径不可覆盖书架中已引用的原始图片文件".to_string(),
                 ));

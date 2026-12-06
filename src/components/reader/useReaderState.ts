@@ -158,6 +158,12 @@ export function useReaderState(
         } else if (ev.key === 'ArrowRight') {
           ev.preventDefault();
           stepPage(rtl ? -1 : 1);
+        } else if (ev.key === 'PageDown' || ev.key === ' ') {
+          ev.preventDefault();
+          stepPage(1);
+        } else if (ev.key === 'PageUp') {
+          ev.preventDefault();
+          stepPage(-1);
         } else if (ev.key === 'Home') {
           ev.preventDefault();
           void saveState({ current_page_index: 0, scroll_offset_y: 0 });

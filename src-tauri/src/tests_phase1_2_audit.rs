@@ -1,9 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use candle_core::{Device, Tensor};
-use uuid::Uuid;
 
 use crate::ai::color::analyze_region_style;
 use crate::ai::detector_post::{decode_rle_to_mask, mask_to_rle};
@@ -24,10 +22,8 @@ use crate::media::importer::is_ignored_archive_entry;
 use crate::media::reader::{query_book_cover_page_id, resolve_folder_page_path};
 use crate::pipeline::mask_utils::{decode_rgb_image, run_page_inpaint, PageInpaintJob};
 
-fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nmv2-audit-{name}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn tmp_dir(name: &str) -> crate::tests::TempDirGuard {
+    crate::tests::TempDirGuard::new(&format!("nmv2-audit-{name}"))
 }
 
 #[test]
@@ -61,7 +57,6 @@ fn test_phase1_security_cover_and_archive_filters() {
     db.write(|c| { c.execute("UPDATE pages SET is_trashed = 1 WHERE id = 'p0'", [])?; Ok(()) }).unwrap();
     assert_eq!(query_book_cover_page_id(&db, "b-cov").unwrap(), "p1");
 
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -99,7 +94,6 @@ fn test_phase2_state_reset_independent_branch_and_builtin_guard() {
     }).unwrap_err();
     assert!(err.to_string().contains("内置模板"));
 
-    let _ = fs::remove_dir_all(root);
 }
 
 struct PanicIfCalledInpainter;
@@ -154,5 +148,4 @@ fn test_phase2_narrow_pad_think_rle_color_and_lazy_lama() {
         regions: &[], rle_map: None, sfx_skip: true, strategy: InpaintStrategy::Lama,
     };
     run_page_inpaint(&db, &job, || Ok(Arc::new(PanicIfCalledInpainter))).unwrap();
-    let _ = fs::remove_dir_all(root);
 }
