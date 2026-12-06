@@ -214,12 +214,12 @@ def verify_parity(pt_model: nn.Module, out_dir: pathlib.Path) -> None:
     })
     ort_gens, finished = [[], []], [False, False]
     nxt = [int(np.argmax(lg[bi])) for bi in range(b_cnt)]
-    for step in range(1, 32):
+    for step in range(1, 33):
         for bi in range(b_cnt):
             if not finished[bi]:
                 if nxt[bi] in (16000, 16002): finished[bi] = True
                 else: ort_gens[bi].append(nxt[bi])
-        if all(finished): break
+        if all(finished) or step == 32: break
         t_ang = np.repeat(np.concatenate([(64.0 + step) * inv, (64.0 + step) * inv])[None, None], b_cnt, axis=0)
         mk_s = np.zeros((b_cnt, 1, 1, past.shape[3] + 1), np.float32)
         for bi, (_, _, _, _, _, mvi) in enumerate(samples):

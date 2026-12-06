@@ -1,12 +1,12 @@
 use std::sync::Mutex;
 
 use image::RgbImage;
-use ndarray::{Array1, Array2, Array3, Array4, ArrayD, IxDyn};
-use ort::session::Session;
+use ndarray::{Array1, Array2, Array3, Array4, ArrayD, ArrayView3, ArrayView4, ArrayViewD, Ix3, Ix4, IxDyn};
+use ort::session::{Session, SessionOutputs};
 use ort::value::TensorRef;
 use tokenizers::Tokenizer;
 
-use crate::ai::ocr_hayai_v27_batch::{recognize_batch_dynamic, session_input_has_dynamic_batch};
+use crate::ai::ocr_hayai_v27_batch::{recognize_batch_dynamic, session_input_has_dynamic_axis};
 use crate::ai::ocr_rope::{build_mrope_pair, build_prefill_mask};
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::{resolve_plugin_file, ModelPluginInfo};
@@ -111,7 +111,37 @@ pub(crate) fn patchify_crop(crop: &ImageBuffer, max_patches: u32, min_patches: u
     Ok((tensor, nh, nw))
 }
 
-pub(crate) fn argmax_last_logit(logits: &ndarray::ArrayViewD<'_, f32>) -> i64 {
+pub(crate) fn extract_f32<'a>(outs: &'a SessionOutputs<'_>, key: &str) -> AppResult<ArrayViewD<'a, f32>> {
+    outs.get(key)
+        .ok_or_else(|| AppError::Validation(format!("Hayai v2.7 输出缺少张量: {key}")))?
+        .try_extract_array::<f32>()
+        .map_err(|e| AppError::Validation(e.to_string()))
+}
+
+pub(crate) fn run_decoder_step(
+    ds: &mut Session,
+    vision: ArrayView3<'_, f32>,
+    depth_res: ArrayViewD<'_, f32>,
+    tokens: &Array2<i64>,
+    cos: &Array3<f32>,
+    sin: &Array3<f32>,
+    mask: &Array4<f32>,
+    past: &ArrayD<f32>,
+    stage: &str,
+) -> AppResult<(ArrayD<f32>, ArrayD<f32>)> {
+    let outs = ds.run(ort::inputs![
+        "vision" => TensorRef::from_array_view(vision).map_err(|e| AppError::Validation(e.to_string()))?,
+        "depth_res" => TensorRef::from_array_view(depth_res).map_err(|e| AppError::Validation(e.to_string()))?,
+        "tokens" => TensorRef::from_array_view(tokens.view()).map_err(|e| AppError::Validation(e.to_string()))?,
+        "cos" => TensorRef::from_array_view(cos.view()).map_err(|e| AppError::Validation(e.to_string()))?,
+        "sin" => TensorRef::from_array_view(sin.view()).map_err(|e| AppError::Validation(e.to_string()))?,
+        "mask" => TensorRef::from_array_view(mask.view()).map_err(|e| AppError::Validation(e.to_string()))?,
+        "past" => TensorRef::from_array_view(past.view()).map_err(|e| AppError::Validation(e.to_string()))?,
+    ]).map_err(|e| AppError::Validation(format!("Hayai v2.7 {stage} 失败: {e}")))?;
+    Ok((extract_f32(&outs, "logits")?.to_owned(), extract_f32(&outs, "present")?.to_owned()))
+}
+
+pub(crate) fn argmax_last_logit(logits: &ArrayViewD<'_, f32>) -> i64 {
     logits
         .iter()
         .enumerate()
@@ -140,8 +170,13 @@ impl HayaiOcrV27 {
             .map_err(|e| AppError::Validation(format!("加载 Hayai v2.7 tokenizer 失败: {e}")))?;
         let vision = build_ort_session(&vision_path, 1_500_000_000)?;
         let decoder = build_ort_session(&decoder_path, 1_500_000_000)?;
-        let vision_dynamic_batch = session_input_has_dynamic_batch(&vision, "pixel_values");
-        let decoder_dynamic_batch = session_input_has_dynamic_batch(&decoder, "tokens");
+        let vision_dynamic_batch = session_input_has_dynamic_axis(&vision, "pixel_values", 0);
+        let decoder_dynamic_batch = ["vision", "tokens", "cos", "sin", "mask"]
+            .iter()
+            .all(|name| session_input_has_dynamic_axis(&decoder, name, 0))
+            && ["depth_res", "past"]
+                .iter()
+                .all(|name| session_input_has_dynamic_axis(&decoder, name, 1));
         Ok(Self {
             vision: Mutex::new(vision),
             decoder: Mutex::new(decoder),
@@ -156,24 +191,14 @@ impl HayaiOcrV27 {
         })
     }
 
-    fn recognize_one(&self, crop: &ImageBuffer) -> AppResult<String> {
-        let (patches_2d, nh, nw) = patchify_crop(crop, self.max_patches, self.min_patches)?;
-        let pixel_values = patches_2d.insert_axis(ndarray::Axis(0));
-        let grid = Array1::from_vec(vec![nh as i64, nw as i64]);
-        let (vis_emb, depth_res) = {
-            let mut vs = self.vision.lock().map_err(|_| AppError::Channel("Hayai v2.7 vision 锁异常".to_string()))?;
-            let pv_ref = TensorRef::from_array_view(pixel_values.view()).map_err(|e| AppError::Validation(e.to_string()))?;
-            let grid_ref = TensorRef::from_array_view(grid.view()).map_err(|e| AppError::Validation(e.to_string()))?;
-            let outs = vs.run(ort::inputs!["pixel_values" => pv_ref, "grid" => grid_ref])
-                .map_err(|e| AppError::Validation(format!("Hayai v2.7 vision 推理失败: {e}")))?;
-            let ve = outs["vis_emb"].try_extract_array::<f32>().map_err(|e| AppError::Validation(e.to_string()))?.to_owned();
-            let dr = outs["depth_res"].try_extract_array::<f32>().map_err(|e| AppError::Validation(e.to_string()))?.to_owned();
-            (ve, dr)
-        };
-
-        let ho = (nh as usize).div_ceil(2);
-        let wo = (nw as usize).div_ceil(2);
-        let m_vis = ho * wo;
+    pub(crate) fn decode_single_vision(
+        &self,
+        ds: &mut Session,
+        vis_emb: ArrayView3<'_, f32>,
+        depth_res: ArrayView4<'_, f32>,
+        wo: usize,
+        m_vis: usize,
+    ) -> AppResult<String> {
         let mut cos = Array3::<f32>::zeros((1, m_vis + 1, 32));
         let mut sin = Array3::<f32>::zeros((1, m_vis + 1, 32));
         for idx in 0..m_vis {
@@ -188,25 +213,12 @@ impl HayaiOcrV27 {
         let mask0 = build_prefill_mask(m_vis);
         let tok0 = Array2::from_elem((1, 1), BOS_TOKEN_ID);
         let empty_past = ArrayD::<f32>::zeros(IxDyn(&[24, 1, 2, 0, 64]));
+        let (logits0, mut past) = run_decoder_step(
+            ds, vis_emb, depth_res.into_dyn(), &tok0, &cos, &sin, &mask0, &empty_past, "prefill",
+        )?;
+        let mut next_tok = argmax_last_logit(&logits0.view());
 
-        let mut ds = self.decoder.lock().map_err(|_| AppError::Channel("Hayai v2.7 decoder 锁异常".to_string()))?;
-        let (mut next_tok, mut past) = {
-            let outs = ds.run(ort::inputs![
-                "vision" => TensorRef::from_array_view(vis_emb.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "depth_res" => TensorRef::from_array_view(depth_res.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "tokens" => TensorRef::from_array_view(tok0.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "cos" => TensorRef::from_array_view(cos.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "sin" => TensorRef::from_array_view(sin.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "mask" => TensorRef::from_array_view(mask0.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "past" => TensorRef::from_array_view(empty_past.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-            ]).map_err(|e| AppError::Validation(format!("Hayai v2.7 prefill 失败: {e}")))?;
-            let logits = outs["logits"].try_extract_array::<f32>().map_err(|e| AppError::Validation(e.to_string()))?;
-            let present = outs["present"].try_extract_array::<f32>().map_err(|e| AppError::Validation(e.to_string()))?.to_owned();
-            (argmax_last_logit(&logits), present)
-        };
-
-        let vis_empty = Array3::<f32>::zeros((1, 0, 512));
-        let dep_empty = ArrayD::<f32>::zeros(IxDyn(&[12, 1, 0, 512]));
+        let (vis_empty, dep_empty) = (Array3::<f32>::zeros((1, 0, 512)), ArrayD::<f32>::zeros(IxDyn(&[12, 1, 0, 512])));
         let mut generated = Vec::<u32>::new();
         for step in 1..=self.max_new_tokens {
             if next_tok == EOS_TOKEN_ID || next_tok == PAD_TOKEN_ID {
@@ -218,26 +230,36 @@ impl HayaiOcrV27 {
             let (sc, ss) = build_mrope_pair(self.text_rope_offset + step as f32, self.text_rope_offset + step as f32);
             let cos_s = Array3::from_shape_vec((1, 1, 32), sc.to_vec()).map_err(|e| AppError::Validation(e.to_string()))?;
             let sin_s = Array3::from_shape_vec((1, 1, 32), ss.to_vec()).map_err(|e| AppError::Validation(e.to_string()))?;
-            let kv_len = past.shape().get(3).copied().unwrap_or(0);
-            let mask_s = Array4::<f32>::zeros((1, 1, 1, kv_len + 1));
-
-            let outs = ds.run(ort::inputs![
-                "vision" => TensorRef::from_array_view(vis_empty.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "depth_res" => TensorRef::from_array_view(dep_empty.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "tokens" => TensorRef::from_array_view(tok_step.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "cos" => TensorRef::from_array_view(cos_s.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "sin" => TensorRef::from_array_view(sin_s.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "mask" => TensorRef::from_array_view(mask_s.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-                "past" => TensorRef::from_array_view(past.view()).map_err(|e| AppError::Validation(e.to_string()))?,
-            ]).map_err(|e| AppError::Validation(format!("Hayai v2.7 decode 失败: {e}")))?;
-            let logits = outs["logits"].try_extract_array::<f32>().map_err(|e| AppError::Validation(e.to_string()))?;
-            past = outs["present"].try_extract_array::<f32>().map_err(|e| AppError::Validation(e.to_string()))?.to_owned();
-            next_tok = argmax_last_logit(&logits);
+            let mask_s = Array4::<f32>::zeros((1, 1, 1, past.shape().get(3).copied().unwrap_or(0) + 1));
+            let (logits_s, next_past) = run_decoder_step(
+                ds, vis_empty.view(), dep_empty.view(), &tok_step, &cos_s, &sin_s, &mask_s, &past, "decode",
+            )?;
+            next_tok = argmax_last_logit(&logits_s.view());
+            past = next_past;
         }
 
         let decoded = self.tokenizer.decode(&generated, true)
             .map_err(|e| AppError::Validation(format!("Hayai v2.7 decode text 失败: {e}")))?;
         Ok(decoded.trim().to_string())
+    }
+
+    fn recognize_one(&self, crop: &ImageBuffer) -> AppResult<String> {
+        let (patches_2d, nh, nw) = patchify_crop(crop, self.max_patches, self.min_patches)?;
+        let pixel_values = patches_2d.insert_axis(ndarray::Axis(0));
+        let grid = Array1::from_vec(vec![nh as i64, nw as i64]);
+        let (vis_emb, depth_res) = {
+            let mut vs = self.vision.lock().map_err(|_| AppError::Channel("Hayai v2.7 vision 锁异常".to_string()))?;
+            let pv_ref = TensorRef::from_array_view(pixel_values.view()).map_err(|e| AppError::Validation(e.to_string()))?;
+            let grid_ref = TensorRef::from_array_view(grid.view()).map_err(|e| AppError::Validation(e.to_string()))?;
+            let outs = vs.run(ort::inputs!["pixel_values" => pv_ref, "grid" => grid_ref])
+                .map_err(|e| AppError::Validation(format!("Hayai v2.7 vision 推理失败: {e}")))?;
+            let ve = extract_f32(&outs, "vis_emb")?.to_owned().into_dimensionality::<Ix3>().map_err(|e| AppError::Validation(e.to_string()))?;
+            let dr = extract_f32(&outs, "depth_res")?.to_owned().into_dimensionality::<Ix4>().map_err(|e| AppError::Validation(e.to_string()))?;
+            (ve, dr)
+        };
+        let (ho, wo) = ((nh as usize).div_ceil(2), (nw as usize).div_ceil(2));
+        let mut ds = self.decoder.lock().map_err(|_| AppError::Channel("Hayai v2.7 decoder 锁异常".to_string()))?;
+        self.decode_single_vision(&mut ds, vis_emb.view(), depth_res.view(), wo, ho * wo)
     }
 }
 
@@ -258,7 +280,7 @@ impl OcrEngine for HayaiOcrV27 {
         if valid_count == 0 {
             return Ok(results);
         }
-        if valid_count > 1 && (self.vision_dynamic_batch || self.decoder_dynamic_batch) {
+        if valid_count > 1 && self.max_batch_size > 1 && (self.vision_dynamic_batch || self.decoder_dynamic_batch) {
             recognize_batch_dynamic(self, crops, &mut results)?;
             return Ok(results);
         }
