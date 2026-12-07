@@ -1,4 +1,4 @@
-export type WorkbenchToolMode = 'select' | 'draw' | 'issue' | 'restore_brush';
+export type WorkbenchToolMode = 'select' | 'draw' | 'issue' | 'restore_brush' | 'inpaint_brush';
 export type IssueKind = 'translation' | 'inpaint' | 'typeset' | 'ocr' | 'other';
 export type IssueState = 'open' | 'resolved';
 

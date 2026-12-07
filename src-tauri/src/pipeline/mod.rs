@@ -1,5 +1,7 @@
+pub mod brush_inpaint;
 pub mod brush_ops;
 pub mod inpaint_crop;
+pub mod mask_morph;
 pub mod mask_utils;
 pub mod orchestrator;
 pub mod page_runner;
@@ -7,4 +9,5 @@ pub mod page_stages;
 pub mod region_ocr;
 pub mod region_ops;
 mod retry;
+pub mod staggered;
 pub mod vlm_overlay;

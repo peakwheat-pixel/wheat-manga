@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::db::{models_pipeline::RegionItem, DbManager};
@@ -29,6 +29,31 @@ pub(super) async fn set_flags(
                 "CASE WHEN json_valid(style_json) AND json_type(style_json)='object' THEN style_json ELSE '{}' END");
             let mut stmt = tx.prepare(&format!("UPDATE regions SET style_json={expr} WHERE id=?2"))?;
             for id in &ids { stmt.execute(rusqlite::params![path, id])?; }
+        }
+        tx.commit()?;
+        Ok(())
+    })).await.map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+pub(super) async fn save_mask_rles(
+    db: &Arc<DbManager>,
+    rle_map: &HashMap<String, Vec<u8>>,
+) -> AppResult<()> {
+    let pairs: Vec<(String, String)> = rle_map
+        .iter()
+        .filter_map(|(id, bytes)| std::str::from_utf8(bytes).ok().map(|s| (id.clone(), s.to_string())))
+        .collect();
+    if pairs.is_empty() { return Ok(()); }
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || db.write(move |conn| {
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE regions SET style_json=json_set(CASE WHEN json_valid(style_json) AND json_type(style_json)='object' THEN style_json ELSE '{}' END, '$.mask_rle', ?1) WHERE id=?2",
+            )?;
+            for (id, rle_str) in pairs {
+                stmt.execute(rusqlite::params![rle_str, id])?;
+            }
         }
         tx.commit()?;
         Ok(())

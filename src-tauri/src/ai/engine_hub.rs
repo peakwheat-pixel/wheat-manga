@@ -174,11 +174,7 @@ impl EngineHub {
         self.get_inpainter_with_pref(registry, None)
     }
 
-    pub fn get_inpainter_with_pref(
-        &self,
-        registry: &[ModelPluginInfo],
-        preferred_id: Option<&str>,
-    ) -> AppResult<Arc<dyn InpaintEngine>> {
+    pub fn get_inpainter_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn InpaintEngine>> {
         let info = select_ready_plugin(registry, "inpaint", preferred_id, "擦除", |m| {
             (m.backend == "candle" && m.arch.contains("lama")).then_some(0)
         })?;
@@ -219,11 +215,7 @@ impl EngineHub {
         })
     }
 
-    pub fn get_upscaler_with_pref(
-        &self,
-        registry: &[ModelPluginInfo],
-        preferred_id: Option<&str>,
-    ) -> AppResult<Arc<dyn UpscaleEngine>> {
+    pub fn get_upscaler_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn UpscaleEngine>> {
         clear_slot(&self.detector);
         clear_slot(&self.ocr);
         clear_slot(&self.inpainter);
@@ -240,17 +232,10 @@ impl EngineHub {
         })
     }
 
-    /// 若空闲超过 max_idle（默认 60 秒）则自动释放视觉模型显存
-    pub fn maybe_release_if_idle(&self, max_idle: Duration) -> bool {
+    /// 若空闲超过 max_idle 则自动释放视觉模型显存（仅当至少一个引擎槽位已加载时返回 true）
+    pub fn release_if_idle(&self, max_idle: Duration) -> bool {
         let expired = lock_unpoison(&self.last_activity).is_some_and(|ts| ts.elapsed() >= max_idle);
-        if !expired {
-            return false;
-        }
-        let has_loaded = lock_unpoison(&self.detector).is_some()
-            || lock_unpoison(&self.ocr).is_some()
-            || lock_unpoison(&self.inpainter).is_some()
-            || lock_unpoison(&self.upscaler).is_some();
-        if has_loaded {
+        if expired && self.has_loaded_slots() {
             self.release_vram();
             return true;
         }
@@ -259,17 +244,22 @@ impl EngineHub {
 
     /// 主动释放全部视觉模型会话与显存缓存（避免与外部 Ollama 抢占 16GB VRAM）
     pub fn release_vram(&self) {
-        self.release_detector();
+        *lock_unpoison(&self.detector) = None;
         *lock_unpoison(&self.ocr) = None;
         *lock_unpoison(&self.inpainter) = None;
         *lock_unpoison(&self.upscaler) = None;
         *lock_unpoison(&self.last_activity) = None;
     }
 
-    /// 仅释放体积最大的检测 Session（在加载 OCR 或进入翻译/擦除前为显存让路）
-    pub fn release_detector(&self) {
-        *lock_unpoison(&self.detector) = None;
+    pub fn release_all(&self) { self.release_vram(); }
+
+    pub fn has_loaded_slots(&self) -> bool {
+        lock_unpoison(&self.detector).is_some() || lock_unpoison(&self.ocr).is_some()
+            || lock_unpoison(&self.inpainter).is_some() || lock_unpoison(&self.upscaler).is_some()
     }
+
+    /// 仅释放体积最大的检测 Session（在加载 OCR 或进入翻译/擦除前为显存让路）
+    pub fn release_detector(&self) { clear_slot(&self.detector); }
 
     #[cfg(test)]
     pub fn poison_detector_for_test(&self) {
@@ -278,6 +268,9 @@ impl EngineHub {
             panic!("simulated mutex poison");
         }));
     }
+
+    #[cfg(test)]
+    pub fn set_last_activity_for_test(&self, ts: Option<Instant>) { *lock_unpoison(&self.last_activity) = ts; }
 
     #[cfg(test)]
     pub fn seed_mock_engines(

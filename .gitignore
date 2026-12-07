@@ -47,3 +47,4 @@ tools/model-bench/__pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+.mimosa/

@@ -167,6 +167,7 @@ fn test_local_crop_inpaint_preserves_locked_pixels_and_utf8_preview() {
         rle_map: None,
         sfx_skip: false,
         strategy: InpaintStrategy::Lama,
+        mask_dilate_offset: 0,
     };
     run_page_inpaint(&db, &job, || Ok(mock_cl)).unwrap();
     let dims = mock.0.lock().unwrap();

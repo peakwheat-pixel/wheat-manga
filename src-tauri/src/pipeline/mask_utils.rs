@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 
-use crate::ai::detector_post::decode_rle_to_mask;
+use crate::ai::detector_post::{decode_rle_mask_buffer, decode_rle_to_mask, split_mask_rle};
 use crate::ai::traits::{ImageBuffer, MaskBuffer};
 use crate::db::models_pipeline::RegionItem;
 use crate::error::{AppError, AppResult};
+use crate::pipeline::mask_morph::{
+    adaptive_inpaint_dilate_px, close_disk_mask, dilate_disk_mask, erode_disk_mask,
+};
 
 pub use crate::pipeline::inpaint_crop::{run_page_inpaint, run_page_inpaint_filtered, PageInpaintJob};
 
@@ -98,6 +101,153 @@ pub fn build_region_mask(
         }
     }
     MaskBuffer { width, height, data }
+}
+
+/// 分层自适应擦除掩膜生成：`core` 保底必擦 + `wide & safe_bubble` 防穿帮膨胀，兼顾 RLE 持久化恢复
+pub fn build_inpaint_mask(
+    width: u32,
+    height: u32,
+    regions: &[&RegionItem],
+    rle_map: Option<&HashMap<String, Vec<u8>>>,
+    dilate_offset: i32,
+) -> MaskBuffer {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || regions.is_empty() {
+        return MaskBuffer { width, height, data: vec![0u8; w * h] };
+    }
+    let wide_r = adaptive_inpaint_dilate_px(width, height, dilate_offset);
+    let core_min = if width.min(height) >= 400 { 4 } else { 2 };
+    let core_r = (wide_r / 3).max(core_min).min(wide_r);
+
+    let mut core_raw = vec![0u8; w * h];
+    let mut free_raw = vec![0u8; w * h];
+    let mut has_free = false;
+    let mut bubble_clipped: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+
+    for r in regions {
+        let saved_rle;
+        let rle_opt = if let Some(v) = rle_map.and_then(|m| m.get(&r.id)) {
+            Some(v.as_slice())
+        } else {
+            saved_rle = style_mask_rle_bytes(&r.style_json);
+            saved_rle.as_deref()
+        };
+        if let Some(rle) = rle_opt {
+            let (t_rle, b_rle_opt) = split_mask_rle(rle);
+            if let Some(text_mask) = decode_rle_mask_buffer(t_rle, width, height) {
+                or_mask_into(&mut core_raw, &text_mask);
+                if let Some(b_rle) = b_rle_opt.filter(|_| r.in_bubble) {
+                    if let Some(bubble_mask) = decode_rle_mask_buffer(b_rle, width, height) {
+                        bubble_clipped.push((text_mask, bubble_mask));
+                        continue;
+                    }
+                }
+                or_mask_into(&mut free_raw, &text_mask);
+                has_free = true;
+                continue;
+            }
+        }
+        rasterize_region_interior(r, width, height, &mut core_raw, &mut free_raw);
+        has_free = true;
+    }
+
+    let mut data = dilate_disk_mask(&core_raw, w, h, core_r);
+    if has_free {
+        let wide_free = dilate_disk_mask(&free_raw, w, h, wide_r);
+        or_mask_into(&mut data, &wide_free);
+    }
+    for (t_mask, b_mask) in bubble_clipped {
+        apply_bubble_safe_wide(width, height, &t_mask, &b_mask, wide_r, &mut data);
+    }
+    MaskBuffer { width, height, data }
+}
+
+fn style_mask_rle_bytes(style_json: &str) -> Option<Vec<u8>> {
+    serde_json::from_str::<serde_json::Value>(style_json)
+        .ok()
+        .and_then(|v| v.get("mask_rle").and_then(|s| s.as_str()).map(|s| s.as_bytes().to_vec()))
+}
+
+fn or_mask_into(dst: &mut [u8], src: &[u8]) {
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        if s > 0 { *d = 255; }
+    }
+}
+
+fn rasterize_region_interior(r: &RegionItem, w: u32, h: u32, core: &mut [u8], free: &mut [u8]) {
+    let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+    let x0 = ((r.bbox_x as f32 * wf).floor() as i32).max(0) as u32;
+    let y0 = ((r.bbox_y as f32 * hf).floor() as i32).max(0) as u32;
+    let x1 = (((r.bbox_x + r.bbox_w) as f32 * wf).ceil() as u32).min(w);
+    let y1 = (((r.bbox_y + r.bbox_h) as f32 * hf).ceil() as u32).min(h);
+    let poly_px: Option<Vec<[f32; 2]>> = r
+        .polygon_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Vec<[f32; 2]>>(s).ok())
+        .filter(|v| v.len() >= 3)
+        .map(|pts| pts.into_iter().map(|p| [p[0] * wf, p[1] * hf]).collect());
+
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        for x in x0..x1 {
+            let px = x as f32 + 0.5;
+            if poly_px.as_ref().is_none_or(|pts| point_in_poly_or_edge_dilate(px, py, pts, 0.0)) {
+                let idx = (y * w + x) as usize;
+                core[idx] = 255;
+                free[idx] = 255;
+            }
+        }
+    }
+}
+
+fn apply_bubble_safe_wide(
+    w: u32,
+    h: u32,
+    text_mask: &[u8],
+    bubble_mask: &[u8],
+    wide_r: u32,
+    dst: &mut [u8],
+) {
+    let (wu, hu) = (w as usize, h as usize);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (wu, hu, 0usize, 0usize);
+    for y in 0..hu {
+        let row = y * wu;
+        for x in 0..wu {
+            if text_mask[row + x] > 0 || bubble_mask[row + x] > 0 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x > max_x || min_y > max_y { return; }
+    let pad = (wide_r as usize) + 6;
+    let rx0 = min_x.saturating_sub(pad);
+    let ry0 = min_y.saturating_sub(pad);
+    let rx1 = (max_x + 1 + pad).min(wu);
+    let ry1 = (max_y + 1 + pad).min(hu);
+    let (rw, rh) = (rx1 - rx0, ry1 - ry0);
+    let mut t_roi = vec![0u8; rw * rh];
+    let mut b_roi = vec![0u8; rw * rh];
+    for dy in 0..rh {
+        let s_off = (ry0 + dy) * wu + rx0;
+        let d_off = dy * rw;
+        t_roi[d_off..d_off + rw].copy_from_slice(&text_mask[s_off..s_off + rw]);
+        b_roi[d_off..d_off + rw].copy_from_slice(&bubble_mask[s_off..s_off + rw]);
+    }
+    let wide_roi = dilate_disk_mask(&t_roi, rw, rh, wide_r);
+    let closed_b = close_disk_mask(&b_roi, rw, rh, 3);
+    let safe_b = erode_disk_mask(&closed_b, rw, rh, 2);
+    for dy in 0..rh {
+        let d_off = dy * rw;
+        let p_off = (ry0 + dy) * wu + rx0;
+        for dx in 0..rw {
+            if wide_roi[d_off + dx] > 0 && safe_b[d_off + dx] > 0 {
+                dst[p_off + dx] = 255;
+            }
+        }
+    }
 }
 
 fn dist_sq_point_to_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {

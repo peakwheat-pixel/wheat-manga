@@ -63,10 +63,15 @@ mod tests_p1_bookshelf;
 mod tests_p1_b_features;
 #[cfg(test)]
 mod tests_p1_b_media;
+#[cfg(test)]
+mod tests_inpaint_quality;
+#[cfg(test)]
+mod tests_basalt_idle;
+#[cfg(test)]
+mod tests_staggered;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 use tokio::sync::Mutex;
 
@@ -114,6 +119,7 @@ pub fn run() {
         Ok(d) => Arc::new(d),
         Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法打开 SQLite 数据库: {e}")),
     };
+    let db_bg = db.clone();
     if let Err(e) = recover_interrupted_pages(&db) {
         eprintln!("[startup] 恢复上次中断残留页面状态失败: {e}");
     }
@@ -145,16 +151,8 @@ pub fn run() {
                     }
                 }
             });
-            // 空闲超过 60 秒后自动释放视觉模型显存，给 Ollama/其它应用腾出空间
-            tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(Duration::from_secs(15));
-                loop {
-                    ticker.tick().await;
-                    if let Ok(_guard) = pipeline_lock.try_lock() {
-                        engine_hub.maybe_release_if_idle(Duration::from_secs(60));
-                    }
-                }
-            });
+            // 每 30 秒检查一次视觉推理空闲时长，按设置自动释放显存并通知本机回环服务卸载
+            ai::idle_reaper::spawn_idle_reaper(db_bg, engine_hub, pipeline_lock);
             Ok(())
         })
         .register_uri_scheme_protocol("nm", media::protocol::handle_nm_protocol)
@@ -212,6 +210,7 @@ pub fn run() {
             commands::pipeline::retranslate_region,
             commands::pipeline::release_vram,
             commands::pipeline::restore_clean_brush,
+            commands::pipeline::inpaint_clean_brush,
             commands::pipeline::list_glossary_terms,
             commands::pipeline::upsert_glossary_term,
             commands::pipeline::delete_glossary_term,

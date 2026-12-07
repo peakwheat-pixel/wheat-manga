@@ -166,10 +166,10 @@ fn test_r5_p1_01_http200_malformed_json_and_p1_02_incomplete_schema_restore() {
     ];
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("d"), Some(Arc::new(OneDet)), Some("o"), Some(Arc::new(OneOcr)), Some("i"), Some(Arc::new(NoopInp)));
-    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: Some("SECRET_KEY_200_LEAK".into()), vlm_enabled: false, timeout_secs: 15 };
+    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: Some("SECRET_KEY_200_LEAK".into()), vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
-    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
+    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, mask_dilate_offset: 0, detector_conf_threshold: None, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
     let err = rt.block_on(run_single_page(&db, &page, &[], &pcfg)).unwrap_err();
     assert!(!err.to_string().contains("SECRET_KEY_200_LEAK"));
     let p_row = list_pages(&db, &book.id).unwrap().pop().unwrap();

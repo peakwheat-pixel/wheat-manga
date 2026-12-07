@@ -87,7 +87,7 @@ fn endpoint(rt: &tokio::runtime::Runtime, respond: impl Fn() -> Vec<u8> + Send +
             });
         }
     });
-    LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 }
+    LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 }
 }
 
 const OK_BODY: &str = r#"{"choices":[{"message":{"content":"ok"}}]}"#;

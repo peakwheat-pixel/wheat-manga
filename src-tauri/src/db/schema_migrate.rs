@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 
@@ -161,6 +162,49 @@ pub fn migrate_if_needed(conn: &Connection) -> AppResult<()> {
         tx_res?;
     }
 
+    backfill_default_chapters(conn)?;
     check_foreign_keys(conn)?;
+    Ok(())
+}
+
+/// 为单卷直接导入且页面尚未绑定章节的存量书籍自动回填默认首章（幂等零重复）
+fn backfill_default_chapters(conn: &Connection) -> AppResult<()> {
+    let candidates: Vec<(String, String, String, String, String, String, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT b.id, b.title, b.source_type, b.source_path, b.created_at, b.updated_at,
+                    COALESCE(SUM(CASE WHEN p.is_trashed = 0 THEN 1 ELSE 0 END), 0)
+             FROM books b
+             JOIN pages p ON p.book_id = b.id AND p.chapter_id IS NULL
+             WHERE b.source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images')
+             GROUP BY b.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    for (book_id, title, src_type, src_path, created_at, updated_at, orphan_cnt) in candidates {
+        tx.execute(
+            "UPDATE chapters SET sort_order = sort_order + 1 WHERE book_id = ?1",
+            params![book_id],
+        )?;
+        let cid = Uuid::new_v4().to_string();
+        let ch_title = if title.trim().is_empty() { "第 1 话" } else { title.trim() };
+        tx.execute(
+            "INSERT INTO chapters (id, book_id, title, sort_order, source_type, source_path, page_count, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8)",
+            params![cid, book_id, ch_title, src_type, src_path, orphan_cnt, created_at, updated_at],
+        )?;
+        tx.execute(
+            "UPDATE pages SET chapter_id = ?1 WHERE book_id = ?2 AND chapter_id IS NULL",
+            params![cid, book_id],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }

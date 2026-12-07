@@ -32,6 +32,7 @@ pub struct LlmEndpointConfig {
     /// 开启后把页面缩放后的预览图（长边不超过 1024px 的 JPEG）随翻译请求发给该端点。
     /// 内置预设中云端端点默认关闭，仅用户手动开启时才发送
     pub vlm_enabled: bool,
+    pub disable_thinking: bool,
     pub timeout_secs: u64,
 }
 
@@ -138,6 +139,18 @@ pub(crate) fn is_local_loopback_endpoint(base_url: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn resolve_disable_thinking(flag: Option<bool>, base_url: &str) -> bool {
+    flag.unwrap_or_else(|| is_local_loopback_endpoint(base_url))
+}
+
+fn with_reasoning_effort(body: &serde_json::Value, effort: &str) -> serde_json::Value {
+    let mut cloned = body.clone();
+    if let Some(obj) = cloned.as_object_mut() {
+        obj.insert("reasoning_effort".into(), serde_json::json!(effort));
+    }
+    cloned
+}
+
 async fn send_chat_once(
     client: &Client,
     endpoint: &str,
@@ -164,21 +177,20 @@ pub(crate) async fn post_chat_completion(
 ) -> AppResult<String> {
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
-    let injected = is_local_loopback_endpoint(&cfg.base_url)
+    let should_inject = cfg.disable_thinking
         && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
-    let (mut status, mut text) = if injected {
-        let mut fast = body.clone();
-        if let Some(obj) = fast.as_object_mut() {
-            obj.insert("reasoning_effort".into(), serde_json::json!("none"));
+    let (status, text) = if should_inject {
+        let mut res = send_chat_once(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
+        if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            res = send_chat_once(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
         }
-        send_chat_once(client, &endpoint, cfg, &fast, &secrets).await?
+        if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            res = send_chat_once(client, &endpoint, cfg, body, &secrets).await?;
+        }
+        res
     } else {
         send_chat_once(client, &endpoint, cfg, body, &secrets).await?
     };
-    // 若旧版本地推理后端拒收 reasoning_effort 字段，透明回退原请求体重试一次
-    if injected && matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-        (status, text) = send_chat_once(client, &endpoint, cfg, body, &secrets).await?;
-    }
     if !status.is_success() {
         return Err(AppError::Validation(safe_http_error_summary("翻译接口返回错误", status, &text, &secrets)));
     }

@@ -96,6 +96,7 @@ pub struct ProviderConfig {
     pub base_url: String,
     pub model: String,
     pub vlm_enabled: bool,
+    pub disable_thinking: bool,
     pub has_secret: bool,
 }
 
@@ -106,6 +107,8 @@ pub struct SaveProviderInput {
     pub base_url: String,
     pub model: String,
     pub vlm_enabled: bool,
+    #[serde(default)]
+    pub disable_thinking: bool,
     pub api_key: Option<String>,
 }
 

@@ -37,6 +37,9 @@ pub enum InpaintStrategy {
 
 pub trait DetectorEngine: Send + Sync {
     fn detect(&self, rgb: &ImageBuffer, lang: &str) -> AppResult<Vec<DetectedRegion>>;
+
+    /// 动态调整文本检测置信度阈值（None 表示沿用模型自身默认值）
+    fn set_conf_threshold(&self, _conf: Option<f32>) {}
 }
 
 pub trait OcrEngine: Send + Sync {

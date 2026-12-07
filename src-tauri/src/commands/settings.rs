@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::ai::translate::resolve_disable_thinking;
 use crate::ai::ort_util::probe_runtime_cuda_status;
 use crate::ai::provider_probe::{fetch_provider_model_ids, probe_provider_connection};
 use crate::ai::registry::{scan_models_dir, ModelPluginInfo};
@@ -25,12 +26,17 @@ struct StoredProvider {
     model: String,
     #[serde(default)]
     vlm_enabled: bool,
+    #[serde(default)]
+    disable_thinking: Option<bool>,
 }
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 13] = [
+    const ALLOWED: [&str; 16] = [
         "inpaint.strategy",
+        "inpaint.mask_dilate_offset",
+        "detector.conf_threshold",
         "default.sfx_policy",
+        "vram.idle_auto_release_secs",
         "translation.active_provider_id",
         "translation.timeout_secs",
         "model.active.detector",
@@ -47,6 +53,34 @@ pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
         return Err(AppError::Validation(format!("不允许写入的设置键: {key}")));
     }
     Ok(())
+}
+
+pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> AppResult<()> {
+    match key {
+        "vram.idle_auto_release_secs" => {
+            if !value.as_u64().is_some_and(|secs| secs == 0 || (60..=3600).contains(&secs)) {
+                return Err(AppError::Validation("vram.idle_auto_release_secs 仅允许 0（关闭）或 60..=3600 秒".into()));
+            }
+        }
+        "inpaint.mask_dilate_offset" => {
+            if !value.as_i64().is_some_and(|v| (-6..=12).contains(&v)) {
+                return Err(AppError::Validation("inpaint.mask_dilate_offset 仅允许 -6..=12 像素整数".into()));
+            }
+        }
+        "detector.conf_threshold" => {
+            if !value.as_f64().is_some_and(|v| v.is_finite() && (0.15..=0.65).contains(&v)) {
+                return Err(AppError::Validation("detector.conf_threshold 仅允许 0.15..=0.65 数值".into()));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn save_setting_validated(db: &DbManager, key: String, value: serde_json::Value) -> AppResult<()> {
+    validate_setting_key(&key)?;
+    validate_setting_value(&key, &value)?;
+    repo_settings::set_setting(db, key, value)
 }
 
 pub(crate) fn validate_provider_input(input: &SaveProviderInput) -> AppResult<()> {
@@ -117,8 +151,7 @@ pub fn get_settings_map(state: State<'_, AppState>) -> AppResult<HashMap<String,
 
 #[tauri::command]
 pub fn set_setting_value(state: State<'_, AppState>, key: String, value: serde_json::Value) -> AppResult<()> {
-    validate_setting_key(&key)?;
-    repo_settings::set_setting(&state.db, key, value)
+    save_setting_validated(&state.db, key, value)
 }
 
 #[tauri::command]
@@ -126,24 +159,31 @@ pub fn list_prompt_templates(state: State<'_, AppState>) -> AppResult<Vec<Prompt
     repo_settings::list_prompt_templates(&state.db)
 }
 
-#[tauri::command]
-pub fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<ProviderConfig>> {
-    let stored = read_stored_providers(&state.db)?;
+pub(crate) fn list_providers_from_db(db: &DbManager) -> AppResult<Vec<ProviderConfig>> {
+    let stored = read_stored_providers(db)?;
     Ok(stored
         .into_iter()
         .map(|p| {
             let url = endpoint::canonical(&p.base_url).unwrap_or_default();
             let auth = endpoint::provider(&p.provider_id, &url, p.vlm_enabled);
+            let raw_or_url = if url.is_empty() { p.base_url.as_str() } else { url.as_str() };
+            let disable_thinking = resolve_disable_thinking(p.disable_thinking, raw_or_url);
             ProviderConfig {
                 provider_id: p.provider_id,
                 name: p.name,
                 base_url: url,
                 model: p.model,
                 vlm_enabled: p.vlm_enabled && auth.is_ok(),
+                disable_thinking,
                 has_secret: auth.ok().flatten().is_some(),
             }
         })
         .collect())
+}
+
+#[tauri::command]
+pub fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<ProviderConfig>> {
+    list_providers_from_db(&state.db)
 }
 
 #[tauri::command]
@@ -159,6 +199,7 @@ pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> Ap
         base_url: endpoint::canonical(&input.base_url)?,
         model: input.model.trim().to_string(),
         vlm_enabled: input.vlm_enabled,
+        disable_thinking: Some(input.disable_thinking),
     };
     if let Some(existing) = stored.iter_mut().find(|p| p.provider_id == pid) {
         *existing = entry;

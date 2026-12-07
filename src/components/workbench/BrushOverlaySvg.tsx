@@ -8,6 +8,7 @@ interface BrushOverlaySvgProps {
   brushStroke: BrushStrokePoint[] | null;
   hoverNorm: BrushStrokePoint | null;
   showCursor: boolean;
+  variant?: 'restore' | 'inpaint';
 }
 
 export function BrushOverlaySvg({
@@ -18,9 +19,13 @@ export function BrushOverlaySvg({
   brushStroke,
   hoverNorm,
   showCursor,
+  variant = 'restore',
 }: BrushOverlaySvgProps) {
   if (!brushStroke && !(showCursor && hoverNorm)) return null;
   const strokeW = Math.max(1.5, 2 / Math.max(zoom, 0.25));
+  const [fillC, lineC, curFill, edgeC] = variant === 'inpaint'
+    ? ['rgba(244, 63, 94, 0.38)', 'rgba(244, 63, 94, 0.48)', 'rgba(244, 63, 94, 0.14)', '#f43f5e']
+    : ['rgba(16, 185, 129, 0.38)', 'rgba(16, 185, 129, 0.48)', 'rgba(16, 185, 129, 0.14)', '#10b981'];
   return (
     <svg viewBox={`0 0 ${natW} ${natH}`} className="pointer-events-none absolute inset-0 z-20 h-full w-full">
       {brushStroke && brushStroke.length === 1 && (
@@ -28,15 +33,15 @@ export function BrushOverlaySvg({
           cx={brushStroke[0].x * natW}
           cy={brushStroke[0].y * natH}
           r={brushRadiusPx}
-          fill="rgba(16, 185, 129, 0.38)"
-          stroke="#10b981"
+          fill={fillC}
+          stroke={edgeC}
           strokeWidth={strokeW}
         />
       )}
       {brushStroke && brushStroke.length > 1 && (
         <polyline
           fill="none"
-          stroke="rgba(16, 185, 129, 0.48)"
+          stroke={lineC}
           strokeWidth={brushRadiusPx * 2}
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -48,8 +53,8 @@ export function BrushOverlaySvg({
           cx={hoverNorm.x * natW}
           cy={hoverNorm.y * natH}
           r={brushRadiusPx}
-          fill="rgba(16, 185, 129, 0.14)"
-          stroke="#10b981"
+          fill={curFill}
+          stroke={edgeC}
           strokeWidth={strokeW}
         />
       )}

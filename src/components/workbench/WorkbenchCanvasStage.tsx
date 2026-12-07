@@ -60,6 +60,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
   const [brushStroke, setBrushStroke] = useState<BrushStrokePoint[] | null>(null);
   const [hoverNorm, setHoverNorm] = useState<BrushStrokePoint | null>(null);
   const editDisabled = pageLocked || running;
+  const isBrush = toolMode === 'restore_brush' || toolMode === 'inpaint_brush';
 
   const effectiveRegions = useMemo(() => {
     if (!draftBox) return regions;
@@ -91,7 +92,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       setDrawBox([nx, ny, 0, 0]);
       return;
     }
-    if (toolMode === 'restore_brush' && !editDisabled) {
+    if (isBrush && !editDisabled) {
       ev.currentTarget.setPointerCapture(ev.pointerId);
       const pts: BrushStrokePoint[] = [{ x: nx, y: ny }];
       dragRef.current = { kind: 'brush', points: pts };
@@ -102,7 +103,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
   };
 
   const onStagePointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
-    if (toolMode === 'restore_brush' && !spaceDown && !editDisabled) {
+    if (isBrush && !spaceDown && !editDisabled) {
       const [hx, hy] = toNorm(ev.clientX, ev.clientY);
       setHoverNorm({ x: hx, y: hy });
     } else if (hoverNorm) {
@@ -189,7 +190,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
 
   const cursorClass = spaceDown
     ? 'cursor-grab'
-    : toolMode === 'restore_brush' && !editDisabled
+    : isBrush && !editDisabled
       ? 'cursor-none'
       : toolMode === 'draw' || toolMode === 'issue'
         ? 'cursor-crosshair'
@@ -245,7 +246,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
               className={cn(
                 'absolute border-2 transition-colors',
                 sel ? 'border-amber-500 bg-amber-400/15 z-10' : 'border-blue-500/75 bg-blue-500/10 hover:border-blue-400',
-                toolMode === 'restore_brush' ? 'pointer-events-none' : (!editDisabled && !r.region_locked && toolMode === 'select' ? 'cursor-move' : 'cursor-pointer'),
+                isBrush ? 'pointer-events-none' : (!editDisabled && !r.region_locked && toolMode === 'select' ? 'cursor-move' : 'cursor-pointer'),
               )}
             >
               <span className={cn('inline-flex items-center gap-0.5 px-1 text-[11px] font-bold text-white', sel ? 'bg-amber-500' : 'bg-blue-600')}>
@@ -269,7 +270,8 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
           brushRadiusPx={brushRadiusPx}
           brushStroke={brushStroke}
           hoverNorm={hoverNorm}
-          showCursor={toolMode === 'restore_brush' && !editDisabled}
+          showCursor={isBrush && !editDisabled}
+          variant={toolMode === 'inpaint_brush' ? 'inpaint' : 'restore'}
         />
         {showIssues && issues.filter((m) => m.pos_x !== null && m.pos_y !== null).map((m, i) => (
           <button

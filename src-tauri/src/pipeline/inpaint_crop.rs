@@ -10,7 +10,7 @@ use crate::ai::traits::{ImageBuffer, InpaintEngine, InpaintStrategy, MaskBuffer}
 use crate::db::models_pipeline::RegionItem;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::pipeline::mask_utils::{build_region_mask, decode_rgb_image, parse_hex_rgb};
+use crate::pipeline::mask_utils::{build_inpaint_mask, build_region_mask, decode_rgb_image, parse_hex_rgb};
 
 pub struct PageInpaintJob<'a> {
     pub book_id: &'a str,
@@ -21,6 +21,7 @@ pub struct PageInpaintJob<'a> {
     pub rle_map: Option<&'a HashMap<String, Vec<u8>>>,
     pub sfx_skip: bool,
     pub strategy: InpaintStrategy,
+    pub mask_dilate_offset: i32,
 }
 
 pub fn run_page_inpaint<F>(db: &DbManager, job: &PageInpaintJob<'_>, get_inpainter: F) -> AppResult<String>
@@ -56,10 +57,15 @@ where
         })
         .collect();
     let locked_refs: Vec<&RegionItem> = job.regions.iter().filter(|r| r.inpaint_locked).collect();
+    // 仅保护真实锁定框、OCR 失败待救框及外部指定跳过框；不把拟声词放入保护掩膜，防止大图框护住叠加的正常对白
     let protected_refs: Vec<&RegionItem> = job
         .regions
         .iter()
-        .filter(|r| blocked(r))
+        .filter(|r| {
+            r.inpaint_locked
+                || super::retry::flag(r, "ocr_failed")
+                || skip_region_ids.is_some_and(|s| s.contains(&r.id))
+        })
         .collect();
     let locked_mask = (!protected_refs.is_empty()).then(|| {
         // 保护范围永远来自已保存框，不能被新检测的稀疏分割或近邻匹配缩小。
@@ -124,7 +130,13 @@ where
         };
         if use_solid {
             let fill = parse_hex_rgb(sample.bg_color.as_deref().unwrap_or("#ffffff"));
-            let m = build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &[r], job.rle_map, 4);
+            let m = build_inpaint_mask(
+                job.raw_rgb.width,
+                job.raw_rgb.height,
+                &[r],
+                job.rle_map,
+                job.mask_dilate_offset,
+            );
             for (idx, &mv) in m.data.iter().enumerate() {
                 if mv > 127 && locked_mask.as_ref().is_none_or(|lm| lm.data[idx] == 0) {
                     let p = idx * 3;
@@ -138,18 +150,28 @@ where
 
     if !lama_targets.is_empty() {
         let inpainter = get_inpainter()?;
-        let lama_mask = build_region_mask(job.raw_rgb.width, job.raw_rgb.height, &lama_targets, job.rle_map, 5);
+        let lama_mask = build_inpaint_mask(
+            job.raw_rgb.width,
+            job.raw_rgb.height,
+            &lama_targets,
+            job.rle_map,
+            job.mask_dilate_offset,
+        );
         if has_existing_clean {
             inpaint_local_crop(&mut base_rgb, job.raw_rgb, &lama_mask, locked_mask.as_ref(), &lama_targets, inpainter.as_ref())?;
         } else {
             let mut lama_input = base_rgb.clone();
-            for (idx, &mv) in lama_mask.data.iter().enumerate() {
-                if mv > 127 && locked_mask.as_ref().is_none_or(|lm| lm.data[idx] == 0) {
+            let mut effective_mask = lama_mask.clone();
+            for (idx, mv) in effective_mask.data.iter_mut().enumerate() {
+                let locked = locked_mask.as_ref().is_some_and(|lm| lm.data[idx] > 127);
+                if locked {
+                    *mv = 0;
+                } else if *mv > 127 {
                     let p = idx * 3;
                     lama_input.rgb[p..p + 3].copy_from_slice(&job.raw_rgb.rgb[p..p + 3]);
                 }
             }
-            let repaired = inpainter.inpaint(&lama_input, &lama_mask)?;
+            let repaired = inpainter.inpaint(&lama_input, &effective_mask)?;
             let expected_len = (job.raw_rgb.width as usize) * (job.raw_rgb.height as usize) * 3;
             if repaired.width != job.raw_rgb.width
                 || repaired.height != job.raw_rgb.height
@@ -160,8 +182,8 @@ where
                     repaired.width, repaired.height, job.raw_rgb.width, job.raw_rgb.height
                 )));
             }
-            for (idx, &mv) in lama_mask.data.iter().enumerate() {
-                if mv > 127 && locked_mask.as_ref().is_none_or(|lm| lm.data[idx] == 0) {
+            for (idx, &mv) in effective_mask.data.iter().enumerate() {
+                if mv > 127 {
                     let p = idx * 3;
                     base_rgb.rgb[p..p + 3].copy_from_slice(&repaired.rgb[p..p + 3]);
                 }
@@ -208,7 +230,7 @@ fn inpaint_local_crop(
             let local_idx = (dy * cw + dx) as usize;
             let is_locked = locked_mask.is_some_and(|lm| lm.data[page_idx] > 127);
             let is_target = !is_locked && lama_mask.data[page_idx] > 127;
-            let src_buf = if is_locked { &base_rgb.rgb } else { &raw_rgb.rgb };
+            let src_buf = if is_target { &raw_rgb.rgb } else { &base_rgb.rgb };
             crop_rgb[local_idx * 3..local_idx * 3 + 3].copy_from_slice(&src_buf[page_idx * 3..page_idx * 3 + 3]);
             crop_mask[local_idx] = if is_target { 255 } else { 0 };
         }

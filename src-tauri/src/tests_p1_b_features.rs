@@ -172,6 +172,7 @@ fn test_only_branch_step_modes_preserve_prior_state() {
         model: "mock".into(),
         api_key: None,
         vlm_enabled: false,
+        disable_thinking: false,
         timeout_secs: 15,
     };
     let tpl = PromptTemplateItem {
@@ -193,6 +194,8 @@ fn test_only_branch_step_modes_preserve_prior_state() {
         translation: TranslationSource::Resolved(&llm, &tpl),
         glossary: &[],
         strategy: InpaintStrategy::Lama,
+        mask_dilate_offset: 0,
+        detector_conf_threshold: None,
         retry_only_failed_branch: false,
         only_branch: None,
         active_detector: Some("mock-det"),

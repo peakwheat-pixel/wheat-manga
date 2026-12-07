@@ -92,7 +92,7 @@ fn test_r7_p1_i_locked_protection_covers_whole_box() {
         // 大框套住锁定框，掩膜膨胀后覆盖整页；擦除引擎一律涂白
         run_page_inpaint_filtered(&db, &PageInpaintJob {
             book_id: &book.id, page_id: &p.id, existing_clean_rel: Some(&rel), raw_rgb: &raw, regions,
-            rle_map: None, sfx_skip: true, strategy: InpaintStrategy::Lama,
+            rle_map: None, sfx_skip: true, strategy: InpaintStrategy::Lama, mask_dilate_offset: 0,
         }, only, None, || Ok(Arc::new(WhiteInp)))
         .unwrap();
     };

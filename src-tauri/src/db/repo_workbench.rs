@@ -136,6 +136,9 @@ pub fn update_region(db: &DbManager, input: UpdateRegionInput) -> AppResult<Regi
         if cur.translated_text != input.translated_text && !input.translated_text.trim().is_empty() {
             style.remove("translation_pending");
         }
+        if bbox_changed {
+            style.remove("mask_rle");
+        }
         let next_polygon = if bbox_changed { None } else { cur.polygon_json };
         conn.execute(
             "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, polygon_json=?5, in_bubble=?6, is_sfx=?7,
@@ -242,6 +245,7 @@ pub fn merge_regions(db: &DbManager, input: MergeRegionsInput) -> AppResult<Vec<
         let mut keep_style = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&targets[0].13).unwrap_or_default();
         if !merged_src.is_empty() { keep_style.remove("ocr_failed"); }
         if !merged_tr.is_empty() { keep_style.remove("translation_pending"); }
+        keep_style.remove("mask_rle");
         let now = Utc::now().to_rfc3339();
         tx.execute(
             "UPDATE regions SET bbox_x=?1, bbox_y=?2, bbox_w=?3, bbox_h=?4, polygon_json=NULL, in_bubble=?5, is_sfx=?6, source_text=?7, translated_text=?8, manual_edited=1, updated_at=?9, style_json=?11 WHERE id=?10",

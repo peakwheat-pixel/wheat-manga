@@ -145,7 +145,7 @@ fn test_phase2_narrow_pad_think_rle_color_and_lazy_lama() {
     let job = PageInpaintJob {
         book_id: "b3", page_id: "p3", existing_clean_rel: None,
         raw_rgb: &ImageBuffer { width: 32, height: 32, rgb: vec![255u8; 32 * 32 * 3] },
-        regions: &[], rle_map: None, sfx_skip: true, strategy: InpaintStrategy::Lama,
+        regions: &[], rle_map: None, sfx_skip: true, strategy: InpaintStrategy::Lama, mask_dilate_offset: 0,
     };
     run_page_inpaint(&db, &job, || Ok(Arc::new(PanicIfCalledInpainter))).unwrap();
 }

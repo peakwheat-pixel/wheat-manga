@@ -128,8 +128,8 @@ fn test_r4_n_p1_01_detected_interrupted_reruns_ocr_and_n_p1_02_empty_ocr_fails()
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("mock-det"), Some(Arc::new(MockDet)), Some("mock-ocr"), Some(Arc::new(FixedOcr("おはよう", ocr_called.clone()))), Some("mock-inp"), Some(Arc::new(OkInp(inp_called.clone()))));
     let base_url = spawn_mock_llm_server(&rt, r#"{"0":"早上好"}"#.into());
-    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 };
-    let cfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &client, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: true, only_branch: None, active_detector: Some("mock-det"), active_ocr: Some("mock-ocr"), active_inpaint: Some("mock-inp") };
+    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
+    let cfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &client, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, mask_dilate_offset: 0, detector_conf_threshold: None, retry_only_failed_branch: true, only_branch: None, active_detector: Some("mock-det"), active_ocr: Some("mock-ocr"), active_inpaint: Some("mock-inp") };
     rt.block_on(run_single_page(&db, &recovered, &[], &cfg)).unwrap();
     assert!(ocr_called.load(Ordering::Relaxed));
     assert!(inp_called.load(Ordering::Relaxed));
@@ -186,9 +186,9 @@ fn test_r4_join_error_panic_e2e_and_partial_missing_translation() {
     let panic_hit = Arc::new(AtomicBool::new(false));
     hub.seed_mock_engines(None, None, None, None, Some("mock-inp"), Some(Arc::new(PanicInp(panic_hit.clone()))));
     let base_url = spawn_mock_llm_server(&rt, r#"{"0":"甲"}"#.into());
-    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 };
+    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
     let p_cur = list_pages(&db, &book.id).unwrap().pop().unwrap();
-    let cfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &client, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: true, only_branch: None, active_detector: None, active_ocr: None, active_inpaint: Some("mock-inp") };
+    let cfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &client, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, mask_dilate_offset: 0, detector_conf_threshold: None, retry_only_failed_branch: true, only_branch: None, active_detector: None, active_ocr: None, active_inpaint: Some("mock-inp") };
     assert!(rt.block_on(run_single_page(&db, &p_cur, &[], &cfg)).is_err());
     assert!(panic_hit.load(Ordering::Relaxed));
 

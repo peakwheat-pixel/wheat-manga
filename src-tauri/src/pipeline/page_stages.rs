@@ -21,6 +21,7 @@ pub enum OnlyBranch {
     OcrTranslate,
     Translate,
     Inpaint,
+    VisualOnly,
 }
 
 impl OnlyBranch {
@@ -78,6 +79,7 @@ pub(crate) async fn run_detect_only(
         Ok(d) => d,
         Err(e) => return Err(fail_stage(db, page_id, "detect", e, false).await),
     };
+    detector.set_conf_threshold(cfg.detector_conf_threshold);
     let det_rgb = raw_rgb.clone();
     let lang = cfg.book.language_hint.clone();
     let detected = match tokio::task::spawn_blocking(move || detector.detect(&det_rgb, &lang)).await {
@@ -121,6 +123,7 @@ pub(crate) async fn run_detect_only(
     .map_err(|e| AppError::Channel(e.to_string()))??;
 
     let rle_map = match_rle_to_saved_regions(&detected, &saved_regions);
+    retry::save_mask_rles(db, &rle_map).await?;
     tokio::task::spawn_blocking({
         let db_c = db.clone();
         let pid = page_id.to_string();

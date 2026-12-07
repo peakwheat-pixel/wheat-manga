@@ -10,6 +10,7 @@ use crate::db::models_pipeline::{
 };
 use crate::db::{repo_glossary, repo_regions};
 use crate::error::{AppError, AppResult};
+use crate::pipeline::brush_inpaint::inpaint_clean_brush_sync;
 use crate::pipeline::brush_ops::{restore_clean_brush_sync, BrushStrokePoint};
 use crate::pipeline::orchestrator::{
     ocr_single_region as run_ocr_single_region, re_inpaint_single_region, resolve_llm_config,
@@ -40,6 +41,13 @@ pub fn list_page_regions(state: State<'_, AppState>, page_id: String) -> AppResu
     repo_regions::list_page_regions(&state.db, &page_id)
 }
 
+fn parse_pipeline_mode(mode: Option<&str>) -> AppResult<(Option<OnlyBranch>, bool)> {
+    if mode.map(str::trim) == Some("staggered") {
+        return Ok((None, true));
+    }
+    Ok((OnlyBranch::parse_mode(mode)?, false))
+}
+
 async fn execute_pipeline_run(
     app: &AppHandle,
     state: &AppState,
@@ -48,6 +56,7 @@ async fn execute_pipeline_run(
     page_indices: Option<&[usize]>,
     retry_failed_only: bool,
     only_branch: Option<OnlyBranch>,
+    staggered: bool,
     template_id: Option<&str>,
     provider_id: Option<&str>,
 ) -> AppResult<PipelineRunSummary> {
@@ -55,94 +64,41 @@ async fn execute_pipeline_run(
     state.pipeline_cancel.store(false, Ordering::Relaxed);
     let registry = snapshot_registry(state)?;
     run_book_pages(
-        app,
-        &state.db,
-        &state.engine_hub,
-        &registry,
-        &state.pipeline_cancel,
-        BookPipelineParams {
-            book_id,
-            only_page_id,
-            page_indices,
-            retry_failed_only,
-            only_branch,
-            template_id,
-            provider_id,
-        },
+        app, &state.db, &state.engine_hub, &registry, &state.pipeline_cancel,
+        BookPipelineParams { book_id, only_page_id, page_indices, retry_failed_only, only_branch, staggered, template_id, provider_id },
     )
     .await
 }
 
 #[tauri::command]
 pub async fn run_book_pipeline(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    book_id: String,
-    template_id: Option<String>,
-    provider_id: Option<String>,
-    mode: Option<String>,
-    page_indices: Option<Vec<usize>>,
+    app: AppHandle, state: State<'_, AppState>, book_id: String,
+    template_id: Option<String>, provider_id: Option<String>, mode: Option<String>, page_indices: Option<Vec<usize>>,
 ) -> AppResult<PipelineRunSummary> {
-    let branch = OnlyBranch::parse_mode(mode.as_deref())?;
+    let (branch, staggered) = parse_pipeline_mode(mode.as_deref())?;
     execute_pipeline_run(
-        &app,
-        &state,
-        &book_id,
-        None,
-        page_indices.as_deref(),
-        false,
-        branch,
-        template_id.as_deref(),
-        provider_id.as_deref(),
-    )
-    .await
+        &app, &state, &book_id, None, page_indices.as_deref(), false, branch, staggered,
+        template_id.as_deref(), provider_id.as_deref(),
+    ).await
 }
 
 #[tauri::command]
 pub async fn run_page_pipeline(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    book_id: String,
-    page_id: String,
-    only_branch: Option<String>,
-    template_id: Option<String>,
-    provider_id: Option<String>,
+    app: AppHandle, state: State<'_, AppState>, book_id: String, page_id: String,
+    only_branch: Option<String>, template_id: Option<String>, provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
-    let branch = OnlyBranch::parse_mode(only_branch.as_deref())?;
+    let (branch, staggered) = parse_pipeline_mode(only_branch.as_deref())?;
     execute_pipeline_run(
-        &app,
-        &state,
-        &book_id,
-        Some(&page_id),
-        None,
-        false,
-        branch,
-        template_id.as_deref(),
-        provider_id.as_deref(),
-    )
-    .await
+        &app, &state, &book_id, Some(&page_id), None, false, branch, staggered,
+        template_id.as_deref(), provider_id.as_deref(),
+    ).await
 }
 
 #[tauri::command]
 pub async fn retry_failed_pages(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    book_id: String,
-    template_id: Option<String>,
-    provider_id: Option<String>,
+    app: AppHandle, state: State<'_, AppState>, book_id: String, template_id: Option<String>, provider_id: Option<String>,
 ) -> AppResult<PipelineRunSummary> {
-    execute_pipeline_run(
-        &app,
-        &state,
-        &book_id,
-        None,
-        None,
-        true,
-        None,
-        template_id.as_deref(),
-        provider_id.as_deref(),
-    )
-    .await
+    execute_pipeline_run(&app, &state, &book_id, None, None, true, None, false, template_id.as_deref(), provider_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -212,6 +168,24 @@ pub async fn restore_clean_brush(
     tauri::async_runtime::spawn_blocking(move || restore_clean_brush_sync(&db, &page_id, &strokes, radius_norm))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn inpaint_clean_brush(
+    state: State<'_, AppState>,
+    page_id: String,
+    strokes: Vec<BrushStrokePoint>,
+    radius_norm: f32,
+) -> AppResult<PageItem> {
+    let _guard = state.try_acquire_lock("涂抹重擦", "执行局部重擦")?;
+    let registry = snapshot_registry(&state)?;
+    let db = state.db.clone();
+    let hub = state.engine_hub.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        inpaint_clean_brush_sync(&db, &hub, &registry, &page_id, &strokes, radius_norm)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]

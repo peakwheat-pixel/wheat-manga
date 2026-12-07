@@ -85,7 +85,11 @@ pub async fn append_export_page(
         } else {
             None
         };
-        manager.append_page(&db, &session_id, page_index, page_id, width, height, bytes, upscaler)
+        let res = manager.append_page(&db, &session_id, page_index, page_id, width, height, bytes, upscaler);
+        if use_upscale {
+            hub.touch_activity();
+        }
+        res
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?

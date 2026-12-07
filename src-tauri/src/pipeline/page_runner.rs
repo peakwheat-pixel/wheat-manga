@@ -39,6 +39,8 @@ pub struct PageRunConfig<'a> {
     pub translation: TranslationSource<'a>,
     pub glossary: &'a [GlossaryTermItem],
     pub strategy: InpaintStrategy,
+    pub mask_dilate_offset: i32,
+    pub detector_conf_threshold: Option<f32>,
     pub retry_only_failed_branch: bool,
     pub only_branch: Option<OnlyBranch>,
     pub active_detector: Option<&'a str>,
@@ -116,7 +118,7 @@ pub async fn run_single_page(
             ocr_error_msg = None;
         }
         Some(OnlyBranch::Detect) => unreachable!(),
-        None => {
+        Some(OnlyBranch::VisualOnly) | None => {
             need_detect_ocr = resume || !cfg.retry_only_failed_branch
                 || matches!(page.status.as_str(), "pending" | "detected")
                 || matches!(page.error_stage.as_deref(), Some("detect" | "ocr"));
@@ -135,7 +137,7 @@ pub async fn run_single_page(
     let has_missing_warn = page.error_message.as_deref().is_some_and(|m| m.contains("漏翻"));
     let run_translate = match cfg.only_branch {
         Some(OnlyBranch::OcrTranslate | OnlyBranch::Translate) => true,
-        Some(OnlyBranch::Detect | OnlyBranch::Inpaint) => false,
+        Some(OnlyBranch::Detect | OnlyBranch::Inpaint | OnlyBranch::VisualOnly) => false,
         None => need_detect_ocr
             || !pending_trans.is_empty()
             || has_missing_warn
@@ -143,7 +145,7 @@ pub async fn run_single_page(
             || !matches!(BranchState::parse(&page.translate_status), BranchState::Done | BranchState::Skipped),
     };
     let run_inpaint = match cfg.only_branch {
-        Some(OnlyBranch::Inpaint) => true,
+        Some(OnlyBranch::Inpaint | OnlyBranch::VisualOnly) => true,
         Some(OnlyBranch::Detect | OnlyBranch::OcrTranslate | OnlyBranch::Translate) => false,
         None => need_detect_ocr
             || !cfg.retry_only_failed_branch
@@ -244,13 +246,15 @@ pub async fn run_single_page(
         let reg_cl = cfg.registry.to_vec();
         let active_inp = cfg.active_inpaint.map(str::to_string);
         let (book_id, page_id, existing_clean) = (cfg.book.id.clone(), page.id.clone(), page.clean_image_path.clone());
-        let (rgb_cl, regions_cl, rle_cl, strat, skip_cl) =
-            (raw_rgb.clone(), paint_regions, rle_map.clone(), cfg.strategy, skip);
+        let (rgb_cl, regions_cl, rle_cl, strat, skip_cl, dil_off) = (
+            raw_rgb.clone(), paint_regions, rle_map.clone(), cfg.strategy, skip, cfg.mask_dilate_offset,
+        );
 
         let join_res = tokio::task::spawn_blocking(move || {
             let job = PageInpaintJob {
                 book_id: &book_id, page_id: &page_id, existing_clean_rel: existing_clean.as_deref(),
-                raw_rgb: &rgb_cl, regions: &regions_cl, rle_map: Some(&rle_cl), sfx_skip, strategy: strat,
+                raw_rgb: &rgb_cl, regions: &regions_cl, rle_map: Some(&rle_cl), sfx_skip,
+                strategy: strat, mask_dilate_offset: dil_off,
             };
             run_page_inpaint_filtered(&db_cl, &job, None, Some(&skip_cl), || {
                 hub_cl.get_inpainter_with_pref(&reg_cl, active_inp.as_deref())

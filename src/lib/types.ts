@@ -3,7 +3,7 @@ export type NavTab = 'bookshelf' | 'workbench' | 'reader' | 'settings';
 export type LanguageHint = 'auto' | 'ja' | 'ko';
 export type SfxPolicy = 'skip' | 'translate';
 export type SourceType = 'folder' | 'zip' | 'cbz' | 'pdf' | 'images' | 'collection' | 'quick';
-export type PipelineMode = 'full' | 'detect' | 'ocr_translate' | 'translate' | 'inpaint';
+export type PipelineMode = 'full' | 'staggered' | 'detect' | 'ocr_translate' | 'translate' | 'inpaint';
 
 export interface BrushStrokePoint {
   x: number;
@@ -98,6 +98,7 @@ export interface ProviderConfig {
   base_url: string;
   model: string;
   vlm_enabled: boolean;
+  disable_thinking: boolean;
   has_secret: boolean;
 }
 
@@ -107,6 +108,7 @@ export interface SaveProviderInput {
   base_url: string;
   model: string;
   vlm_enabled: boolean;
+  disable_thinking: boolean;
   api_key?: string | null;
 }
 

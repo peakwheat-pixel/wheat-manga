@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use image::RgbImage;
@@ -7,8 +8,8 @@ use ort::session::Session;
 use ort::value::TensorRef;
 
 use crate::ai::detector_post::{
-    compute_vertical_tiles, mask_to_polygon_sized, mask_to_rle_sized, nms_candidates,
-    overlap_ratio_in_bubble, sigmoid, sort_regions_reading_order, RawCandidate,
+    bundle_mask_rle, compute_vertical_tiles, mask_to_polygon_sized, mask_to_rle_sized,
+    mask_to_rle_threshold, nms_candidates, sigmoid, sort_regions_reading_order, RawCandidate,
 };
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::{resolve_plugin_file, ModelPluginInfo};
@@ -18,8 +19,8 @@ use crate::error::{AppError, AppResult};
 const DEFAULT_INPUT_SIZE: u32 = 1152;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
-// 与 MODEL_PLUGIN_SPEC.md 及 PyTorch 参考生成器对齐：text=0.35, onomatopoeia=0.20, bubble=0.50, panel=0.50
-const DEFAULT_THRESHOLDS: [f32; 4] = [0.35, 0.20, 0.50, 0.50];
+// 默认文本检测阈值 0.28（召回小字与漏网对白），可通过设置覆盖
+const DEFAULT_THRESHOLDS: [f32; 4] = [0.28, 0.20, 0.50, 0.50];
 
 pub struct RfDetrDetector {
     session: Mutex<Session>,
@@ -27,6 +28,7 @@ pub struct RfDetrDetector {
     tiling_ratio: f32,
     tile_overlap: u32,
     thresholds: [f32; 4],
+    conf_override: AtomicU32,
     bubble_contain_ratio: f32,
 }
 
@@ -66,6 +68,7 @@ impl RfDetrDetector {
             tiling_ratio,
             tile_overlap,
             thresholds,
+            conf_override: AtomicU32::new(u32::MAX),
             bubble_contain_ratio,
         })
     }
@@ -108,14 +111,19 @@ impl RfDetrDetector {
         let mask_h = masks.shape().get(2).copied().unwrap_or(288).max(1);
         let mask_w = masks.shape().get(3).copied().unwrap_or(288).max(1);
 
+        let mut thresholds = self.thresholds;
+        let bits = self.conf_override.load(Ordering::Relaxed);
+        if bits != u32::MAX {
+            thresholds[0] = f32::from_bits(bits);
+        }
         let num_queries = dets.shape().get(1).copied().unwrap_or(300);
         let mut out = Vec::new();
         for q in 0..num_queries {
             let mut best_cls = None;
             let mut best_score = 0.0_f32;
-            for c in 0..4 {
+            for (c, &thresh) in thresholds.iter().enumerate() {
                 let score = sigmoid(labels[[0, q, c]]);
-                if score >= self.thresholds[c] && score > best_score {
+                if score >= thresh && score > best_score {
                     best_score = score;
                     best_cls = Some(c);
                 }
@@ -135,7 +143,7 @@ impl RfDetrDetector {
             let page_h = (local_bbox[3] * tile_y_scale).clamp(0.0, 1.0 - page_y);
             let page_bbox = [local_bbox[0], page_y, local_bbox[2], page_h];
 
-            let mask_slice = if cls_id <= 1 {
+            let mask_slice = if cls_id <= 2 {
                 let mut m = Vec::with_capacity(mask_h * mask_w);
                 for my in 0..mask_h {
                     for mx in 0..mask_w {
@@ -163,6 +171,11 @@ impl RfDetrDetector {
 }
 
 impl DetectorEngine for RfDetrDetector {
+    fn set_conf_threshold(&self, conf: Option<f32>) {
+        let bits = conf.map(|c| c.clamp(0.15, 0.65).to_bits()).unwrap_or(u32::MAX);
+        self.conf_override.store(bits, Ordering::Relaxed);
+    }
+
     fn detect(&self, rgb: &ImageBuffer, lang: &str) -> AppResult<Vec<DetectedRegion>> {
         let full_img = RgbImage::from_raw(rgb.width, rgb.height, rgb.rgb.clone())
             .ok_or_else(|| AppError::Validation("图像缓冲区尺寸不匹配".to_string()))?;
@@ -199,7 +212,12 @@ impl DetectorEngine for RfDetrDetector {
         let mut regions = Vec::new();
         for item in raw_all.into_iter().filter(|r| r.class_id <= 1) {
             let is_sfx = item.class_id == 1;
-            let in_bubble = !is_sfx && overlap_ratio_in_bubble(&item.bbox, &bubbles, self.bubble_contain_ratio);
+            let best_bubble = if is_sfx {
+                None
+            } else {
+                best_containing_bubble(&item.bbox, &bubbles, self.bubble_contain_ratio)
+            };
+            let in_bubble = best_bubble.is_some();
             let cx = item.bbox[0] + item.bbox[2] * 0.5;
             let cy = item.bbox[1] + item.bbox[3] * 0.5;
             let panel_index = panels
@@ -211,10 +229,16 @@ impl DetectorEngine for RfDetrDetector {
                 .mask_288
                 .as_deref()
                 .and_then(|m| mask_to_polygon_sized(m, mask_w, mask_h, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
-            let mask_rle = item
+            let text_rle = item
                 .mask_288
                 .as_deref()
                 .and_then(|m| mask_to_rle_sized(m, mask_w, mask_h, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
+            let bubble_rle = best_bubble.and_then(|b| {
+                b.mask_288.as_deref().and_then(|m| {
+                    mask_to_rle_threshold(m, mask_w, mask_h, &b.local_bbox, b.tile_y_offset, b.tile_y_scale, 0.0)
+                })
+            });
+            let mask_rle = bundle_mask_rle(text_rle, bubble_rle);
 
             regions.push(DetectedRegion {
                 bbox: item.bbox,
@@ -230,4 +254,23 @@ impl DetectorEngine for RfDetrDetector {
         sort_regions_reading_order(&mut regions, rtl);
         Ok(regions)
     }
+}
+
+fn best_containing_bubble<'a>(
+    text_box: &[f32; 4],
+    bubbles: &'a [RawCandidate],
+    contain_ratio: f32,
+) -> Option<&'a RawCandidate> {
+    let t_area = (text_box[2] * text_box[3]).max(1e-9);
+    let (tx2, ty2) = (text_box[0] + text_box[2], text_box[1] + text_box[3]);
+    let mut best: Option<(f32, &RawCandidate)> = None;
+    for b in bubbles {
+        let inter = (tx2.min(b.bbox[0] + b.bbox[2]) - text_box[0].max(b.bbox[0])).max(0.0)
+            * (ty2.min(b.bbox[1] + b.bbox[3]) - text_box[1].max(b.bbox[1])).max(0.0);
+        let ratio = inter / t_area;
+        if ratio >= contain_ratio && best.is_none_or(|(br, _)| ratio > br) {
+            best = Some((ratio, b));
+        }
+    }
+    best.map(|(_, b)| b)
 }

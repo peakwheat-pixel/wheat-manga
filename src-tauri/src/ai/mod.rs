@@ -1,10 +1,12 @@
 pub mod color;
 pub mod detector_post;
 pub mod detector_rfdetr;
+pub mod detector_rle;
 pub mod detector_rtdetr;
 pub mod engine_hub;
 pub mod glossary;
 pub mod http_plugin;
+pub mod idle_reaper;
 pub mod inpaint_fft;
 mod inpaint_fft_gpu;
 pub mod inpaint_lama;

@@ -96,7 +96,7 @@ fn mock_translation_ok(rt: &tokio::runtime::Runtime) -> LlmEndpointConfig {
             let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await;
         }
     });
-    LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 }
+    LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 }
 }
 
 fn template() -> PromptTemplateItem {
@@ -113,7 +113,8 @@ fn config<'a>(
 ) -> PageRunConfig<'a> {
     PageRunConfig {
         book, registry: reg, hub, client: cli, translation: TranslationSource::Resolved(llm, tpl), glossary: &[],
-        strategy: InpaintStrategy::Lama, retry_only_failed_branch: retry_only, only_branch: None,
+        strategy: InpaintStrategy::Lama, mask_dilate_offset: 0, detector_conf_threshold: None,
+        retry_only_failed_branch: retry_only, only_branch: None,
         active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i"),
     }
 }

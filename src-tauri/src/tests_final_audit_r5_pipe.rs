@@ -76,10 +76,10 @@ fn test_r5_p1_06_overlap_ocr_fail_and_branch_err_preserves_ocr_stage() {
     let reg = vec![reg_entry("d", "detector", "ort", "rfdetr_seg", None), reg_entry("o", "ocr", "ort", "hayai_v2_7", None), reg_entry("i", "inpaint", "candle", "lama", None)];
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("d"), Some(Arc::new(OverlapDet)), Some("o"), Some(Arc::new(HalfFailOcr)), Some("i"), Some(Arc::new(WhiteInp)));
-    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 };
+    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
-    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
+    let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, mask_dilate_offset: 0, detector_conf_threshold: None, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
 
     assert!(rt.block_on(run_single_page(&db, &page, &[], &pcfg)).is_err());
     // 即使框1 膨胀 5px 且翻译分支也失败：框2 首像素(16,16)仍为原图[90,80,70]，error_stage 必须为 ocr 且持久化了 ocr_failed
@@ -140,11 +140,11 @@ fn test_r5_p1_07_two_round_missing_retry_and_legacy_done_warning() {
     let reg = vec![reg_entry("d", "detector", "ort", "rfdetr_seg", None), reg_entry("o", "ocr", "ort", "hayai_v2_7", None), reg_entry("i", "inpaint", "candle", "lama", None)];
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("d"), Some(Arc::new(TwoDet)), Some("o"), Some(Arc::new(TwoOcr)), Some("i"), Some(Arc::new(CountInp(inp_cnt.clone()))));
-    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, timeout_secs: 15 };
+    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
 
-    let pcfg1 = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
+    let pcfg1 = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, mask_dilate_offset: 0, detector_conf_threshold: None, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };
     assert!(rt.block_on(run_single_page(&db, &page, &[], &pcfg1)).is_err());
     assert_eq!(inp_cnt.load(Ordering::SeqCst), 1);
 

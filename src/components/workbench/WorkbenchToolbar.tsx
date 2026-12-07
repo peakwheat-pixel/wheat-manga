@@ -81,6 +81,7 @@ interface WorkbenchToolbarProps {
 
 const MODE_LABELS: { value: PipelineMode; label: string }[] = [
   { value: 'full', label: '模式：完整翻译' },
+  { value: 'staggered', label: '模式：错峰一键翻（Basalt / 16GB 推荐）' },
   { value: 'detect', label: '模式：仅检测气泡' },
   { value: 'ocr_translate', label: '模式：按现有框 OCR+翻译' },
   { value: 'translate', label: '模式：仅重译' },
@@ -100,6 +101,15 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
     onPromoteQuick, onResetQuick,
   } = props;
 
+  const selectedProvider = providers.find((p) => p.provider_id === providerId);
+  const isBasaltProvider = providerId === 'basalt-qwen4' || Boolean(selectedProvider?.name.toLowerCase().includes('basalt'));
+  const showBasaltHint = !running && isBasaltProvider && pipelineMode === 'full';
+  const stageBadge = pipelineProgress?.stage === 'visual'
+    ? '阶段 1/2 视觉擦除'
+    : pipelineProgress?.stage === 'translate'
+      ? '阶段 2/2 大模型翻译'
+      : null;
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -108,8 +118,17 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           <p className={cn('text-xs', pageRangeError ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]')}>
             {pageRangeError ?? progressText ?? '精修快捷键：Ctrl+Enter 保存跳下框 · PageUp/Down 翻页 · R 还原笔刷'}
           </p>
+          {showBasaltHint && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+              <span>当前使用 Basalt 本地大模型，建议切换「错峰一键翻」避免与视觉模型抢占 16GB 显存</span>
+              <button type="button" onClick={() => onPipelineModeChange('staggered')} className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-medium hover:bg-amber-500/20 cursor-pointer">
+                切至错峰一键翻
+              </button>
+            </div>
+          )}
           {running && pipelineProgress && pipelineProgress.total > 0 && (
-            <div className="mt-1 flex max-w-md items-center gap-2">
+            <div className="mt-1 flex max-w-lg items-center gap-2">
+              {stageBadge && <span className="shrink-0 rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">{stageBadge}</span>}
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface-muted)]">
                 <div className="h-full rounded-full bg-[var(--accent)] transition-all duration-200" style={{ width: `${pipelineProgress.percent}%` }} />
               </div>
@@ -205,7 +224,11 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             <Paintbrush className="h-3.5 w-3.5" />
             还原笔刷
           </Button>
-          {toolMode === 'restore_brush' && (
+          <Button size="sm" variant={toolMode === 'inpaint_brush' ? 'primary' : 'ghost'} disabled={pageLocked || running} onClick={() => onToolModeChange('inpaint_brush')} title="涂抹重擦 (E)：涂抹后局部调用 LaMa 消字">
+            <Eraser className="h-3.5 w-3.5" />
+            涂抹重擦
+          </Button>
+          {(toolMode === 'restore_brush' || toolMode === 'inpaint_brush') && (
             <label className="flex items-center gap-1.5 rounded bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]" title="Alt + 滚轮也可调节笔刷半径">
               <span>半径</span>
               <input

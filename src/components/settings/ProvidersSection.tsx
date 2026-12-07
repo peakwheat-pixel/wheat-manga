@@ -22,6 +22,14 @@ interface ProvidersSectionProps {
 /** 开启「VLM 看图」的实际行为，供手动开启前知情 */
 const VLM_SEND_NOTE =
   '「VLM 看图」开启后，翻译时会把当前页缩放后的预览图（长边不超过 1024px 的 JPEG）随请求发送给该翻译端点；云端端点默认关闭，请按需手动开启。';
+const THINKING_NOTE = '附带 reasoning_effort=off 跳过思考过程以提速（后端不支持时自动降级）。';
+
+function isLoopbackUrl(raw: string): boolean {
+  try {
+    const host = new URL(raw.trim()).hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch { return false; }
+}
 
 export function ProvidersSection({
   providers,
@@ -36,6 +44,7 @@ export function ProvidersSection({
   const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
   const [draftModels, setDraftModels] = useState<Record<string, string>>({});
   const [draftVlms, setDraftVlms] = useState<Record<string, boolean>>({});
+  const [draftDisableThinkings, setDraftDisableThinkings] = useState<Record<string, boolean>>({});
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
   const [probeStatus, setProbeStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [busyProbePid, setBusyProbePid] = useState<string | null>(null);
@@ -48,7 +57,9 @@ export function ProvidersSection({
     for (const set of [setDraftKeys, setDraftUrls, setDraftModels]) {
       set((cur) => { const next = { ...cur }; delete next[id]; return next; });
     }
-    setDraftVlms((cur) => { const next = { ...cur }; delete next[id]; return next; });
+    for (const set of [setDraftVlms, setDraftDisableThinkings]) {
+      set((cur) => { const next = { ...cur }; delete next[id]; return next; });
+    }
   };
 
   const hasUnsavedEndpoint = (p: ProviderConfig) =>
@@ -124,6 +135,7 @@ export function ProvidersSection({
           const baseUrl = draftUrls[p.provider_id] ?? p.base_url;
           const model = draftModels[p.provider_id] ?? p.model;
           const vlm = draftVlms[p.provider_id] ?? p.vlm_enabled;
+          const disableThinking = draftDisableThinkings[p.provider_id] ?? p.disable_thinking;
           const apiKey = draftKeys[p.provider_id] ?? '';
           const isActive = activeProviderId === p.provider_id;
           const modelList = fetchedModels[p.provider_id] ?? [];
@@ -140,12 +152,12 @@ export function ProvidersSection({
                     {p.has_secret ? '凭据已存入' : '未设置 Key'}
                   </Badge>
                   <label className="flex items-center gap-1 text-xs text-[var(--ink-muted)] cursor-pointer" title={VLM_SEND_NOTE}>
-                    <input
-                      type="checkbox"
-                      checked={vlm}
-                      onChange={(e) => setDraftVlms((prev) => ({ ...prev, [p.provider_id]: e.target.checked }))}
-                    />
+                    <input type="checkbox" checked={vlm} onChange={(e) => setDraftVlms((prev) => ({ ...prev, [p.provider_id]: e.target.checked }))} />
                     VLM 看图
+                  </label>
+                  <label className="flex items-center gap-1 text-xs text-[var(--ink-muted)] cursor-pointer" title={THINKING_NOTE}>
+                    <input type="checkbox" checked={disableThinking} onChange={(e) => setDraftDisableThinkings((prev) => ({ ...prev, [p.provider_id]: e.target.checked }))} />
+                    关闭思考链
                   </label>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -185,6 +197,7 @@ export function ProvidersSection({
                         base_url: baseUrl,
                         model,
                         vlm_enabled: vlm,
+                        disable_thinking: disableThinking,
                         api_key: apiKey.trim() ? apiKey : null,
                       });
                       if (ok) clearDraft(p.provider_id);
@@ -210,6 +223,7 @@ export function ProvidersSection({
                     const nextUrl = e.target.value;
                     setDraftUrls((prev) => ({ ...prev, [p.provider_id]: nextUrl }));
                     setDraftVlms((prev) => ({ ...prev, [p.provider_id]: false }));
+                    setDraftDisableThinkings((prev) => ({ ...prev, [p.provider_id]: isLoopbackUrl(nextUrl) }));
                     setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
                   }}
                   placeholder="Base URL"

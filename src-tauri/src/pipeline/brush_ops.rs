@@ -4,6 +4,7 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::ai::traits::ImageBuffer;
 use crate::db::models::PageItem;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
@@ -17,7 +18,7 @@ pub struct BrushStrokePoint {
     pub y: f32,
 }
 
-fn dist_sq_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+pub(crate) fn dist_sq_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let dx = bx - ax;
     let dy = by - ay;
     let len_sq = dx * dx + dy * dy;
@@ -30,15 +31,16 @@ fn dist_sq_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f
     (px - proj_x).powi(2) + (py - proj_y).powi(2)
 }
 
-/// 还原笔刷同步实现：若缺擦除底图先以原图初始化，再按点列胶囊轨迹把原图像素拷贝回底图
-pub fn restore_clean_brush_sync(
+pub(crate) fn load_brush_base_buffers(
     db: &DbManager,
     page_id: &str,
     strokes: &[BrushStrokePoint],
     radius_norm: f32,
-) -> AppResult<PageItem> {
+    tool_label: &str,
+    reject_broken_clean: bool,
+) -> AppResult<(String, ImageBuffer, ImageBuffer)> {
     if strokes.is_empty() {
-        return Err(AppError::Validation("还原笔刷轨迹不能为空".to_string()));
+        return Err(AppError::Validation(format!("{tool_label}轨迹不能为空")));
     }
     if strokes.len() > 20_000 {
         return Err(AppError::Validation("单次笔刷轨迹点数超出上限（最多 20000 点）".to_string()));
@@ -62,7 +64,7 @@ pub fn restore_clean_brush_sync(
         .ok_or_else(|| AppError::NotFound(format!("页面不存在: {page_id}")))
     })?;
     if locked {
-        return Err(AppError::Validation("当前页面已整页锁定，无法使用还原笔刷".to_string()));
+        return Err(AppError::Validation(format!("当前页面已整页锁定，无法使用{tool_label}")));
     }
 
     let raw_rgb = decode_rgb_image(&read_page_raw(db, page_id)?.bytes)?;
@@ -71,20 +73,41 @@ pub fn restore_clean_brush_sync(
         return Err(AppError::Validation("原图尺寸无效".to_string()));
     }
 
-    let mut clean_rgb = existing_clean
-        .as_deref()
-        .and_then(|rel| db.paths().resolve_clean_image(rel))
-        .filter(|abs| abs.is_file())
-        .and_then(|abs| fs::read(abs).ok())
-        .and_then(|bytes| decode_rgb_image(&bytes).ok())
-        .filter(|img| img.width == w && img.height == h)
-        .unwrap_or_else(|| raw_rgb.clone());
+    let clean_rgb = match existing_clean.as_deref() {
+        Some(rel) => {
+            let decoded = db.paths().resolve_clean_image(rel)
+                .filter(|abs| abs.is_file())
+                .and_then(|abs| fs::read(abs).ok())
+                .and_then(|bytes| decode_rgb_image(&bytes).ok())
+                .filter(|img| img.width == w && img.height == h);
+            match decoded {
+                Some(img) => img,
+                None if reject_broken_clean => {
+                    return Err(AppError::Validation(
+                        "已有擦除底图缺失或已损坏，因页内包含擦除锁定框而拒绝回退原图覆盖，请先恢复缓存或解锁后重试".to_string(),
+                    ));
+                }
+                None => raw_rgb.clone(),
+            }
+        }
+        None => raw_rgb.clone(),
+    };
+    Ok((book_id, raw_rgb, clean_rgb))
+}
 
+/// 还原笔刷同步实现：若缺擦除底图先以原图初始化，再按点列胶囊轨迹把原图像素拷贝回底图
+pub fn restore_clean_brush_sync(
+    db: &DbManager,
+    page_id: &str,
+    strokes: &[BrushStrokePoint],
+    radius_norm: f32,
+) -> AppResult<PageItem> {
+    let (book_id, raw_rgb, mut clean_rgb) = load_brush_base_buffers(db, page_id, strokes, radius_norm, "还原笔刷", false)?;
+    let (w, h) = (raw_rgb.width, raw_rgb.height);
     let r_px = (radius_norm.clamp(0.001, 0.25) * w.max(h) as f32).max(1.0);
     let r_sq = r_px * r_px;
     let r_ceil = r_px.ceil() as i32 + 1;
-    let wf = w as f32;
-    let hf = h as f32;
+    let (wf, hf) = (w as f32, h as f32);
 
     let to_px = |p: &BrushStrokePoint| (p.x.clamp(0.0, 1.0) * wf, p.y.clamp(0.0, 1.0) * hf);
     let seg_count = if strokes.len() == 1 { 1 } else { strokes.len() - 1 };
@@ -106,10 +129,48 @@ pub fn restore_clean_brush_sync(
             }
         }
     }
+    commit_brush_clean_page(db, &book_id, page_id, &clean_rgb, "当前页面已整页锁定，已中止写入还原底图")
+}
 
-    save_clean_png_atomic(db, &book_id, page_id, &clean_rgb)?;
+fn query_page_item_conn(conn: &rusqlite::Connection, paths: &crate::db::paths::AppPaths, page_id: &str) -> AppResult<PageItem> {
+    conn.query_row(
+        "SELECT id, book_id, chapter_id, page_index, rel_path, width, height, is_webtoon_strip,
+                status, translate_status, inpaint_status, error_stage, error_message,
+                page_locked, is_trashed, clean_image_path, updated_at
+         FROM pages WHERE id = ?1",
+        params![page_id],
+        |row| {
+            let clean: Option<String> = row.get(15)?;
+            let missing = clean.as_deref().is_some_and(|r| !paths.resolve_clean_image(r).is_some_and(|a| a.is_file()));
+            Ok(PageItem {
+                id: row.get(0)?, book_id: row.get(1)?, chapter_id: row.get(2)?, page_index: row.get(3)?,
+                rel_path: row.get(4)?, width: row.get(5)?, height: row.get(6)?,
+                is_webtoon_strip: row.get::<_, i64>(7)? != 0,
+                status: row.get(8)?, translate_status: row.get(9)?, inpaint_status: row.get(10)?,
+                error_stage: row.get(11)?, error_message: row.get(12)?,
+                page_locked: row.get::<_, i64>(13)? != 0, is_trashed: row.get::<_, i64>(14)? != 0,
+                clean_image_path: clean, clean_file_missing: missing, updated_at: row.get(16)?,
+            })
+        },
+    ).map_err(AppError::from)
+}
+
+pub(crate) fn query_page_item(db: &DbManager, page_id: &str) -> AppResult<PageItem> {
+    let paths = db.paths().clone();
+    db.read(|conn| query_page_item_conn(conn, &paths, page_id))
+}
+
+pub(crate) fn commit_brush_clean_page(
+    db: &DbManager,
+    book_id: &str,
+    page_id: &str,
+    clean_rgb: &ImageBuffer,
+    abort_msg: &str,
+) -> AppResult<PageItem> {
+    save_clean_png_atomic(db, book_id, page_id, clean_rgb)?;
     let clean_rel = format!("cache/clean/{book_id}/{page_id}.png");
     let pid_w = page_id.to_string();
+    let abort_owned = abort_msg.to_string();
     let paths = db.paths().clone();
     db.write(move |conn| {
         let tx = conn.transaction()?;
@@ -118,46 +179,11 @@ pub fn restore_clean_brush_sync(
             .optional()?
             .ok_or_else(|| AppError::NotFound(format!("页面不存在: {pid_w}")))?;
         if cur_locked != 0 {
-            return Err(AppError::Validation("当前页面已整页锁定，已中止写入还原底图".to_string()));
+            return Err(AppError::Validation(abort_owned));
         }
         let now = Utc::now().to_rfc3339();
-        tx.execute(
-            "UPDATE pages SET clean_image_path = ?1, updated_at = ?2 WHERE id = ?3",
-            params![clean_rel, now, pid_w],
-        )?;
-        let item = tx.query_row(
-            "SELECT id, book_id, chapter_id, page_index, rel_path, width, height, is_webtoon_strip,
-                    status, translate_status, inpaint_status, error_stage, error_message,
-                    page_locked, is_trashed, clean_image_path, updated_at
-             FROM pages WHERE id = ?1",
-            params![pid_w],
-            |row| {
-                let clean: Option<String> = row.get(15)?;
-                let missing = clean
-                    .as_deref()
-                    .is_some_and(|r| !paths.resolve_clean_image(r).is_some_and(|a| a.is_file()));
-                Ok(PageItem {
-                    id: row.get(0)?,
-                    book_id: row.get(1)?,
-                    chapter_id: row.get(2)?,
-                    page_index: row.get(3)?,
-                    rel_path: row.get(4)?,
-                    width: row.get(5)?,
-                    height: row.get(6)?,
-                    is_webtoon_strip: row.get::<_, i64>(7)? != 0,
-                    status: row.get(8)?,
-                    translate_status: row.get(9)?,
-                    inpaint_status: row.get(10)?,
-                    error_stage: row.get(11)?,
-                    error_message: row.get(12)?,
-                    page_locked: row.get::<_, i64>(13)? != 0,
-                    is_trashed: row.get::<_, i64>(14)? != 0,
-                    clean_image_path: clean,
-                    clean_file_missing: missing,
-                    updated_at: row.get(16)?,
-                })
-            },
-        )?;
+        tx.execute("UPDATE pages SET clean_image_path = ?1, updated_at = ?2 WHERE id = ?3", params![clean_rel, now, pid_w])?;
+        let item = query_page_item_conn(&tx, &paths, &pid_w)?;
         tx.commit()?;
         Ok(item)
     })

@@ -76,7 +76,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     focusPoint,
     compareMode,
     (deltaY) => {
-      if (toolMode !== 'restore_brush') return false;
+      if (toolMode !== 'restore_brush' && toolMode !== 'inpaint_brush') return false;
       const next = Math.min(0.1, Math.max(0.005, brushRadiusNorm + (deltaY < 0 ? 0.004 : -0.004)));
       onBrushRadiusChange(Number(next.toFixed(3)));
       return true;

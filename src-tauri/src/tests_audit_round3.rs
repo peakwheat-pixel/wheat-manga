@@ -76,7 +76,7 @@ fn test_r3_manual_edited_and_corrupt_or_missing_clean_guard() {
     // 1. clean 文件缺失且存在 inpaint_locked 框时，拒绝以原图为基底覆盖
     let job_missing = PageInpaintJob {
         book_id: "b-r3", page_id: "p-r3", existing_clean_rel: None,
-        raw_rgb: &raw, regions: &[locked_r.clone()], rle_map: None, sfx_skip: false, strategy: InpaintStrategy::Lama,
+        raw_rgb: &raw, regions: &[locked_r.clone()], rle_map: None, sfx_skip: false, strategy: InpaintStrategy::Lama, mask_dilate_offset: 0,
     };
     assert!(run_page_inpaint(&db, &job_missing, || Ok(Arc::new(DummyInp))).is_err());
 
@@ -87,7 +87,7 @@ fn test_r3_manual_edited_and_corrupt_or_missing_clean_guard() {
     fs::write(&clean_file, b"TRUNCATED_BROKEN_PNG").unwrap();
     let job_corrupt = PageInpaintJob {
         book_id: "b-r3", page_id: "p-r3", existing_clean_rel: Some("cache/clean/b-r3/p-r3.png"),
-        raw_rgb: &raw, regions: &[locked_r], rle_map: None, sfx_skip: false, strategy: InpaintStrategy::Lama,
+        raw_rgb: &raw, regions: &[locked_r], rle_map: None, sfx_skip: false, strategy: InpaintStrategy::Lama, mask_dilate_offset: 0,
     };
     assert!(run_page_inpaint(&db, &job_corrupt, || Ok(Arc::new(DummyInp))).is_err());
     assert_eq!(fs::read(&clean_file).unwrap(), b"TRUNCATED_BROKEN_PNG");
@@ -97,7 +97,7 @@ fn test_r3_manual_edited_and_corrupt_or_missing_clean_guard() {
     unlocked_r.inpaint_locked = false;
     let job_ok = PageInpaintJob {
         book_id: "b-r3", page_id: "p-r3-ok", existing_clean_rel: None,
-        raw_rgb: &raw, regions: &[unlocked_r], rle_map: None, sfx_skip: false, strategy: InpaintStrategy::Lama,
+        raw_rgb: &raw, regions: &[unlocked_r], rle_map: None, sfx_skip: false, strategy: InpaintStrategy::Lama, mask_dilate_offset: 0,
     };
     run_page_inpaint(&db, &job_ok, || Ok(Arc::new(DummyInp))).unwrap();
     assert!(!fs::read_dir(&clean_dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".tmp.")));
@@ -204,7 +204,7 @@ fn test_r3_hub_poison_zip_limit_glossary_case_pdf_and_mask320() {
     // 4. 设置白名单、provider_id、book_id、reading_state、PDF Rotate=90、320x320 掩膜与循环文件夹导入
     assert!(validate_setting_key("evil.key").is_err());
     assert!(validate_provider_input(&SaveProviderInput {
-        provider_id: "bad id!".into(), name: "n".into(), base_url: "ftp://x".into(), model: "m".into(), vlm_enabled: false, api_key: None,
+        provider_id: "bad id!".into(), name: "n".into(), base_url: "ftp://x".into(), model: "m".into(), vlm_enabled: false, disable_thinking: false, api_key: None,
     }).is_err());
     assert!(delete_book(&db, "../escape".into()).is_err());
     assert!(save_reading_state(&db, ReadingStateItem {

@@ -10,7 +10,18 @@ interface ProviderAddFormProps {
   onCancel: () => void;
 }
 
+const THINKING_NOTE = '附带 reasoning_effort=off 跳过思考过程以提速（不支持时自动降级）。';
+
 const PROVIDER_PRESETS = [
+  {
+    id: 'basalt-qwen4',
+    label: 'Basalt · Qwen4-35B NVFP4',
+    name: 'Basalt · Qwen4-35B NVFP4',
+    base_url: 'http://127.0.0.1:8080/v1',
+    model: 'Qwen4-35B-A3B',
+    vlm_enabled: true,
+    disable_thinking: true,
+  },
   {
     id: 'ollama-local',
     label: 'Ollama 本地',
@@ -18,6 +29,7 @@ const PROVIDER_PRESETS = [
     base_url: 'http://127.0.0.1:11434/v1',
     model: 'qwen3.5:9b',
     vlm_enabled: true,
+    disable_thinking: true,
   },
   {
     id: 'deepseek',
@@ -26,6 +38,7 @@ const PROVIDER_PRESETS = [
     base_url: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
     vlm_enabled: false,
+    disable_thinking: false,
   },
   {
     id: 'siliconflow',
@@ -34,6 +47,7 @@ const PROVIDER_PRESETS = [
     base_url: 'https://api.siliconflow.cn/v1',
     model: 'Qwen/Qwen2.5-72B-Instruct',
     vlm_enabled: false,
+    disable_thinking: false,
   },
   {
     id: 'gemini-openai',
@@ -42,6 +56,7 @@ const PROVIDER_PRESETS = [
     base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: 'gemini-2.5-flash',
     vlm_enabled: false,
+    disable_thinking: false,
   },
 ] as const;
 
@@ -57,6 +72,7 @@ export function ProviderAddForm({
     base_url: 'https://api.openai.com/v1',
     model: '',
     vlm_enabled: false,
+    disable_thinking: false,
     api_key: '',
   });
 
@@ -77,6 +93,7 @@ export function ProviderAddForm({
       base_url: preset.base_url,
       model: preset.model,
       vlm_enabled: preset.vlm_enabled,
+      disable_thinking: preset.disable_thinking,
     }));
   };
 
@@ -89,6 +106,7 @@ export function ProviderAddForm({
       base_url: form.base_url.trim(),
       model: form.model.trim(),
       vlm_enabled: form.vlm_enabled,
+      disable_thinking: form.disable_thinking,
       api_key: form.api_key.trim() ? form.api_key : null,
     });
     if (ok) onCancel();
@@ -115,10 +133,16 @@ export function ProviderAddForm({
         <Input type="password" value={form.api_key} onChange={(e) => setForm((s) => ({ ...s, api_key: e.target.value }))} placeholder="API Key (可选)" />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={vlmSendNote}>
-          <input type="checkbox" checked={form.vlm_enabled} onChange={(e) => setForm((s) => ({ ...s, vlm_enabled: e.target.checked }))} />
-          启用 VLM 看图纠错
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={vlmSendNote}>
+            <input type="checkbox" checked={form.vlm_enabled} onChange={(e) => setForm((s) => ({ ...s, vlm_enabled: e.target.checked }))} />
+            启用 VLM 看图纠错
+          </label>
+          <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={THINKING_NOTE}>
+            <input type="checkbox" checked={form.disable_thinking} onChange={(e) => setForm((s) => ({ ...s, disable_thinking: e.target.checked }))} />
+            关闭思考链（reasoning_effort=off 提速）
+          </label>
+        </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="ghost" onClick={onCancel}>取消</Button>
           {duplicate && <span role="alert" className="text-xs text-[var(--danger)]">标识已存在，请改用新标识。</span>}

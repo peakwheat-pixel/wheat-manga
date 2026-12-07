@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use uuid::Uuid;
 
 use crate::db::models::{BookSummary, PageItem, TagItem};
 use crate::db::pool::DbManager;
@@ -102,34 +103,32 @@ pub(crate) fn insert_scanned_book(db: &DbManager, input: NewBookInput) -> AppRes
             "INSERT INTO books (id, title, source_type, source_path, language_hint, page_count, cover_page_id, sfx_policy, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
-                input.id,
-                input.title,
-                input.source_type,
-                input.source_path,
-                input.language_hint,
-                page_count,
-                cover_page_id,
-                input.sfx_policy,
-                now,
-                now
+                input.id, input.title, input.source_type, input.source_path, input.language_hint,
+                page_count, cover_page_id, input.sfx_policy, now, now
             ],
         )?;
 
+        let auto_chapter_id = (!input.pages.is_empty()
+            && matches!(input.source_type.as_str(), "folder" | "zip" | "cbz" | "pdf" | "images"))
+            .then(|| Uuid::new_v4().to_string());
+        if let Some(ref cid) = auto_chapter_id {
+            let ch_title = if input.title.trim().is_empty() { "第 1 话" } else { input.title.trim() };
+            tx.execute(
+                "INSERT INTO chapters (id, book_id, title, sort_order, source_type, source_path, page_count, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8)",
+                params![cid, input.id, ch_title, input.source_type, input.source_path, page_count, now, now],
+            )?;
+        }
+
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO pages (id, book_id, page_index, rel_path, width, height, is_webtoon_strip, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO pages (id, book_id, chapter_id, page_index, rel_path, width, height, is_webtoon_strip, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for p in &input.pages {
                 stmt.execute(params![
-                    p.id,
-                    input.id,
-                    p.page_index,
-                    p.rel_path,
-                    p.width,
-                    p.height,
-                    if p.is_webtoon_strip { 1 } else { 0 },
-                    now
+                    p.id, input.id, auto_chapter_id, p.page_index, p.rel_path,
+                    p.width, p.height, i64::from(p.is_webtoon_strip), now
                 ])?;
             }
         }

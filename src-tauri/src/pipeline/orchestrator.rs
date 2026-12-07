@@ -15,8 +15,9 @@ use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
 pub use crate::pipeline::region_ops::{
-    ocr_single_region, re_inpaint_single_region, resolve_active_models, resolve_inpaint_strategy,
-    resolve_llm_config, resolve_template, retranslate_single_region,
+    ocr_single_region, re_inpaint_single_region, resolve_active_models,
+    resolve_detector_conf_threshold, resolve_inpaint_strategy, resolve_llm_config,
+    resolve_mask_dilate_offset, resolve_template, retranslate_single_region,
 };
 
 pub struct BookPipelineParams<'a> {
@@ -25,6 +26,7 @@ pub struct BookPipelineParams<'a> {
     pub page_indices: Option<&'a [usize]>,
     pub retry_failed_only: bool,
     pub only_branch: Option<OnlyBranch>,
+    pub staggered: bool,
     pub template_id: Option<&'a str>,
     pub provider_id: Option<&'a str>,
 }
@@ -78,7 +80,7 @@ pub(crate) fn select_target_pages(
     (targets, pre_skipped)
 }
 
-fn seed_window_from_preceding(
+pub(crate) fn seed_window_from_preceding(
     db: &DbManager,
     all_pages: &[PageItem],
     cur_page_id: &str,
@@ -109,9 +111,14 @@ pub async fn run_book_pages(
     cancel_flag: &Arc<AtomicBool>,
     params: BookPipelineParams<'_>,
 ) -> AppResult<PipelineRunSummary> {
+    if params.staggered {
+        return crate::pipeline::staggered::run_staggered_book_pages(
+            app, db, hub, registry, cancel_flag, params,
+        ).await;
+    }
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp)) =
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
@@ -119,7 +126,9 @@ pub async fn run_book_pages(
             let raw_glossary = repo_glossary::list_glossary_terms(&db_r, Some(&bid_r))?;
             let strategy = resolve_inpaint_strategy(&db_r)?;
             let act = resolve_active_models(&db_r);
-            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act))
+            let dil_off = resolve_mask_dilate_offset(&db_r);
+            let det_conf = resolve_detector_conf_threshold(&db_r);
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -140,6 +149,8 @@ pub async fn run_book_pages(
         translation: TranslationSource::Stored { provider_id: params.provider_id, template_id: params.template_id },
         glossary: &glossary,
         strategy,
+        mask_dilate_offset,
+        detector_conf_threshold,
         retry_only_failed_branch: params.retry_failed_only,
         only_branch: params.only_branch,
         active_detector: act_det.as_deref(),

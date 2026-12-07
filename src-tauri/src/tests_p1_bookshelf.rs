@@ -74,9 +74,21 @@ fn test_legacy_db_idempotent_migration_preserves_data() {
     assert_eq!(books[0].title, "旧卷");
     assert_eq!(books[0].description, "");
     assert!(!books[0].is_quick_workspace);
+    assert_eq!(books[0].chapter_count, 1);
+
+    let chapters = list_book_chapters(&db, "legacy-b1").unwrap();
+    assert_eq!(chapters.len(), 1);
+    assert_eq!(chapters[0].title, "旧卷");
+    assert_eq!(chapters[0].page_count, 1);
+
     let pages = list_pages(&db, "legacy-b1").unwrap();
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].chapter_id, None);
+    assert_eq!(pages[0].chapter_id.as_deref(), Some(chapters[0].id.as_str()));
+
+    // 再次打开数据库触发幂等迁移，不得重复创建章节
+    drop(db);
+    let db2 = DbManager::open(AppPaths::from_root(root.clone(), false).unwrap()).unwrap();
+    assert_eq!(list_book_chapters(&db2, "legacy-b1").unwrap().len(), 1);
 }
 
 #[test]
@@ -170,10 +182,14 @@ fn test_tags_cascade_quick_workspace_and_drop_routing() {
     let reset_ws = reset_quick_workspace(&db).unwrap();
     assert_eq!(reset_ws.page_count, 0);
 
-    // 拖拽 ZIP 直接成书
+    // 拖拽 ZIP 直接成书，应自动生成 1 个默认章节并绑定页面
     let drop_zip = root.join("dropped.zip");
     make_zip(&drop_zip, &[("p1.png", [7, 8, 9])]);
     let dropped_book = import_dropped_paths(&db, vec![drop_zip.to_string_lossy().into()], "auto".into(), "skip".into(), None, None).unwrap();
     assert_eq!(dropped_book.source_type, "zip");
     assert_eq!(dropped_book.page_count, 1);
+    assert_eq!(dropped_book.chapter_count, 1);
+    let drop_chs = list_book_chapters(&db, &dropped_book.id).unwrap();
+    assert_eq!(drop_chs.len(), 1);
+    assert_eq!(list_pages(&db, &dropped_book.id).unwrap()[0].chapter_id.as_deref(), Some(drop_chs[0].id.as_str()));
 }

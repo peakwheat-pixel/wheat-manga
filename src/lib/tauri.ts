@@ -176,6 +176,8 @@ export const api = {
   releaseVram: () => invoke<void>('release_vram'),
   restoreCleanBrush: (pageId: string, strokes: BrushStrokePoint[], radiusNorm: number) =>
     invoke<PageItem>('restore_clean_brush', { pageId, strokes, radiusNorm }),
+  inpaintCleanBrush: (pageId: string, strokes: BrushStrokePoint[], radiusNorm: number) =>
+    invoke<PageItem>('inpaint_clean_brush', { pageId, strokes, radiusNorm }),
   listGlossaryTerms: (bookId?: string) =>
     invoke<GlossaryTermItem[]>('list_glossary_terms', { bookId: bookId ?? null }),
   upsertGlossaryTerm: (input: SaveGlossaryInput) =>

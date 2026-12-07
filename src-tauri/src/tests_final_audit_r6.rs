@@ -164,7 +164,7 @@ fn test_r6_p1_01_remote_error_code_allowlist() {
         }
     });
     let cfg = LlmEndpointConfig {
-        base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: Some(secret.into()), vlm_enabled: false, timeout_secs: 15,
+        base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: Some(secret.into()), vlm_enabled: false, disable_thinking: false, timeout_secs: 15,
     };
     let tpl = PromptTemplateItem {
         id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(),

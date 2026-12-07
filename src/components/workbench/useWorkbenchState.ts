@@ -240,7 +240,9 @@ export function useWorkbenchState(
     if (!activePage || currentActivity() || activePage.page_locked) return;
     setActivity('region');
     try {
-      const updated = await api.restoreCleanBrush(activePage.id, points, radiusNorm);
+      const updated = toolMode === 'inpaint_brush'
+        ? await api.inpaintCleanBrush(activePage.id, points, radiusNorm)
+        : await api.restoreCleanBrush(activePage.id, points, radiusNorm);
       history.clearHistory(activePage.id);
       setPages((cur) => cur.map((p) => (p.id === updated.id ? updated : p)));
     } catch (err) { onNotify('error', String(err)); } finally { setActivity(null); }

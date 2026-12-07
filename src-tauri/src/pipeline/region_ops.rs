@@ -59,12 +59,17 @@ pub fn resolve_llm_config(db: &DbManager, provider_id: Option<&str>) -> AppResul
         .unwrap_or(120)
         .clamp(15, 600);
     let vlm_enabled = found.get("vlm_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let disable_thinking = crate::ai::translate::resolve_disable_thinking(
+        found.get("disable_thinking").and_then(|v| v.as_bool()),
+        &base_url,
+    );
     let api_key = crate::security::endpoint::provider(&target_id, &base_url, vlm_enabled)?;
     Ok(LlmEndpointConfig {
         base_url,
         model: found.get("model").and_then(|v| v.as_str()).unwrap_or("qwen3.5:9b").to_string(),
         api_key,
         vlm_enabled,
+        disable_thinking,
         timeout_secs,
     })
 }
@@ -84,6 +89,25 @@ pub fn resolve_inpaint_strategy(db: &DbManager) -> AppResult<InpaintStrategy> {
         "solid_fill" => InpaintStrategy::SolidFill,
         _ => InpaintStrategy::Lama,
     })
+}
+
+pub fn resolve_mask_dilate_offset(db: &DbManager) -> i32 {
+    let Ok(settings) = repo_settings::get_all_settings(db) else { return 0; };
+    settings
+        .get("inpaint.mask_dilate_offset")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(-6, 12) as i32
+}
+
+pub fn resolve_detector_conf_threshold(db: &DbManager) -> Option<f32> {
+    let Ok(settings) = repo_settings::get_all_settings(db) else { return Some(0.28); };
+    let val = settings
+        .get("detector.conf_threshold")
+        .and_then(|v| v.as_f64())
+        .map(|v| (v as f32).clamp(0.15, 0.65))
+        .unwrap_or(0.28);
+    Some(val)
 }
 
 pub fn resolve_template(db: &DbManager, template_id: Option<&str>) -> AppResult<PromptTemplateItem> {
@@ -112,7 +136,7 @@ pub async fn re_inpaint_single_region(
 
     let rid_owned = region_id.to_string();
     let db_c = db.clone();
-    let (target, book_id, existing_clean, partial, all_regions, raw, act_inp) =
+    let (target, book_id, existing_clean, partial, all_regions, raw, act_inp, dil_off) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let target = get_region(&db_c, &rid_owned)?
                 .ok_or_else(|| AppError::NotFound("未找到目标气泡".to_string()))?;
@@ -140,7 +164,8 @@ pub async fn re_inpaint_single_region(
             let partial = (all_regions.len() > 1, !clean_exists && old_inp_status == "done");
             let raw = decode_rgb_image(&read_page_raw(&db_c, &target.page_id)?.bytes)?;
             let (_, _, act_inp) = resolve_active_models(&db_c);
-            Ok((target, book_id, existing_clean, partial, all_regions, raw, act_inp))
+            let dil_off = resolve_mask_dilate_offset(&db_c);
+            Ok((target, book_id, existing_clean, partial, all_regions, raw, act_inp, dil_off))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -160,6 +185,7 @@ pub async fn re_inpaint_single_region(
             rle_map: None,
             sfx_skip: false,
             strategy: InpaintStrategy::Lama,
+            mask_dilate_offset: dil_off,
         };
         run_page_inpaint_filtered(&db_cl, &job, Some(&rid_run), None, || {
             if use_http {
