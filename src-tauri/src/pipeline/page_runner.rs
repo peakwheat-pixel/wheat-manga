@@ -223,6 +223,7 @@ pub async fn run_single_page(
             }
             Err(e) => {
                 let (msg, db_c, pid) = (format!("翻译失败: {e}"), db.clone(), page.id.clone());
+                crate::logging::log_error("pipeline", "translate", &msg, serde_json::json!({ "book_id": cfg.book.id, "page_id": page.id, "page_index": page.page_index + 1 }));
                 let _ = tokio::task::spawn_blocking(move || update_page_translate_result(&db_c, pid, BranchState::Failed, Some(msg))).await;
                 Err(e)
             }
@@ -273,6 +274,7 @@ pub async fn run_single_page(
             move || match res {
                 Ok(rel) => update_page_inpaint_result(&db_c, pid, BranchState::Done, Some(rel), None),
                 Err(e) => {
+                    crate::logging::log_error("pipeline", "inpaint", &e.to_string(), serde_json::json!({ "page_id": pid }));
                     let _ = update_page_inpaint_result(&db_c, pid, BranchState::Failed, None, Some(format!("擦除失败: {e}")));
                     Err(e)
                 }

@@ -148,12 +148,20 @@ pub async fn retranslate_region(
 }
 
 #[tauri::command]
-pub async fn release_vram(state: State<'_, AppState>) -> AppResult<()> {
+pub async fn release_vram(state: State<'_, AppState>, provider_id: Option<String>) -> AppResult<String> {
     let _guard = state.try_acquire_lock("显存释放", "释放显存")?;
-    let hub = state.engine_hub.clone();
-    tauri::async_runtime::spawn_blocking(move || hub.release_vram())
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))
+    let (hub, db) = (state.engine_hub.clone(), state.db.clone());
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        hub.release_vram();
+        crate::ai::vram_reclaim::shrink_host_memory(Some(&db));
+        crate::ai::vram_reclaim::resolve_loopback_target(&db, provider_id.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?;
+    if let Some((origin, model)) = target {
+        return Ok(crate::ai::vram_reclaim::unload_loopback_llm(&origin, model.as_deref()).await.describe());
+    }
+    Ok("已释放本机视觉显存与内存缓存".to_string())
 }
 
 #[tauri::command]

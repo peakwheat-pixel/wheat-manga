@@ -16,6 +16,7 @@ pub struct AppPaths {
     pub thumb_cache_dir: PathBuf,
     pub models_dir: PathBuf,
     pub fonts_dir: PathBuf,
+    pub logs_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -44,6 +45,7 @@ impl AppPaths {
             thumb_cache_dir: root.join("cache").join("thumb"),
             models_dir: root.join("models"),
             fonts_dir: root.join("fonts"),
+            logs_dir: root.join("logs"),
             root,
             is_portable,
         };
@@ -58,6 +60,7 @@ impl AppPaths {
         fs::create_dir_all(&self.clean_cache_dir)?;
         fs::create_dir_all(&self.thumb_cache_dir)?;
         fs::create_dir_all(&self.fonts_dir)?;
+        fs::create_dir_all(&self.logs_dir)?;
         for task in ["detector", "ocr", "inpaint", "upscale"] {
             fs::create_dir_all(self.models_dir.join(task))?;
         }

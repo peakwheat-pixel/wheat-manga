@@ -134,6 +134,7 @@ pub struct AppInfo {
     pub models_dir: String,
     pub fonts_dir: String,
     pub backups_dir: String,
+    pub logs_dir: String,
     pub cuda_enabled: bool,
     pub cuda_runtime_ready: bool,
     pub cuda_status_message: String,

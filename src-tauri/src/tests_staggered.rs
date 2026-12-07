@@ -138,7 +138,7 @@ fn test_staggered_releases_vram_between_visual_and_translate() {
     )).unwrap();
 
     assert_eq!((summary.succeeded, summary.failed, summary.canceled), (2, 0, false));
-    assert_eq!(unload_cnt.load(Ordering::SeqCst), 1);
+    assert_eq!(unload_cnt.load(Ordering::SeqCst), 2, "默认开启整卷自动卸载后，应在视觉前与翻译完成后各卸载一次");
     assert_eq!(slots_at_chat.lock().unwrap().as_slice(), &[false, false], "翻译阶段前必须已释放所有视觉显存槽位");
     assert!(chat_bodies.lock().unwrap()[1].contains("前文滑动窗口上下文"), "第 2 页应携带第 1 页滑动窗口上下文");
     let first_tr = events.iter().position(|e| e.stage == "translate").unwrap();
@@ -263,6 +263,7 @@ fn test_staggered_resumes_inpainted_page_without_unload_or_visual() {
     let (base_url, unload_cnt, _, chat_bodies) = spawn_staggered_server(&rt, &hub);
     let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
     let t = tpl();
+    crate::db::repo_settings::set_setting(&db, "vram.auto_unload_llm_on_book_done".into(), serde_json::json!(false)).unwrap();
     let res = rt.block_on(run_staggered_core(
         &db, &hub, &mock_reg(), &Arc::new(AtomicBool::new(false)),
         BookPipelineParams { book_id: &bid, only_page_id: None, page_indices: None, retry_failed_only: false, only_branch: None, staggered: true, template_id: None, provider_id: None },
@@ -270,7 +271,7 @@ fn test_staggered_resumes_inpainted_page_without_unload_or_visual() {
     )).unwrap();
 
     assert_eq!((res.succeeded, res.failed), (1, 0));
-    assert_eq!(unload_cnt.load(Ordering::SeqCst), 0, "纯补译续跑不应卸载本地 LLM");
+    assert_eq!(unload_cnt.load(Ordering::SeqCst), 0, "关闭整卷完成自动卸载时，纯补译续跑不应卸载本地 LLM");
     assert_eq!(chat_bodies.lock().unwrap().len(), 1);
     assert_eq!(list_pages(&db, &bid).unwrap()[0].status, "done");
 }

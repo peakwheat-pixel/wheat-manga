@@ -1,6 +1,6 @@
 [package]
 name = "new-manga-v2"
-version = "0.1.0"
+version = "0.2.0"
 description = "New Manga v2 - 单进程漫画翻译与精修桌面工作台"
 authors = ["New Manga Contributors"]
 edition = "2021"

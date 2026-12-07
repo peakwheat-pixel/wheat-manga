@@ -11,6 +11,11 @@ use crate::db::models_pipeline::GlossaryTermItem;
 use crate::error::{AppError, AppResult};
 use crate::security::credentials::{safe_http_error_summary, sanitize_remote_error};
 
+pub use crate::ai::translate_parse::{
+    parse_translation_json, parse_translation_json_detailed, ParsedTranslation,
+};
+pub(crate) use crate::ai::translate_parse::{strip_json_fence, strip_think_blocks};
+
 #[derive(Debug, Clone)]
 pub struct TranslateBubbleInput {
     pub id: String,
@@ -51,12 +56,6 @@ struct ChatMsg {
     content: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedTranslation {
-    pub translations: HashMap<String, String>,
-    pub missing_indices: Vec<usize>,
-}
-
 /// 调用 OpenAI 兼容端点完成单页上下文翻译（支持 3-5 页滑动窗口 + 术语表 + VLM 看图）
 pub async fn translate_page_bubbles(
     client: &Client,
@@ -87,7 +86,7 @@ pub async fn translate_page_bubbles(
         sys_parts.push(g_lines.join("\n"));
     }
     sys_parts.push(
-        "输出格式要求：严格仅返回一个 JSON 对象，键为序号字符串（如 \"0\", \"1\"），值为对应译文字符串，不要附带任何 Markdown 代码块或解释。".to_string()
+        "输出格式要求：严格仅返回一个 JSON 对象，键为序号字符串（如 \"0\", \"1\"），值为对应译文字符串，不要附带任何 Markdown 代码块或解释；译文内部引号请用中文「」或“”，不要在 JSON 字符串内输出未转义的英文双引号 \"。".to_string()
     );
 
     let mut user_lines = vec![template.user_prompt.clone()];
@@ -191,87 +190,48 @@ pub(crate) async fn post_chat_completion(
     } else {
         send_chat_once(client, &endpoint, cfg, body, &secrets).await?
     };
+    crate::ai::vram_reclaim::record_local_llm_activity(&cfg.base_url, &cfg.model);
     if !status.is_success() {
-        return Err(AppError::Validation(safe_http_error_summary("翻译接口返回错误", status, &text, &secrets)));
+        let msg = safe_http_error_summary("翻译接口返回错误", status, &text, &secrets);
+        crate::logging::log_error(
+            "translate",
+            "http_error",
+            &msg,
+            serde_json::json!({
+                "model": cfg.model,
+                "base_url": cfg.base_url,
+                "status": status.as_u16(),
+                "body_preview": sanitize_remote_error(&text, &secrets),
+            }),
+        );
+        return Err(AppError::Validation(msg));
     }
-    let parsed: ChatResponse = serde_json::from_str(&text)
-        .map_err(|_| AppError::Validation("翻译接口返回了无法解析的 JSON 响应结构".to_string()))?;
-    parsed.choices.into_iter().next().and_then(|c| c.message.content)
-        .ok_or_else(|| AppError::Validation("翻译接口返回内容为空".to_string()))
-}
-
-fn value_to_trimmed_string(v: &serde_json::Value) -> Option<String> {
-    match v {
-        serde_json::Value::String(s) => {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_string())
-        }
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
-pub fn parse_translation_json(raw: &str, bubbles: &[TranslateBubbleInput]) -> AppResult<HashMap<String, String>> {
-    let mut parsed = parse_translation_json_detailed(raw, bubbles)?;
-    for b in bubbles {
-        parsed.translations.entry(b.id.clone()).or_insert_with(|| b.source_text.clone());
-    }
-    Ok(parsed.translations)
-}
-
-pub fn parse_translation_json_detailed(raw: &str, bubbles: &[TranslateBubbleInput]) -> AppResult<ParsedTranslation> {
-    let no_think = strip_think_blocks(raw);
-    let cleaned = strip_json_fence(&no_think);
-    let map: HashMap<String, serde_json::Value> = serde_json::from_str(cleaned)
-        .map_err(|_| AppError::Validation("解析翻译 JSON 失败（响应非合法键值对象）".to_string()))?;
-    let mut out = HashMap::new();
-    let mut missing_indices = Vec::new();
-    let mut matched = 0usize;
-    for b in bubbles {
-        match map.get(&b.index.to_string()).and_then(value_to_trimmed_string) {
-            Some(trimmed) => { matched += 1; out.insert(b.id.clone(), trimmed); }
-            None => missing_indices.push(b.index),
-        }
-    }
-    if !bubbles.is_empty() && matched == 0 {
-        let miss_str: Vec<String> = missing_indices.iter().map(ToString::to_string).collect();
-        return Err(AppError::Validation(format!("模型未返回任何有效译文（序号: {}），请重试", miss_str.join(","))));
-    }
-    if !missing_indices.is_empty() {
-        let miss_str: Vec<String> = missing_indices.iter().map(ToString::to_string).collect();
-        eprintln!("[translate] 模型漏翻 {} 个气泡（序号: {}），已保留原文回退", missing_indices.len(), miss_str.join(","));
-    }
-    Ok(ParsedTranslation { translations: out, missing_indices })
-}
-
-pub(crate) fn strip_think_blocks(raw: &str) -> String {
-    let mut out = raw.to_string();
-    while let Some(start) = out.find("<think>") {
-        if let Some(rel_end) = out[start..].find("</think>") {
-            out.replace_range(start..start + rel_end + "</think>".len(), "");
-        } else {
-            out.truncate(start);
-            break;
-        }
-    }
-    out
-}
-
-pub(crate) fn strip_json_fence(s: &str) -> &str {
-    let mut t = s.trim();
-    if let Some(pos) = t.find("```json").or_else(|| t.find("```")) {
-        let after = &t[pos + if t[pos..].starts_with("```json") { 7 } else { 3 }..];
-        t = after.rfind("```").map_or(after, |end| &after[..end]).trim();
-    }
-    if t.starts_with('{') || t.starts_with('[') {
-        return t;
-    }
-    match (t.find('{'), t.find('[')) {
-        (Some(oi), ai) if ai.is_none_or(|a| oi < a) => t.rfind('}').filter(|&e| e > oi).map_or(t, |e| &t[oi..=e]),
-        (_, Some(ai)) => t.rfind(']').filter(|&e| e > ai).map_or(t, |e| &t[ai..=e]),
-        _ => t,
-    }
+    let parsed: ChatResponse = serde_json::from_str(&text).map_err(|_| {
+        crate::logging::log_error(
+            "translate",
+            "bad_response",
+            "翻译接口返回了无法解析的 JSON 响应结构",
+            serde_json::json!({
+                "model": cfg.model,
+                "base_url": cfg.base_url,
+                "body_preview": sanitize_remote_error(&text, &secrets),
+            }),
+        );
+        AppError::Validation("翻译接口返回了无法解析的 JSON 响应结构".to_string())
+    })?;
+    parsed.choices.into_iter().next().and_then(|c| c.message.content).ok_or_else(|| {
+        crate::logging::log_error(
+            "translate",
+            "empty_content",
+            "翻译接口返回内容为空",
+            serde_json::json!({
+                "model": cfg.model,
+                "base_url": cfg.base_url,
+                "body_preview": sanitize_remote_error(&text, &secrets),
+            }),
+        );
+        AppError::Validation("翻译接口返回内容为空".to_string())
+    })
 }
 
 fn encode_vlm_preview_jpeg(img: &RgbImage) -> AppResult<String> {

@@ -160,6 +160,7 @@ pub async fn run_book_pages(
 
     let total_pages = pages.len();
     let (mut succeeded, mut failed, mut skipped, mut canceled) = (0usize, 0usize, pre_skipped, false);
+    let mut ran_any_translate = false;
     let mut window: VecDeque<TranslatePageContext> = VecDeque::with_capacity(4);
     let mut last_page_idx: Option<i64> = None;
 
@@ -202,6 +203,9 @@ pub async fn run_book_pages(
             cfg.only_branch
         };
         let page_cfg = PageRunConfig { only_branch: page_branch, ..cfg };
+        if !matches!(page_branch, Some(OnlyBranch::Detect | OnlyBranch::Inpaint | OnlyBranch::VisualOnly)) {
+            ran_any_translate = true;
+        }
         let ctx_slice: Vec<_> = window.iter().cloned().collect();
         match run_single_page(db, page, &ctx_slice, &page_cfg).await {
             Ok(lines) => {
@@ -216,14 +220,19 @@ pub async fn run_book_pages(
                 }
             }
             Err(e) => {
-                eprintln!("[pipeline] 页面 {} (第 {} 页) 处理失败: {e}", page.id, page.page_index + 1);
+                crate::logging::log_error(
+                    "orchestrator",
+                    "page_failed",
+                    &e.to_string(),
+                    serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }),
+                );
                 failed += 1;
             }
         }
     }
 
     if params.only_page_id.is_none() {
-        hub.release_vram();
+        crate::ai::vram_reclaim::finalize_book_resources(db, hub, params.provider_id, None, ran_any_translate).await;
     } else {
         hub.touch_activity();
     }

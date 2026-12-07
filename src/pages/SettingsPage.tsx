@@ -136,6 +136,24 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
     }
   };
 
+  const handleCopyErrorLogs = async () => {
+    try {
+      const text = await api.getRecentErrorLogs(50);
+      if (!text.trim()) { onNotify('info', '当前暂无错误日志记录'); return; }
+      await navigator.clipboard.writeText(text);
+      onNotify('info', `已复制最近 ${text.trim().split('\n').length} 条错误日志（errors.jsonl）到剪贴板`);
+    } catch (err) {
+      onNotify('error', `复制日志失败，请直接打开日志目录读取 errors.jsonl: ${String(err)}`);
+    }
+  };
+
+  const handleClearErrorLogs = async () => {
+    try {
+      await api.clearErrorLogs();
+      onNotify('info', '已清空错误日志');
+    } catch (err) { onNotify('error', String(err)); }
+  };
+
   return (
     <div className="space-y-5">
       <div>
@@ -219,17 +237,19 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         dataRoot={appInfo?.data_root ?? ''}
         isPortable={appInfo?.is_portable ?? false}
         backupsDir={appInfo?.backups_dir ?? ''}
+        logsDir={appInfo?.logs_dir ?? ''}
         backups={backups}
         onCreateBackup={handleCreateBackup}
         onRestoreBackup={handleRestoreBackup}
         onDeleteBackup={handleDeleteBackup}
         onOpenBackupsDir={async () => {
-          try {
-            await api.openAppSubdir('backups');
-          } catch (err) {
-            onNotify('error', String(err));
-          }
+          try { await api.openAppSubdir('backups'); } catch (err) { onNotify('error', String(err)); }
         }}
+        onOpenLogsDir={async () => {
+          try { await api.openAppSubdir('logs'); } catch (err) { onNotify('error', String(err)); }
+        }}
+        onCopyErrorLogs={handleCopyErrorLogs}
+        onClearErrorLogs={handleClearErrorLogs}
       />
 
       <GeneralSection

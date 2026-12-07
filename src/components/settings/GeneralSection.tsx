@@ -30,6 +30,8 @@ export function GeneralSection({
   const detectorConf = Number(settingsMap['detector.conf_threshold'] ?? 0.28);
   const rawIdleSecs = settingsMap['vram.idle_auto_release_secs'];
   const idleAutoRelease = rawIdleSecs === undefined ? true : Number(rawIdleSecs) > 0;
+  const rawAutoUnload = settingsMap['vram.auto_unload_llm_on_book_done'];
+  const autoUnloadOnBookDone = rawAutoUnload === undefined ? true : Boolean(rawAutoUnload);
 
   const defaultFontFamily = String(settingsMap['typeset.default_font_family'] ?? '');
   const defaultLineHeight = String(settingsMap['typeset.default_line_height'] ?? '1.25');
@@ -118,12 +120,21 @@ export function GeneralSection({
             <p className="mt-1 text-[11px] text-[var(--ink-muted)]">默认 0.28 兼顾小字召回；调低抓更多弱对比文字，调高减少误检。</p>
           </div>
         </div>
-        <div className="mt-3 border-t border-[var(--border)] pt-3">
-          <label className="flex items-center gap-2 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer">
-            <input type="checkbox" checked={idleAutoRelease} onChange={(e) => void onSetSetting('vram.idle_auto_release_secs', e.target.checked ? 300 : 0)} />
-            闲置 5 分钟自动释放显存
-          </label>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">连续 5 分钟无视觉推理后自动释放本机检测/OCR/LaMa 显存，并尝试通知本机回环推理服务卸载模型。</p>
+        <div className="mt-3 space-y-2.5 border-t border-[var(--border)] pt-3">
+          <div>
+            <label className="flex items-center gap-2 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer">
+              <input type="checkbox" checked={idleAutoRelease} onChange={(e) => void onSetSetting('vram.idle_auto_release_secs', e.target.checked ? 300 : 0)} />
+              闲置 5 分钟自动释放显存
+            </label>
+            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">连续 5 分钟无视觉或本地大模型推理后自动释放显存、内存并卸载回环模型。</p>
+          </div>
+          <div>
+            <label className="flex items-center gap-2 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer">
+              <input type="checkbox" checked={autoUnloadOnBookDone} onChange={(e) => void onSetSetting('vram.auto_unload_llm_on_book_done', e.target.checked)} />
+              整卷翻译完成后自动卸载本地大模型
+            </label>
+            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">整卷或错峰批量翻译结束后，自动通知本机 Basalt / Ollama 卸载大模型以释放显存与内存（单页精修仍保留热缓存）。</p>
+          </div>
         </div>
       </Card>
 

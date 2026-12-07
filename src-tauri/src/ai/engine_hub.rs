@@ -131,13 +131,19 @@ impl EngineHub {
         *lock_unpoison(&self.last_activity) = Some(Instant::now());
     }
 
+    fn clear_inpainter_slot(&self) {
+        clear_slot(&self.inpainter);
+        crate::ai::inpaint_fft_gpu::clear_dft_basis_cache();
+        crate::ai::vram_reclaim::trim_cuda_mempool();
+    }
+
     pub fn get_detector(&self, registry: &[ModelPluginInfo]) -> AppResult<Arc<dyn DetectorEngine>> {
         self.get_detector_with_pref(registry, None)
     }
 
     pub fn get_detector_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn DetectorEngine>> {
         clear_slot(&self.ocr);
-        clear_slot(&self.inpainter);
+        self.clear_inpainter_slot();
         clear_slot(&self.upscaler);
         self.touch_activity();
         // 默认自动路由仅启用已全项对拍达标的 rfdetr_seg；rtdetr_v2 仅在显式指定 preferred_id 时加载
@@ -155,7 +161,7 @@ impl EngineHub {
 
     pub fn get_ocr_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn OcrEngine>> {
         clear_slot(&self.detector);
-        clear_slot(&self.inpainter);
+        self.clear_inpainter_slot();
         clear_slot(&self.upscaler);
         self.touch_activity();
         let info = select_ready_plugin(registry, "ocr", preferred_id, " OCR ", |m| match m.arch.as_str() {
@@ -218,7 +224,7 @@ impl EngineHub {
     pub fn get_upscaler_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn UpscaleEngine>> {
         clear_slot(&self.detector);
         clear_slot(&self.ocr);
-        clear_slot(&self.inpainter);
+        self.clear_inpainter_slot();
         self.touch_activity();
         let info = select_ready_plugin(registry, "upscale", preferred_id, "超分", |m| match m.backend.as_str() {
             "ort" => Some(0),
@@ -249,6 +255,8 @@ impl EngineHub {
         *lock_unpoison(&self.inpainter) = None;
         *lock_unpoison(&self.upscaler) = None;
         *lock_unpoison(&self.last_activity) = None;
+        crate::ai::inpaint_fft_gpu::clear_dft_basis_cache();
+        crate::ai::vram_reclaim::trim_cuda_mempool();
     }
 
     pub fn release_all(&self) { self.release_vram(); }

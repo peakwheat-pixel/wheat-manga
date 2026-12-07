@@ -137,7 +137,12 @@ export function WorkbenchPage({
         onRetryFailed={() => void st.runPipeline(() => api.retryFailedPages(activeBook.id, st.templateId || undefined, st.providerId || undefined))}
         onCancel={() => void api.cancelPipeline()}
         onOpenGlossary={() => setGlossaryOpen(true)} onOpenTextExchange={() => setTextExchangeOpen(true)} onOpenExport={() => setExportOpen(true)}
-        onReleaseVram={() => void api.releaseVram().then(() => onNotify('info', '已释放视觉模型显存缓存')).catch((err) => onNotify('error', String(err)))}
+        onReleaseVram={() =>
+          void api
+            .releaseVram(st.providerId || undefined)
+            .then((msg) => onNotify('info', msg || '已释放显存与内存缓存'))
+            .catch((err) => onNotify('error', String(err)))
+        }
         onPromoteQuick={() => setPromoteOpen(true)} onResetQuick={() => setResetConfirmOpen(true)}
       />
 

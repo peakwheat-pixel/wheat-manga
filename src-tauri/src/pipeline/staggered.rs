@@ -7,12 +7,14 @@ use tauri::{AppHandle, Emitter};
 
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::glossary::filter_confirmed_glossary;
-use crate::ai::idle_reaper::probe_loopback_unload;
 use crate::ai::registry::ModelPluginInfo;
 use crate::ai::translate::{is_local_loopback_endpoint, TranslatePageContext};
+use crate::ai::vram_reclaim::{
+    finalize_book_resources, resolve_loopback_target, unload_loopback_llm,
+};
 use crate::db::models::PageItem;
 use crate::db::models_pipeline::{PipelineProgressEvent, PipelineRunSummary};
-use crate::db::{repo_books, repo_glossary, repo_settings, DbManager};
+use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::orchestrator::{
     resolve_active_models, resolve_detector_conf_threshold, resolve_inpaint_strategy,
@@ -20,38 +22,16 @@ use crate::pipeline::orchestrator::{
 };
 use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
 
-fn resolve_loopback_origin_for_translation(
-    db: &DbManager,
-    translation: TranslationSource<'_>,
-) -> Option<String> {
-    match translation {
-        TranslationSource::Resolved(llm, _) => {
-            if !is_local_loopback_endpoint(&llm.base_url) {
-                return None;
-            }
-            Url::parse(llm.base_url.trim())
-                .ok()
-                .map(|u| u.origin().ascii_serialization())
-        }
-        TranslationSource::Stored { provider_id, .. } => {
-            let settings = repo_settings::get_all_settings(db).ok()?;
-            let target_id = provider_id
-                .map(str::to_string)
-                .or_else(|| settings.get("translation.active_provider_id").and_then(|v| v.as_str()).map(str::to_string))
-                .unwrap_or_else(|| "ollama-local".to_string());
-            let providers = settings.get("translation.providers").and_then(|v| v.as_array())?;
-            let base_url = providers
-                .iter()
-                .find(|p| p.get("provider_id").and_then(|v| v.as_str()) == Some(target_id.as_str()))
-                .and_then(|p| p.get("base_url").and_then(|v| v.as_str()))?;
-            if !is_local_loopback_endpoint(base_url) {
-                return None;
-            }
-            Url::parse(base_url.trim())
-                .ok()
-                .map(|u| u.origin().ascii_serialization())
-        }
+fn resolved_loopback_target(translation: TranslationSource<'_>) -> Option<(String, Option<String>)> {
+    let TranslationSource::Resolved(llm, _) = translation else {
+        return None;
+    };
+    if !is_local_loopback_endpoint(&llm.base_url) {
+        return None;
     }
+    let origin = Url::parse(llm.base_url.trim()).ok()?.origin().ascii_serialization();
+    let model = (!llm.model.trim().is_empty()).then(|| llm.model.trim().to_string());
+    Some((origin, model))
 }
 
 pub(crate) async fn run_staggered_book_pages(
@@ -141,22 +121,20 @@ where
             && !matches!(p.error_stage.as_deref(), Some("detect" | "ocr"))
     };
 
-    // Step 0：仅当存在需要本机视觉推理的未锁页面时，最佳努力通知本地回环 LLM 卸载
+    // Step 0：仅当存在需要本机视觉推理的未锁页面时，通知本地回环 LLM 卸载让出显存
     if pages.iter().any(|p| !p.page_locked && !is_translate_resume(p)) && !cancel_flag.load(Ordering::Relaxed) {
-        let origin = match translation {
-            TranslationSource::Resolved(_, _) => resolve_loopback_origin_for_translation(db, translation),
-            TranslationSource::Stored { provider_id, template_id } => {
-                let (db_o, pid_o, tid_o) = (db.clone(), provider_id.map(str::to_string), template_id.map(str::to_string));
-                tokio::task::spawn_blocking(move || {
-                    resolve_loopback_origin_for_translation(&db_o, TranslationSource::Stored {
-                        provider_id: pid_o.as_deref(),
-                        template_id: tid_o.as_deref(),
-                    })
-                }).await.ok().flatten()
+        let target = match translation {
+            TranslationSource::Resolved(_, _) => resolved_loopback_target(translation),
+            TranslationSource::Stored { provider_id, .. } => {
+                let (db_o, pid_o) = (db.clone(), provider_id.map(str::to_string));
+                tokio::task::spawn_blocking(move || resolve_loopback_target(&db_o, pid_o.as_deref()))
+                    .await
+                    .ok()
+                    .flatten()
             }
         };
-        if let Some(ori) = origin {
-            probe_loopback_unload(&ori).await;
+        if let Some((ori, model)) = target {
+            let _ = unload_loopback_llm(&ori, model.as_deref()).await;
         }
     }
 
@@ -193,7 +171,12 @@ where
                 if inpaint_only { succeeded += 1; } else { translate_queue.push(page.clone()); }
             }
             Err(e) => {
-                eprintln!("[staggered] 视觉阶段 页面 {} (第 {} 页) 失败: {e}", page.id, page.page_index + 1);
+                crate::logging::log_error(
+                    "staggered",
+                    "visual",
+                    &e.to_string(),
+                    serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }),
+                );
                 failed += 1;
             }
         }
@@ -204,6 +187,7 @@ where
         canceled = true;
     }
     let mut released_before_translate = false;
+    let mut ran_any_translate = false;
     if !canceled && !translate_queue.is_empty() {
         if ran_any_visual || hub.has_loaded_slots() {
             hub.release_all();
@@ -244,6 +228,7 @@ where
             }
             let ctx_slice: Vec<_> = window.iter().cloned().collect();
             let tr_cfg = PageRunConfig { only_branch: Some(OnlyBranch::Translate), ..cfg };
+            ran_any_translate = true;
             match run_single_page(db, page, &ctx_slice, &tr_cfg).await {
                 Ok(lines) => {
                     succeeded += 1;
@@ -257,7 +242,12 @@ where
                     }
                 }
                 Err(e) => {
-                    eprintln!("[staggered] 翻译阶段 页面 {} (第 {} 页) 失败: {e}", page.id, page.page_index + 1);
+                    crate::logging::log_error(
+                        "staggered",
+                        "translate",
+                        &e.to_string(),
+                        serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }),
+                    );
                     failed += 1;
                 }
             }
@@ -265,7 +255,14 @@ where
     }
 
     if params.only_page_id.is_none() {
-        hub.release_all();
+        finalize_book_resources(
+            db,
+            hub,
+            params.provider_id,
+            resolved_loopback_target(translation),
+            ran_any_translate,
+        )
+        .await;
     } else if !released_before_translate {
         hub.touch_activity();
     }

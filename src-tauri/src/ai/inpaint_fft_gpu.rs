@@ -8,6 +8,16 @@ use crate::error::{AppError, AppResult};
 
 const MAX_CACHE_ENTRIES: usize = 16;
 
+static DFT_BASIS_CACHE: OnceLock<Mutex<HashMap<(DeviceLocation, usize, usize), Arc<DftBasis>>>> =
+    OnceLock::new();
+
+/// 释放全部缓存的 DFT 基矩阵（防止已销毁 CUDA Context 的张量跨生命周期被误用或残留显存）
+pub(crate) fn clear_dft_basis_cache() {
+    if let Some(map) = DFT_BASIS_CACHE.get() {
+        map.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 struct DftBasis {
     wc_re: Tensor, // [W, half_w]
     wc_im: Tensor, // [W, half_w]
@@ -20,7 +30,11 @@ struct DftBasis {
 }
 
 fn cerr(e: candle_core::Error) -> AppError {
-    AppError::Validation(format!("Candle GPU DFT 异常: {e}"))
+    let msg = e.to_string();
+    if msg.contains("CUDA") || msg.contains("DriverError") {
+        crate::logging::log_error("inpaint_fft_gpu", "dft", &msg, serde_json::json!({}));
+    }
+    AppError::Validation(format!("Candle GPU DFT 异常: {msg}"))
 }
 
 fn build_basis(h: usize, w: usize, dev: &Device) -> AppResult<Arc<DftBasis>> {
@@ -78,21 +92,26 @@ fn build_basis(h: usize, w: usize, dev: &Device) -> AppResult<Arc<DftBasis>> {
 }
 
 fn get_basis(h: usize, w: usize, dev: &Device) -> AppResult<Arc<DftBasis>> {
-    static CACHE: OnceLock<Mutex<HashMap<(DeviceLocation, usize, usize), Arc<DftBasis>>>> = OnceLock::new();
-    let map = CACHE.get_or_init(Default::default);
-    let key = (dev.location(), h, w);
+    let map = DFT_BASIS_CACHE.get_or_init(Default::default);
+    let loc = dev.location();
+    let key = (loc, h, w);
     {
         let g = map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = g.get(&key) {
-            return Ok(Arc::clone(found));
+            if found.wc_re.device().same_device(dev) {
+                return Ok(Arc::clone(found));
+            }
         }
     }
     let built = build_basis(h, w, dev)?;
     let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+    // 淘汰同一 DeviceLocation 上绑定于旧 CUDA Context 的过期条目
+    g.retain(|k, v| k.0 != loc || v.wc_re.device().same_device(dev));
     if g.len() >= MAX_CACHE_ENTRIES {
         g.clear();
     }
-    Ok(Arc::clone(g.entry(key).or_insert(built)))
+    g.insert(key, Arc::clone(&built));
+    Ok(built)
 }
 
 /// GPU/Tensor 2D 正交实信号 RFFT（对齐 `torch.fft.rfft2(x, norm="ortho")`），输出 `(B, C*2, H, W/2+1)` 实虚通道交错

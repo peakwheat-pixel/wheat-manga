@@ -44,16 +44,12 @@ pub fn resolve_active_loopback_origin(db: &DbManager) -> Option<String> {
         .map(|u| u.origin().ascii_serialization())
 }
 
-/// 向本机回环推理服务发一次 3 秒超时的最佳努力卸载探测（任何响应或网络错误均静默忽略）
+/// 向本机回环推理服务发一次卸载探测（由 vram_reclaim 统一兼容 Basalt /v1/unload 与 Ollama keep_alive=0）
 pub async fn probe_loopback_unload(origin: &str) {
-    let Ok(client) = crate::security::endpoint::client() else {
-        return;
-    };
-    let url = format!("{}/v1/unload", origin.trim_end_matches('/'));
-    let _ = client.post(url).timeout(Duration::from_secs(3)).send().await;
+    let _ = crate::ai::vram_reclaim::unload_loopback_llm(origin, None).await;
 }
 
-/// 单轮闲置检查与释放：先非阻塞尝试获取 pipeline_lock，避免与正在进行的推理/导出竞态
+/// 单轮闲置检查与释放：先非阻塞尝试获取 pipeline_lock，同时检查视觉槽位和回环 LLM 活跃时间戳
 pub async fn run_idle_release_tick(
     db: &Arc<DbManager>,
     engine_hub: &Arc<EngineHub>,
@@ -66,19 +62,40 @@ pub async fn run_idle_release_tick(
     if secs == 0 {
         return false;
     }
-    let released = {
+    let max_idle = Duration::from_secs(secs);
+    let (visual_released, mut expired_llms) = {
         let Ok(_guard) = pipeline_lock.try_lock() else {
             return false;
         };
-        engine_hub.release_if_idle(Duration::from_secs(secs))
+        (
+            engine_hub.release_if_idle(max_idle),
+            crate::ai::vram_reclaim::take_expired_idle_llms(max_idle),
+        )
     };
-    if released {
-        let db_o = db.clone();
-        if let Ok(Some(origin)) = tokio::task::spawn_blocking(move || resolve_active_loopback_origin(&db_o)).await {
-            probe_loopback_unload(&origin).await;
+    if !visual_released && expired_llms.is_empty() {
+        return false;
+    }
+    let db_o = db.clone();
+    let fallback_target = tokio::task::spawn_blocking(move || {
+        crate::ai::vram_reclaim::shrink_host_memory(Some(&db_o));
+        if visual_released {
+            crate::ai::vram_reclaim::resolve_loopback_target(&db_o, None)
+        } else {
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some((ori, model)) = fallback_target {
+        if !expired_llms.iter().any(|(o, _)| o == &ori) {
+            expired_llms.push((ori, model));
         }
     }
-    released
+    for (origin, model) in expired_llms {
+        let _ = crate::ai::vram_reclaim::unload_loopback_llm(&origin, model.as_deref()).await;
+    }
+    true
 }
 
 /// 在 Tauri 异步运行时启动每 30 秒执行一次的显存闲置自动释放后台循环（单进程无子进程）

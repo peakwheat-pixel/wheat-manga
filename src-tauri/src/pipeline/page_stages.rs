@@ -56,6 +56,7 @@ async fn fail_stage(
     let pid = page_id.to_string();
     let st = stage.to_string();
     let msg = err.to_string();
+    crate::logging::log_error("pipeline", stage, &msg, serde_json::json!({ "page_id": page_id, "preserve_inpaint": preserve_inpaint }));
     let _ = tokio::task::spawn_blocking(move || {
         if preserve_inpaint && st == "ocr" {
             mark_partial_ocr_failure(&db_c, pid, msg)

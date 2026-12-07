@@ -228,6 +228,7 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
         ("inpaint.strategy", serde_json::json!("lama")),
         ("default.sfx_policy", serde_json::json!("skip")),
         ("vram.idle_auto_release_secs", serde_json::json!(300)),
+        ("vram.auto_unload_llm_on_book_done", serde_json::json!(true)),
         ("translation.providers", default_providers),
         ("translation.active_provider_id", serde_json::json!("ollama-local")),
     ];

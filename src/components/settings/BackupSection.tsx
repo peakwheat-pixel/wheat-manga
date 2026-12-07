@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Archive, FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
+import { Archive, Copy, FileText, FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -10,22 +10,30 @@ interface BackupSectionProps {
   dataRoot: string;
   isPortable: boolean;
   backupsDir: string;
+  logsDir: string;
   backups: BackupEntry[];
   onCreateBackup: (includeCleanCache: boolean) => Promise<void>;
   onRestoreBackup: (filename: string) => Promise<void>;
   onDeleteBackup: (filename: string) => Promise<void>;
   onOpenBackupsDir: () => void;
+  onOpenLogsDir: () => void;
+  onCopyErrorLogs: () => Promise<void>;
+  onClearErrorLogs: () => Promise<void>;
 }
 
 export function BackupSection({
   dataRoot,
   isPortable,
   backupsDir,
+  logsDir,
   backups,
   onCreateBackup,
   onRestoreBackup,
   onDeleteBackup,
   onOpenBackupsDir,
+  onOpenLogsDir,
+  onCopyErrorLogs,
+  onClearErrorLogs,
 }: BackupSectionProps) {
   const [includeCache, setIncludeCache] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -74,9 +82,23 @@ export function BackupSection({
             当前根目录（{isPortable ? '便携模式' : '独立 AppData'}）：{dataRoot}
           </p>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)] break-all">备份目录：{backupsDir}</p>
+          <p className="mt-0.5 text-xs text-[var(--ink-muted)] break-all">
+            错误日志目录：{logsDir || '加载中...'}（结构化报错记录于 errors.jsonl，可直接提供给 Agent 排查）
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={onOpenLogsDir}>
+            <FileText className="h-3.5 w-3.5" />
+            打开日志目录
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void onCopyErrorLogs()}>
+            <Copy className="h-3.5 w-3.5" />
+            复制最近错误日志
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => void onClearErrorLogs()}>
+            清空日志
+          </Button>
           <Button size="sm" variant="outline" onClick={onOpenBackupsDir}>
             <FolderOpen className="h-3.5 w-3.5" />
             打开备份目录

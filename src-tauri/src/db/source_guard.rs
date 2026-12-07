@@ -83,6 +83,7 @@ impl AppPaths {
             self.root.join("cache"),
             self.root.join("export-staging"),
             self.backups_dir.clone(),
+            self.logs_dir.clone(),
             self.root.join(".restore-recovery"),
         ] {
             if resolved.starts_with(comparable(&dir)?) {

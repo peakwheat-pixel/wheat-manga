@@ -3,6 +3,7 @@ pub mod commands;
 pub mod db;
 pub mod error;
 pub mod export;
+pub mod logging;
 pub mod media;
 pub mod pipeline;
 pub mod security;
@@ -69,6 +70,10 @@ mod tests_inpaint_quality;
 mod tests_basalt_idle;
 #[cfg(test)]
 mod tests_staggered;
+#[cfg(test)]
+mod tests_logging_and_fixes;
+#[cfg(test)]
+mod tests_vram_reclaim;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -84,6 +89,7 @@ use state::AppState;
 
 fn show_fatal_error(title: &str, message: &str) {
     eprintln!("[fatal] {title}: {message}");
+    logging::log_error("app", "fatal", message, serde_json::json!({ "title": title }));
     #[cfg(target_os = "windows")]
     {
         #[link(name = "user32")]
@@ -119,9 +125,12 @@ pub fn run() {
         Ok(d) => Arc::new(d),
         Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法打开 SQLite 数据库: {e}")),
     };
+    logging::init(db.paths().logs_dir.clone());
+    logging::log_info("app", "startup", &format!("New Manga v2 {} 启动", env!("CARGO_PKG_VERSION")));
     let db_bg = db.clone();
     if let Err(e) = recover_interrupted_pages(&db) {
         eprintln!("[startup] 恢复上次中断残留页面状态失败: {e}");
+        logging::log_error("app", "startup_recover", &e.to_string(), serde_json::json!({}));
     }
     export::cleanup_stale_export_dirs(&db.paths().root);
 
@@ -200,6 +209,8 @@ pub fn run() {
             commands::settings::restore_backup,
             commands::settings::delete_backup,
             commands::settings::open_app_subdir,
+            commands::logs::get_recent_error_logs,
+            commands::logs::clear_error_logs,
             commands::pipeline::list_page_regions,
             commands::pipeline::run_book_pipeline,
             commands::pipeline::run_page_pipeline,

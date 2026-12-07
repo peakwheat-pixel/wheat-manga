@@ -147,6 +147,7 @@ export interface AppInfo {
   models_dir: string;
   fonts_dir: string;
   backups_dir: string;
+  logs_dir: string;
   cuda_enabled: boolean;
   cuda_runtime_ready: boolean;
   cuda_status_message: string;

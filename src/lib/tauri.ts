@@ -124,8 +124,11 @@ export const api = {
   listBackups: () => invoke<BackupEntry[]>('list_backups'),
   restoreBackup: (filename: string, trustSources: string | null = null) => invoke<RestoreBackupResult>('restore_backup', { filename, trustSources }),
   deleteBackup: (filename: string) => invoke<void>('delete_backup', { filename }),
-  openAppSubdir: (kind: 'root' | 'models' | 'fonts' | 'backups') =>
+  openAppSubdir: (kind: 'root' | 'models' | 'fonts' | 'backups' | 'logs') =>
     invoke<void>('open_app_subdir', { kind }),
+  getRecentErrorLogs: (limit = 50) =>
+    invoke<string>('get_recent_error_logs', { limit }),
+  clearErrorLogs: () => invoke<void>('clear_error_logs'),
 
   listPageRegions: (pageId: string) => invoke<RegionItem[]>('list_page_regions', { pageId }),
   runBookPipeline: (
@@ -173,7 +176,8 @@ export const api = {
       templateId: templateId ?? null,
       providerId: providerId ?? null,
     }),
-  releaseVram: () => invoke<void>('release_vram'),
+  releaseVram: (providerId?: string) =>
+    invoke<string>('release_vram', { providerId: providerId ?? null }),
   restoreCleanBrush: (pageId: string, strokes: BrushStrokePoint[], radiusNorm: number) =>
     invoke<PageItem>('restore_clean_brush', { pageId, strokes, radiusNorm }),
   inpaintCleanBrush: (pageId: string, strokes: BrushStrokePoint[], radiusNorm: number) =>

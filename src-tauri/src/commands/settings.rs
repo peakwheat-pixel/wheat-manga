@@ -31,12 +31,13 @@ struct StoredProvider {
 }
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 16] = [
+    const ALLOWED: [&str; 17] = [
         "inpaint.strategy",
         "inpaint.mask_dilate_offset",
         "detector.conf_threshold",
         "default.sfx_policy",
         "vram.idle_auto_release_secs",
+        "vram.auto_unload_llm_on_book_done",
         "translation.active_provider_id",
         "translation.timeout_secs",
         "model.active.detector",
@@ -60,6 +61,11 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
         "vram.idle_auto_release_secs" => {
             if !value.as_u64().is_some_and(|secs| secs == 0 || (60..=3600).contains(&secs)) {
                 return Err(AppError::Validation("vram.idle_auto_release_secs 仅允许 0（关闭）或 60..=3600 秒".into()));
+            }
+        }
+        "vram.auto_unload_llm_on_book_done" => {
+            if !value.is_boolean() {
+                return Err(AppError::Validation("vram.auto_unload_llm_on_book_done 仅允许布尔值".into()));
             }
         }
         "inpaint.mask_dilate_offset" => {
@@ -118,6 +124,7 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
         models_dir: p.models_dir.to_string_lossy().to_string(),
         fonts_dir: p.fonts_dir.to_string_lossy().to_string(),
         backups_dir: p.backups_dir.to_string_lossy().to_string(),
+        logs_dir: p.logs_dir.to_string_lossy().to_string(),
         cuda_enabled: gpu.compiled,
         cuda_runtime_ready: gpu.ort_ready && gpu.candle_ready,
         cuda_status_message: gpu.message,
@@ -277,6 +284,7 @@ pub fn open_app_subdir(state: State<'_, AppState>, kind: String) -> AppResult<()
         "models" => &paths.models_dir,
         "fonts" => &paths.fonts_dir,
         "backups" => &paths.backups_dir,
+        "logs" => &paths.logs_dir,
         _ => return Err(AppError::Validation("未知目录类型".to_string())),
     };
     reveal::reveal_path(target)
