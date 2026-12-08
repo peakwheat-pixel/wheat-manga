@@ -59,13 +59,14 @@ fn test_logging_redaction_truncation_rotation_and_clear() {
     let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let guard = LogDirGuard::new("main");
     let huge = "x".repeat(2500);
+    let fake_api_key = format!("sk-{}", uuid::Uuid::new_v4());
 
     log_error(
         "translate",
         "http_error",
         "请求异常",
         json!({
-            "api_key": "sk-secret-123",
+            "api_key": fake_api_key,
             "authorization": "Bearer abc",
             "token": "tok-xyz",
             "nested": { "secret_token": "hidden" },
