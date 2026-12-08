@@ -1,8 +1,11 @@
 //! 授权和密钥作为同一个凭据原子保存。备份只能携带地址，不能改变本机授权。
+use std::error::Error as _;
+use std::time::Duration;
+
 use reqwest::{Client, Url};
 use sha2::{Digest, Sha256};
 use crate::error::{AppError, AppResult};
-use super::credentials;
+use super::credentials::{self, sanitize_remote_error};
 
 fn untrusted() -> AppError {
     AppError::Validation("端点尚未在本机授权或旧凭据未绑定地址，请在设置中重新输入密钥并保存。无密钥时请先清除旧凭据。".into())
@@ -19,9 +22,96 @@ pub fn canonical(raw: &str) -> AppResult<String> {
     Ok(url.to_string())
 }
 
+pub fn is_loopback_url(raw: &str) -> bool {
+    Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|h| {
+                matches!(
+                    h.to_ascii_lowercase().as_str(),
+                    "127.0.0.1" | "localhost" | "::1" | "[::1]"
+                )
+            })
+        })
+        .unwrap_or(false)
+}
+
 pub fn client() -> AppResult<Client> {
-    Client::builder().redirect(reqwest::redirect::Policy::none()).build()
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
         .map_err(|_| AppError::Validation("无法初始化 HTTP 客户端".into()))
+}
+
+/// 为指定 URL 构造 HTTP 客户端：本机回环地址强制直连（.no_proxy()），绕过系统代理/Clash 劫持
+pub fn client_for_url(url: &str) -> AppResult<Client> {
+    let mut builder = Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none());
+    if is_loopback_url(url) {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|_| AppError::Validation("无法初始化 HTTP 客户端".into()))
+}
+
+/// 收集 reqwest::Error 完整底层原因链并脱敏（用于结构化日志与界面可读诊断）
+pub fn reqwest_error_cause_chain(err: &reqwest::Error, secrets: &[&str]) -> String {
+    let mut top = err.to_string();
+    if let Some(u) = err.url() {
+        top = top.replace(u.as_str(), "<url>");
+    }
+    let mut parts = vec![top];
+    let mut cur = err.source();
+    let mut depth = 0usize;
+    while let Some(src) = cur {
+        if depth >= 6 {
+            break;
+        }
+        let s = src.to_string();
+        if !parts.iter().any(|p| p == &s) {
+            parts.push(s);
+        }
+        cur = src.source();
+        depth += 1;
+    }
+    sanitize_remote_error(&parts.join(" -> "), secrets)
+}
+
+/// 将 reqwest 连接/超时/传输异常转化为面向用户的中文诊断文本
+pub fn describe_reqwest_error(err: &reqwest::Error, base_url: &str, secrets: &[&str]) -> String {
+    let chain = reqwest_error_cause_chain(err, secrets);
+    let lower = chain.to_ascii_lowercase();
+    let origin = Url::parse(base_url.trim())
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_else(|_| base_url.trim().to_string());
+    let loopback = is_loopback_url(base_url);
+
+    if err.is_timeout() || lower.contains("timed out") {
+        return format!("请求超时（{origin} 未在规定时间内响应，可在设置中调大翻译超时或等待本地模型冷启动）[{chain}]");
+    }
+    if lower.contains("refused") || lower.contains("os error 10061") {
+        return if loopback {
+            format!("无法连接到本机服务 {origin}（连接被拒绝，请确认 Basalt/Ollama/llama-server 已启动且端口一致）")
+        } else {
+            format!("无法连接到 {origin}（目标拒绝连接，请检查接口地址与端口）")
+        };
+    }
+    if lower.contains("reset") || lower.contains("closed") || lower.contains("eof") || lower.contains("broken pipe") {
+        return format!("与 {origin} 的连接被服务端中断（若开启了 VLM 看图而模型未加载视觉权重，请关闭看图或检查显存）[{chain}]");
+    }
+    if err.is_connect() {
+        return if loopback {
+            format!("连接本机服务 {origin} 失败（已禁用代理直连，请确认推理服务运行状态）[{chain}]")
+        } else {
+            format!("连接 {origin} 失败（请检查网络、代理设置或 TLS 证书）[{chain}]")
+        };
+    }
+    format!("请求失败（{origin}）：{chain}")
 }
 
 fn binding(url: &str) -> AppResult<String> {

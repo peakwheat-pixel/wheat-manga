@@ -6,7 +6,8 @@ use crate::ai::glossary;
 use crate::ai::registry::scan_models_dir;
 use crate::db::models::{PageItem, PromptTemplateItem};
 use crate::db::models_pipeline::{
-    GlossaryTermItem, PipelineRunSummary, RegionItem, SaveGlossaryInput, SavePromptTemplateInput,
+    ApplyTypesetScopeInput, GlossaryTermItem, PipelineRunSummary, RegionItem, SaveGlossaryInput,
+    SavePromptTemplateInput, VramResidencyStatus,
 };
 use crate::db::{repo_glossary, repo_regions};
 use crate::error::{AppError, AppResult};
@@ -148,6 +149,31 @@ pub async fn retranslate_region(
 }
 
 #[tauri::command]
+pub fn get_vram_status(state: State<'_, AppState>) -> VramResidencyStatus {
+    crate::ai::vram_residency::get_vram_residency_status(&state.db, &state.engine_hub)
+}
+
+#[tauri::command]
+pub async fn apply_typeset_settings(
+    state: State<'_, AppState>,
+    input: ApplyTypesetScopeInput,
+) -> AppResult<usize> {
+    let _guard = state.try_acquire_lock("应用排版设置", "批量排版")?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, updated) = crate::pipeline::retypeset::apply_typeset_to_scope(
+            &db,
+            &input.book_id,
+            input.page_id.as_deref(),
+            input.override_manual,
+        )?;
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn release_vram(state: State<'_, AppState>, provider_id: Option<String>) -> AppResult<String> {
     let _guard = state.try_acquire_lock("显存释放", "释放显存")?;
     let (hub, db) = (state.engine_hub.clone(), state.db.clone());
@@ -229,7 +255,7 @@ pub async fn extract_book_glossary(
     let cfg = tauri::async_runtime::spawn_blocking(move || resolve_llm_config(&db_r, pid.as_deref()))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
-    let client = crate::security::endpoint::client()?;
+    let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;
     glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id).await
 }
 

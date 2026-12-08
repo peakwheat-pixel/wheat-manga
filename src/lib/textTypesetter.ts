@@ -1,34 +1,36 @@
+import { computeAutoFontSize } from './autoFontFit';
+import { ensureCustomFontLoaded } from './fontLoader';
 import { captureGlyphs } from './pdfGlyphLayout';
-import { ensureCustomFontLoaded, findMatchingCustomFont, resolveRegionFontFamily } from './fontLoader';
-import { wrapHorizontalParagraphs, wrapVerticalColumns } from './textWrap';
+import { wrapHorizontalParagraphs, wrapVerticalCells, type VerticalCell } from './textWrap';
+import {
+  DEFAULT_TYPESET_POLICY,
+  resolveEffectiveBlockAlign,
+  resolveEffectiveBoxPx,
+  resolveEffectiveCustomFont,
+  resolveEffectiveFontFamily,
+  resolveEffectiveStroke,
+  resolveEffectiveTextAlign,
+  resolveEffectiveTextColor,
+  resolveEffectiveWritingMode,
+  shouldAutoFitFontSize,
+  type TypesetPolicy,
+} from './typesetPolicy';
 import type { FontItem, PdfTextRun, RegionItem } from './types';
 
-/** 竖排需顺时针旋转 90° 的字符（含长音号 ー、破折号、省略号、括号与 ASCII 字母数字） */
-const VERTICAL_ROTATE_CHARS = new Set(
-  '—―－ー…⋯～~()（）[]〔〕【】《》「」『』〈〉-',
-);
-
-function shouldRotateInVertical(ch: string): boolean {
-  if (VERTICAL_ROTATE_CHARS.has(ch)) return true;
-  const code = ch.codePointAt(0) ?? 0;
-  return code >= 0x21 && code <= 0x7e;
-}
-
-/** 预加载页面气泡依赖的自定义外置字体；strict=true 时缺失外置字体或加载失败直接抛错 */
+/** 预加载页面气泡依赖的自定义外置字体（含全局自动字体择优命中项）；strict=true 时缺失外置字体直接抛错 */
 export async function preloadRegionFonts(
   regions: RegionItem[],
   fonts: FontItem[],
   strict = false,
+  policy: TypesetPolicy = DEFAULT_TYPESET_POLICY,
 ): Promise<void> {
   const targets = new Map<string, FontItem>();
   for (const r of regions) {
-    const raw = r.font_family?.trim();
-    if (!raw) continue;
-    const custom = findMatchingCustomFont(raw, fonts);
+    const custom = resolveEffectiveCustomFont(r, fonts, policy);
     if (custom) {
       targets.set(custom.filename, custom);
-    } else if (strict && raw.startsWith('nm-custom-')) {
-      throw new Error(`找不到引用的外置字体 "${raw}"，请检查 fonts/ 目录后再导出`);
+    } else if (strict && r.font_family?.trim().startsWith('nm-custom-')) {
+      throw new Error(`找不到引用的外置字体 "${r.font_family}"，请检查 fonts/ 目录后再导出`);
     }
   }
   await Promise.all(
@@ -69,6 +71,63 @@ function drawGlyph(
   ctx.restore();
 }
 
+function drawVerticalCellItem(
+  ctx: CanvasRenderingContext2D,
+  cell: VerticalCell,
+  colX: number,
+  cy: number,
+  fs: number,
+  fontStack: string,
+  boldPrefix: string,
+  strokeCol: string | null,
+  strokeW: number,
+  outGlyphs: { ch: string; x: number; y: number; advance: number; sideways: boolean }[],
+  stepY: number,
+  onFlushVert?: () => void,
+  onEmitTcyRuns?: (glyphs: { ch: string; x: number; y: number; advance: number; sideways: boolean }[], tcyFs: number) => void,
+) {
+  if (cell.tcy) {
+    onFlushVert?.();
+    const chars = Array.from(cell.text);
+    const tcyFs = Math.max(8, fs * 0.82);
+    const halfOffset = tcyFs * 0.28;
+    const tcyAdv = tcyFs * 0.56;
+    const tcyGlyphs: { ch: string; x: number; y: number; advance: number; sideways: boolean }[] = [];
+    ctx.save();
+    ctx.font = `${boldPrefix}${tcyFs}px ${fontStack}`;
+    chars.forEach((ch, idx) => {
+      const gx = colX + (idx === 0 ? -halfOffset : halfOffset);
+      drawGlyph(ctx, ch, gx, cy, strokeCol, strokeW * 0.9, false);
+      tcyGlyphs.push({ ch, x: gx - halfOffset, y: cy, advance: tcyAdv, sideways: false });
+    });
+    onEmitTcyRuns?.(tcyGlyphs, tcyFs);
+    ctx.restore();
+    return;
+  }
+  if (!cell.rotate && cell.text.length >= 2) {
+    drawGlyph(ctx, cell.text, colX, cy, strokeCol, strokeW, false);
+    outGlyphs.push({ ch: cell.text, x: colX, y: cy, advance: stepY, sideways: false });
+    return;
+  }
+  if (cell.rotate && cell.text.length >= 2) {
+    // 旋转双字单元（…… / ——）整体顺时针 90° 横跨两格中心，保持视觉连贯
+    const midY = cy + stepY * 0.5;
+    drawGlyph(ctx, cell.text, colX, midY, strokeCol, strokeW, true);
+    Array.from(cell.text).forEach((ch, idx) => {
+      outGlyphs.push({ ch, x: colX, y: cy + idx * stepY, advance: stepY, sideways: true });
+    });
+    return;
+  }
+  const drawX = cell.punctShift ? colX + fs * 0.22 : colX;
+  const drawY = cell.punctShift ? cy - fs * 0.22 : cy;
+  drawGlyph(ctx, cell.text, drawX, drawY, strokeCol, strokeW, cell.rotate);
+  outGlyphs.push({ ch: cell.text, x: drawX, y: drawY, advance: stepY, sideways: cell.rotate });
+}
+
+function cellSteps(cell: VerticalCell): number {
+  return !cell.tcy && cell.text.length >= 2 && (cell.text[0] === '…' || cell.text[0] === '—') ? 2 : 1;
+}
+
 /** 唯一排版真源：在 2D Canvas 上绘制译文并可选同步产出同源 PDF 文本布局快照 */
 export function drawRegionTextOnCanvas(
   ctx: CanvasRenderingContext2D,
@@ -77,23 +136,42 @@ export function drawRegionTextOnCanvas(
   pageH: number,
   fonts: FontItem[],
   outRuns?: PdfTextRun[],
+  policy: TypesetPolicy = DEFAULT_TYPESET_POLICY,
 ) {
   const txt = r.translated_text.trim();
   if (!txt) return;
 
-  const fs = r.font_size ?? Math.max(14, Math.min(pageW, pageH) * 0.022);
-  const fam = resolveRegionFontFamily(r.font_family, fonts);
-  const bx = r.bbox_x * pageW;
-  const by = r.bbox_y * pageH;
-  const bw = Math.max(16, r.bbox_w * pageW);
-  const bh = Math.max(16, r.bbox_h * pageH);
+  const fam = resolveEffectiveFontFamily(r, fonts, policy);
+  const boldPrefix = policy.autoBold ? '700 ' : '';
+  const fs = shouldAutoFitFontSize(r, policy)
+    ? computeAutoFontSize(ctx, r, pageW, pageH, fam, policy).fontSize
+    : Math.max(
+        8,
+        Math.min(
+          180,
+          (r.font_size ?? policy.defaultFontSize ?? Math.max(14, Math.min(pageW, pageH) * 0.022)) +
+            (r.manual_edited ? 0 : policy.fontSizeOffset),
+        ),
+      );
+
+  const effectiveLh =
+    !r.manual_edited && Math.abs((r.line_height || 1.25) - 1.25) < 1e-3
+      ? policy.defaultLineHeight
+      : (r.line_height || policy.defaultLineHeight || 1.15);
+
+  const { bx, by, bw, bh } = resolveEffectiveBoxPx(r, pageW, pageH, policy);
+  const writingMode = resolveEffectiveWritingMode(r, policy);
+  const textAlign = resolveEffectiveTextAlign(r, policy);
+  const blockAlign = resolveEffectiveBlockAlign(r, policy);
+  const textColor = resolveEffectiveTextColor(r, policy);
+
   const cx = bx + bw / 2;
   const cy = by + bh / 2;
-  const lineStep = fs * (r.line_height || 1.25);
+  const lineStep = fs * effectiveLh;
   const letterPx = fs * (r.letter_spacing || 0);
-  const strokeCol = r.stroke_color && r.stroke_width > 0 ? r.stroke_color : null;
-  const strokeW = r.stroke_width > 0 ? r.stroke_width : 0;
-  const clipPad = strokeW + 2;
+  const { color: strokeCol, width: strokeW } = resolveEffectiveStroke(r, policy, pageW, pageH);
+  const extraPad = Math.max(0, policy.fontSizeOffset * 0.5);
+  const clipPad = strokeW + 3 + extraPad;
   const clipMinX = -bw / 2 - clipPad;
   const clipMaxX = bw / 2 + clipPad;
   const clipMinY = -bh / 2 - clipPad;
@@ -110,41 +188,66 @@ export function drawRegionTextOnCanvas(
   ctx.rect(clipMinX, clipMinY, clipMaxX - clipMinX, clipMaxY - clipMinY);
   ctx.clip();
 
-  ctx.font = `${fs}px ${fam}`;
-  ctx.fillStyle = r.text_color || '#000000';
+  ctx.font = `${boldPrefix}${fs}px ${fam}`;
+  ctx.fillStyle = textColor;
   ctx.textBaseline = 'middle';
 
-  if (r.writing_mode === 'vertical') {
+  if (writingMode === 'vertical') {
     ctx.textAlign = 'center';
-    const stepY = Math.max(fs * 0.75, fs + letterPx);
-    const cols = wrapVerticalColumns(txt, bh, stepY);
+    const stepY = Math.max(fs * 0.78, fs + letterPx);
+    const cols = wrapVerticalCells(txt, bh * 0.94, stepY);
     const totalW = cols.length * lineStep;
-    cols.forEach((chars, colIdx) => {
-      const colX = totalW / 2 - (colIdx + 0.5) * lineStep;
-      const colH = chars.length * stepY;
-      let startY = -colH / 2 + stepY / 2;
-      if (r.text_align === 'start') startY = -bh / 2 + stepY / 2;
-      else if (r.text_align === 'end') startY = bh / 2 - colH + stepY / 2;
-      chars.forEach((ch, ci) => {
-        drawGlyph(ctx, ch, colX, startY + ci * stepY, strokeCol, strokeW, shouldRotateInVertical(ch));
-      });
-      if (outRuns) captureGlyphs(ctx, chars.map((ch, i) => ({
-        ch, x: colX, y: startY + i * stepY, advance: stepY, sideways: shouldRotateInVertical(ch),
-      })), { ...layout, vertical: true, step: stepY }, outRuns);
+    const firstColRight =
+      blockAlign === 'start'
+        ? bw / 2
+        : blockAlign === 'end'
+          ? -bw / 2 + totalW
+          : totalW / 2;
+    cols.forEach((cells, colIdx) => {
+      const colX = firstColRight - (colIdx + 0.5) * lineStep;
+      const totalSteps = cells.reduce((acc, c) => acc + cellSteps(c), 0);
+      const colH = totalSteps * stepY;
+      let curY = -colH / 2 + stepY / 2;
+      if (textAlign === 'start') curY = -bh / 2 + stepY / 2;
+      else if (textAlign === 'end') curY = bh / 2 - colH + stepY / 2;
+      const captured: { ch: string; x: number; y: number; advance: number; sideways: boolean }[] = [];
+      const flushVert = () => {
+        if (outRuns && captured.length > 0) {
+          captureGlyphs(ctx, captured, { ...layout, vertical: true, step: stepY }, outRuns);
+        }
+        captured.length = 0;
+      };
+      const emitTcy = (tcyGlyphs: { ch: string; x: number; y: number; advance: number; sideways: boolean }[], tcyFs: number) => {
+        if (outRuns && tcyGlyphs.length > 0) {
+          captureGlyphs(ctx, tcyGlyphs, { ...layout, fs: tcyFs, vertical: false, step: tcyFs }, outRuns);
+        }
+      };
+      for (const cell of cells) {
+        drawVerticalCellItem(
+          ctx, cell, colX, curY, fs, fam, boldPrefix, strokeCol, strokeW, captured, stepY,
+          flushVert, emitTcy,
+        );
+        curY += cellSteps(cell) * stepY;
+      }
+      flushVert();
     });
   } else {
     ctx.textAlign = 'left';
-    const lines = wrapHorizontalParagraphs(ctx, txt, bw, letterPx);
+    const lines = wrapHorizontalParagraphs(ctx, txt, bw * 0.94, letterPx);
     const totalH = lines.length * lineStep;
-    const startY = -totalH / 2 + lineStep / 2;
+    const startY =
+      blockAlign === 'start'
+        ? -bh / 2 + lineStep / 2
+        : blockAlign === 'end'
+          ? bh / 2 - totalH + lineStep / 2
+          : -totalH / 2 + lineStep / 2;
     lines.forEach((lineObj, rowIdx) => {
       const y = startY + rowIdx * lineStep;
       const chars = Array.from(lineObj.text);
-      // 绘制与快照共用同一组逐字步进，PDF 文本层的每个字符才能落在画布像素所在的位置
       const advances = chars.map((ch) => ctx.measureText(ch).width + letterPx);
       let x = -lineObj.width / 2;
-      if (r.text_align === 'start') x = -bw / 2;
-      else if (r.text_align === 'end') x = bw / 2 - lineObj.width;
+      if (textAlign === 'start') x = -bw / 2;
+      else if (textAlign === 'end') x = bw / 2 - lineObj.width;
       const starts: number[] = [];
       chars.forEach((ch, i) => {
         starts.push(x);
@@ -166,8 +269,9 @@ export function drawPageRegionsOnCanvas(
   pageH: number,
   fonts: FontItem[],
   outRuns?: PdfTextRun[],
+  policy: TypesetPolicy = DEFAULT_TYPESET_POLICY,
 ) {
   for (const r of regions) {
-    drawRegionTextOnCanvas(ctx, r, pageW, pageH, fonts, outRuns);
+    drawRegionTextOnCanvas(ctx, r, pageW, pageH, fonts, outRuns, policy);
   }
 }

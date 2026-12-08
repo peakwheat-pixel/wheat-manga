@@ -149,7 +149,14 @@ export function AppShell({
       </aside>
 
       <main className="relative flex flex-1 flex-col overflow-hidden">
-        <div className="flex-1 overflow-y-auto p-6">{children}</div>
+        <div
+          className={cn(
+            'flex-1 overflow-y-auto',
+            activeTab === 'workbench' || activeTab === 'reader' ? 'p-3' : 'p-6',
+          )}
+        >
+          {children}
+        </div>
       </main>
 
       {toast && (

@@ -6,6 +6,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Select } from '@/components/ui/Input';
 import { rasterizePageToBytes } from '@/lib/pageRasterizer';
 import { api } from '@/lib/tauri';
+import { parseTypesetPolicy } from '@/lib/typesetPolicy';
 import type { BookSummary, ExportFormat, ExportImageFormat, FontItem } from '@/lib/types';
 
 interface ExportBookModalProps {
@@ -110,7 +111,12 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       });
       sessionIdRef.current = sessionId;
       if (cancelFlagRef.current) throw new Error('导出已取消');
-      const [pages, fonts] = await Promise.all([api.listBookPages(book.id), api.listFonts()]);
+      const [pages, fonts, settingsMap] = await Promise.all([
+        api.listBookPages(book.id),
+        api.listFonts(),
+        api.getSettingsMap().catch(() => null),
+      ]);
+      const typesetPolicy = parseTypesetPolicy(settingsMap);
       if (!pages.length) throw new Error('当前书籍没有任何可导出页面');
       const missing = pages.filter((p) => !p.clean_image_path || p.clean_file_missing);
       const confirmed = new Set<string>();
@@ -136,6 +142,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
             if (confirmed.has(p.id)) return true;
             return confirmFallback(`第 ${p.page_index + 1} 页的擦除底图已损坏或不可读取。是否使用含原文的原图继续？${overlapHint}`);
           },
+          typesetPolicy,
         );
         if (cancelFlagRef.current) throw new Error('导出已取消');
         if (exportFormat === 'pdf' && includeText) {

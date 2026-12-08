@@ -1,21 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { BackupSection } from '@/components/settings/BackupSection';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { GeneralSection } from '@/components/settings/GeneralSection';
+import { FontsManageCard } from '@/components/settings/FontsManageCard';
 import { ModelsSection } from '@/components/settings/ModelsSection';
+import { PipelineDefaultsCard } from '@/components/settings/PipelineDefaultsCard';
 import { PromptTemplatesSection } from '@/components/settings/PromptTemplatesSection';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
-import { parseRestoreTrust } from '@/lib/restoreTrust';
+import { TypesetDefaultsCard } from '@/components/settings/TypesetDefaultsCard';
+import { useSettingsData } from '@/components/settings/useSettingsData';
+import { WorkbenchPrefsCard } from '@/components/settings/WorkbenchPrefsCard';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { api } from '@/lib/tauri';
-import type {
-  AppInfo,
-  BackupEntry,
-  FontItem,
-  ModelPluginInfo,
-  PromptTemplateItem,
-  ProviderConfig,
-  SaveProviderInput,
-} from '@/lib/types';
+import type { AppInfo } from '@/lib/types';
+import { cn } from '@/lib/utils';
+
+type SettingsTab = 'typeset' | 'pipeline' | 'translation' | 'backup';
+
+const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'typeset', label: '排版与画布' },
+  { id: 'pipeline', label: '模型与流水线' },
+  { id: 'translation', label: '翻译与模板' },
+  { id: 'backup', label: '备份与日志' },
+];
 
 interface SettingsPageProps {
   appInfo: AppInfo | null;
@@ -24,267 +29,166 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPageProps) {
-  const [restoreEpoch, setRestoreEpoch] = useState(0);
-  const [trust, setTrust] = useState<{ filename: string; digest: string; preview: string } | null>(null);
-  const [models, setModels] = useState<ModelPluginInfo[]>([]);
-  const [fonts, setFonts] = useState<FontItem[]>([]);
-  const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [backups, setBackups] = useState<BackupEntry[]>([]);
-  const [templates, setTemplates] = useState<PromptTemplateItem[]>([]);
-  const [settingsMap, setSettingsMap] = useState<Record<string, unknown>>({});
+  const [tab, setTab] = useState<SettingsTab>('typeset');
+  const data = useSettingsData(onRefreshAll, onNotify);
 
-  const loadSettingsData = useCallback(async () => {
+  const openDir = async (kind: 'models' | 'fonts' | 'backups' | 'logs') => {
     try {
-      const [m, f, p, b, t, s] = await Promise.all([
-        api.scanModels(),
-        api.listFonts(),
-        api.listProviders(),
-        api.listBackups(),
-        api.listPromptTemplates(),
-        api.getSettingsMap(),
-      ]);
-      setModels(m);
-      setFonts(f);
-      setProviders(p);
-      setBackups(b);
-      setTemplates(t);
-      setSettingsMap(s);
+      await api.openAppSubdir(kind);
     } catch (err) {
       onNotify('error', String(err));
     }
-  }, [onNotify]);
-
-  useEffect(() => {
-    void loadSettingsData();
-  }, [loadSettingsData]);
-
-  const handleSaveProvider = async (input: SaveProviderInput): Promise<boolean> => {
-    try {
-      const next = await api.saveProvider(input);
-      setProviders(next);
-      onNotify('info', `已保存供应商「${input.name}」`);
-      return true;
-    } catch (err) {
-      onNotify('error', String(err));
-      return false;
-    }
-  };
-
-  const handleDeleteProvider = async (providerId: string) => {
-    try {
-      setProviders(await api.deleteProvider(providerId));
-      onNotify('info', `已删除供应商 ${providerId}`);
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  };
-
-  const handleDeleteSecret = async (providerId: string) => {
-    try {
-      await api.deleteProviderSecret(providerId);
-      setProviders(await api.listProviders());
-      onNotify('info', '已从系统凭据管理器清除该 API Key');
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  };
-
-  const handleCreateBackup = async (includeCache: boolean) => {
-    try {
-      const entry = await api.createBackup(includeCache);
-      setBackups(await api.listBackups());
-      onNotify('info', `整库备份成功：${entry.filename}`);
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  };
-
-  const handleRestoreBackup = async (filename: string, trusted: string | null = null) => {
-    try {
-      const res = await api.restoreBackup(filename, trusted);
-      setProviders([]);
-      setRestoreEpoch((v) => v + 1);
-      await onRefreshAll();
-      await loadSettingsData();
-      onNotify(res.warning ? 'error' : 'info', `${res.warning || '整库恢复完成。'} 请核对供应商端点。仅本机已授权的相同端点和看图权限可继续使用，其他请重新输入凭据并保存。`);
-    } catch (err) {
-      const message = String(err);
-      const request = parseRestoreTrust(message);
-      if (request) {
-        setTrust({ filename, ...request });
-      } else onNotify('error', message);
-    }
-  };
-
-  const handleDeleteBackup = async (filename: string) => {
-    try {
-      await api.deleteBackup(filename);
-      setBackups(await api.listBackups());
-      onNotify('info', `已删除备份 ${filename}`);
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  };
-
-  const handleSetSetting = async (key: string, value: unknown) => {
-    try {
-      await api.setSettingValue(key, value);
-      setSettingsMap((prev) => ({ ...prev, [key]: value }));
-      onNotify('info', `已更新设置项 ${key}`);
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  };
-
-  const handleCopyErrorLogs = async () => {
-    try {
-      const text = await api.getRecentErrorLogs(50);
-      if (!text.trim()) { onNotify('info', '当前暂无错误日志记录'); return; }
-      await navigator.clipboard.writeText(text);
-      onNotify('info', `已复制最近 ${text.trim().split('\n').length} 条错误日志（errors.jsonl）到剪贴板`);
-    } catch (err) {
-      onNotify('error', `复制日志失败，请直接打开日志目录读取 errors.jsonl: ${String(err)}`);
-    }
-  };
-
-  const handleClearErrorLogs = async () => {
-    try {
-      await api.clearErrorLogs();
-      onNotify('info', '已清空错误日志');
-    } catch (err) { onNotify('error', String(err)); }
   };
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-bold text-[var(--ink)]">设置</h1>
-        <p className="mt-1 text-sm text-[var(--ink-muted)]">
-          外置模型插件扫描、Windows 凭据管理、整库备份恢复与流水线默认配置。
-        </p>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-[var(--ink)]">设置</h1>
+          <p className="mt-1 text-sm text-[var(--ink-muted)]">
+            自动字体与画布偏好、外置模型扫描、翻译供应商及整库备份恢复。
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1">
+          {SETTINGS_TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={cn(
+                'rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer',
+                tab === item.id
+                  ? 'bg-[var(--accent)] text-white shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]',
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <ModelsSection key={`models-${restoreEpoch}`}
-        modelsDir={appInfo?.models_dir ?? ''}
-        vramBudgetNote={appInfo?.vram_budget_note}
-        cudaStatusMessage={appInfo?.cuda_status_message}
-        models={models}
-        activeModels={{
-          detector: String(settingsMap['model.active.detector'] ?? ''),
-          ocr: String(settingsMap['model.active.ocr'] ?? ''),
-          inpaint: String(settingsMap['model.active.inpaint'] ?? ''),
-          upscale: String(settingsMap['model.active.upscale'] ?? ''),
-        }}
-        onSelectActiveModel={(task, id) => void handleSetSetting(`model.active.${task}`, id)}
-        onSaveHttpSecret={async (mid, tok, task) => {
-          try {
-            await api.saveHttpPluginSecret(mid, tok, task);
-            setModels(await api.scanModels());
-            onNotify('info', `已保存插件 ${mid} 的凭据到 Windows 凭据管理器`);
-          } catch (err) {
-            onNotify('error', String(err));
-          }
-        }}
-        onDeleteHttpSecret={async (mid, task) => {
-          try {
-            await api.deleteHttpPluginSecret(mid, task);
-            setModels(await api.scanModels());
-            onNotify('info', `已清除插件 ${mid} 的凭据`);
-          } catch (err) {
-            onNotify('error', String(err));
-          }
-        }}
-        onRefresh={async () => {
-          try {
-            setModels(await api.scanModels());
-            onNotify('info', '已完成 models/ 目录扫描');
-          } catch (err) {
-            onNotify('error', String(err));
-          }
-        }}
-        onOpenDir={async () => {
-          try {
-            await api.openAppSubdir('models');
-          } catch (err) {
-            onNotify('error', String(err));
-          }
-        }}
-      />
+      {tab === 'typeset' && (
+        <div className="space-y-4">
+          <TypesetDefaultsCard settingsMap={data.settingsMap} fonts={data.fonts} onSetSetting={data.handleSetSetting} />
+          <WorkbenchPrefsCard settingsMap={data.settingsMap} onSetSetting={data.handleSetSetting} />
+          <FontsManageCard fontsDir={appInfo?.fonts_dir ?? ''} fonts={data.fonts} onOpenFontsDir={() => void openDir('fonts')} />
+        </div>
+      )}
 
-      <ProvidersSection key={restoreEpoch}
-        providers={providers}
-        activeProviderId={String(settingsMap['translation.active_provider_id'] ?? 'ollama-local')}
-        onSelectActiveProvider={(pid) => handleSetSetting('translation.active_provider_id', pid)}
-        onSaveProvider={handleSaveProvider}
-        onDeleteProvider={handleDeleteProvider}
-        onDeleteSecret={handleDeleteSecret}
-        onNotify={onNotify}
-      />
+      {tab === 'pipeline' && (
+        <div className="space-y-4">
+          <ModelsSection
+            key={`models-${data.restoreEpoch}`}
+            modelsDir={appInfo?.models_dir ?? ''}
+            vramBudgetNote={appInfo?.vram_budget_note}
+            cudaStatusMessage={appInfo?.cuda_status_message}
+            models={data.models}
+            activeModels={{
+              detector: String(data.settingsMap['model.active.detector'] ?? ''),
+              ocr: String(data.settingsMap['model.active.ocr'] ?? ''),
+              inpaint: String(data.settingsMap['model.active.inpaint'] ?? ''),
+              upscale: String(data.settingsMap['model.active.upscale'] ?? ''),
+            }}
+            onSelectActiveModel={(task, id) => void data.handleSetSetting(`model.active.${task}`, id)}
+            onSaveHttpSecret={async (mid, tok, task) => {
+              try {
+                await api.saveHttpPluginSecret(mid, tok, task);
+                data.setModels(await api.scanModels());
+                onNotify('info', `已保存插件 ${mid} 的凭据到 Windows 凭据管理器`);
+              } catch (err) {
+                onNotify('error', String(err));
+              }
+            }}
+            onDeleteHttpSecret={async (mid, task) => {
+              try {
+                await api.deleteHttpPluginSecret(mid, task);
+                data.setModels(await api.scanModels());
+                onNotify('info', `已清除插件 ${mid} 的凭据`);
+              } catch (err) {
+                onNotify('error', String(err));
+              }
+            }}
+            onRefresh={async () => {
+              try {
+                data.setModels(await api.scanModels());
+                onNotify('info', '已完成 models/ 目录扫描');
+              } catch (err) {
+                onNotify('error', String(err));
+              }
+            }}
+            onOpenDir={() => void openDir('models')}
+          />
+          <PipelineDefaultsCard settingsMap={data.settingsMap} onSetSetting={data.handleSetSetting} />
+        </div>
+      )}
+
+      {tab === 'translation' && (
+        <div className="space-y-4">
+          <ProvidersSection
+            key={data.restoreEpoch}
+            providers={data.providers}
+            activeProviderId={String(data.settingsMap['translation.active_provider_id'] ?? 'ollama-local')}
+            onSelectActiveProvider={(pid) => data.handleSetSetting('translation.active_provider_id', pid)}
+            onSaveProvider={data.handleSaveProvider}
+            onDeleteProvider={data.handleDeleteProvider}
+            onDeleteSecret={data.handleDeleteSecret}
+            onNotify={onNotify}
+          />
+          <PromptTemplatesSection
+            key={`templates-${data.restoreEpoch}`}
+            templates={data.templates}
+            onSaveTemplate={async (input) => {
+              try {
+                await api.upsertPromptTemplate(input);
+                data.setTemplates(await api.listPromptTemplates());
+                onNotify('info', `已保存模板「${input.name}」`);
+              } catch (err) {
+                onNotify('error', String(err));
+              }
+            }}
+            onDeleteTemplate={async (id) => {
+              try {
+                await api.deletePromptTemplate(id);
+                data.setTemplates(await api.listPromptTemplates());
+                onNotify('info', '已删除自定义模板');
+              } catch (err) {
+                onNotify('error', String(err));
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {tab === 'backup' && (
+        <BackupSection
+          dataRoot={appInfo?.data_root ?? ''}
+          isPortable={appInfo?.is_portable ?? false}
+          backupsDir={appInfo?.backups_dir ?? ''}
+          logsDir={appInfo?.logs_dir ?? ''}
+          backups={data.backups}
+          onCreateBackup={data.handleCreateBackup}
+          onRestoreBackup={data.handleRestoreBackup}
+          onDeleteBackup={data.handleDeleteBackup}
+          onOpenBackupsDir={() => void openDir('backups')}
+          onOpenLogsDir={() => void openDir('logs')}
+          onCopyErrorLogs={data.handleCopyErrorLogs}
+          onClearErrorLogs={data.handleClearErrorLogs}
+        />
+      )}
 
       <ConfirmDialog
-        open={trust !== null}
+        open={data.trust !== null}
         title="信任备份引用的文件来源并恢复？"
-        description={`仅在信任备份 ${trust?.filename ?? ''} 时继续。未知来源可能引用本机敏感文件，访问网络路径还可能向远端暴露身份信息。请核对以下来源。\n\n${trust?.preview ?? ''}`}
+        description={`仅在信任备份 ${data.trust?.filename ?? ''} 时继续。未知来源可能引用本机敏感文件，访问网络路径还可能向远端暴露身份信息。请核对以下来源。\n\n${data.trust?.preview ?? ''}`}
         destructive
         confirmLabel="信任这些来源并恢复"
-        onCancel={() => setTrust(null)}
+        onCancel={() => data.setTrust(null)}
         onConfirm={() => {
-          setTrust(null);
-          if (trust) void handleRestoreBackup(trust.filename, trust.digest);
-        }}
-      />
-
-      <BackupSection
-        dataRoot={appInfo?.data_root ?? ''}
-        isPortable={appInfo?.is_portable ?? false}
-        backupsDir={appInfo?.backups_dir ?? ''}
-        logsDir={appInfo?.logs_dir ?? ''}
-        backups={backups}
-        onCreateBackup={handleCreateBackup}
-        onRestoreBackup={handleRestoreBackup}
-        onDeleteBackup={handleDeleteBackup}
-        onOpenBackupsDir={async () => {
-          try { await api.openAppSubdir('backups'); } catch (err) { onNotify('error', String(err)); }
-        }}
-        onOpenLogsDir={async () => {
-          try { await api.openAppSubdir('logs'); } catch (err) { onNotify('error', String(err)); }
-        }}
-        onCopyErrorLogs={handleCopyErrorLogs}
-        onClearErrorLogs={handleClearErrorLogs}
-      />
-
-      <GeneralSection
-        settingsMap={settingsMap}
-        fontsDir={appInfo?.fonts_dir ?? ''}
-        fonts={fonts}
-        onSetSetting={handleSetSetting}
-        onOpenFontsDir={async () => {
-          try {
-            await api.openAppSubdir('fonts');
-          } catch (err) {
-            onNotify('error', String(err));
-          }
-        }}
-      />
-
-      <PromptTemplatesSection key={`templates-${restoreEpoch}`}
-        templates={templates}
-        onSaveTemplate={async (input) => {
-          try {
-            await api.upsertPromptTemplate(input);
-            setTemplates(await api.listPromptTemplates());
-            onNotify('info', `已保存模板「${input.name}」`);
-          } catch (err) {
-            onNotify('error', String(err));
-          }
-        }}
-        onDeleteTemplate={async (id) => {
-          try {
-            await api.deletePromptTemplate(id);
-            setTemplates(await api.listPromptTemplates());
-            onNotify('info', '已删除自定义模板');
-          } catch (err) {
-            onNotify('error', String(err));
-          }
+          const cur = data.trust;
+          data.setTrust(null);
+          if (cur) void data.handleRestoreBackup(cur.filename, cur.digest);
         }}
       />
     </div>

@@ -65,7 +65,7 @@ pub struct SavePromptTemplateInput {
     pub user_prompt: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PipelineProgressEvent {
     pub book_id: String,
     pub page_id: Option<String>,
@@ -73,6 +73,14 @@ pub struct PipelineProgressEvent {
     pub total_pages: usize,
     pub stage: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,4 +91,21 @@ pub struct PipelineRunSummary {
     pub failed: usize,
     pub skipped: usize,
     pub canceled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VramResidencyStatus {
+    pub visual_loaded: bool,
+    pub active_visual_slot: Option<String>,
+    pub local_llm_origins: Vec<String>,
+    pub idle_release_secs: u64,
+    pub remaining_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApplyTypesetScopeInput {
+    pub book_id: String,
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub override_manual: bool,
 }

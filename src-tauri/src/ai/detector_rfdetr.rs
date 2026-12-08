@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -7,6 +8,7 @@ use ndarray::Array4;
 use ort::session::Session;
 use ort::value::TensorRef;
 
+use crate::ai::detector_bbox::expand_region_bbox;
 use crate::ai::detector_post::{
     bundle_mask_rle, compute_vertical_tiles, mask_to_polygon_sized, mask_to_rle_sized,
     mask_to_rle_threshold, nms_candidates, sigmoid, sort_regions_reading_order, RawCandidate,
@@ -209,14 +211,26 @@ impl DetectorEngine for RfDetrDetector {
             })
         });
 
-        let mut regions = Vec::new();
-        for item in raw_all.into_iter().filter(|r| r.class_id <= 1) {
-            let is_sfx = item.class_id == 1;
-            let best_bubble = if is_sfx {
+        let text_items: Vec<RawCandidate> = raw_all.into_iter().filter(|r| r.class_id <= 1).collect();
+        let mut matched_bubbles: Vec<Option<(usize, &RawCandidate)>> = Vec::with_capacity(text_items.len());
+        let mut bubble_hits: HashMap<usize, usize> = HashMap::new();
+        for item in &text_items {
+            let best = if item.class_id == 1 {
                 None
             } else {
                 best_containing_bubble(&item.bbox, &bubbles, self.bubble_contain_ratio)
             };
+            if let Some((b_idx, _)) = best {
+                *bubble_hits.entry(b_idx).or_insert(0) += 1;
+            }
+            matched_bubbles.push(best);
+        }
+
+        let mut regions = Vec::new();
+        for (item, matched_b) in text_items.into_iter().zip(matched_bubbles.into_iter()) {
+            let is_sfx = item.class_id == 1;
+            let best_bubble = matched_b.map(|(_, b)| b);
+            let solo_in_bubble = matched_b.is_some_and(|(b_idx, _)| bubble_hits.get(&b_idx).copied().unwrap_or(0) == 1);
             let in_bubble = best_bubble.is_some();
             let cx = item.bbox[0] + item.bbox[2] * 0.5;
             let cy = item.bbox[1] + item.bbox[3] * 0.5;
@@ -239,9 +253,10 @@ impl DetectorEngine for RfDetrDetector {
                 })
             });
             let mask_rle = bundle_mask_rle(text_rle, bubble_rle);
+            let expanded_bbox = expand_region_bbox(item.bbox, best_bubble.map(|b| b.bbox), solo_in_bubble);
 
             regions.push(DetectedRegion {
-                bbox: item.bbox,
+                bbox: expanded_bbox,
                 polygon,
                 mask_rle,
                 panel_index,
@@ -260,17 +275,17 @@ fn best_containing_bubble<'a>(
     text_box: &[f32; 4],
     bubbles: &'a [RawCandidate],
     contain_ratio: f32,
-) -> Option<&'a RawCandidate> {
+) -> Option<(usize, &'a RawCandidate)> {
     let t_area = (text_box[2] * text_box[3]).max(1e-9);
     let (tx2, ty2) = (text_box[0] + text_box[2], text_box[1] + text_box[3]);
-    let mut best: Option<(f32, &RawCandidate)> = None;
-    for b in bubbles {
+    let mut best: Option<(f32, usize, &RawCandidate)> = None;
+    for (idx, b) in bubbles.iter().enumerate() {
         let inter = (tx2.min(b.bbox[0] + b.bbox[2]) - text_box[0].max(b.bbox[0])).max(0.0)
             * (ty2.min(b.bbox[1] + b.bbox[3]) - text_box[1].max(b.bbox[1])).max(0.0);
         let ratio = inter / t_area;
-        if ratio >= contain_ratio && best.is_none_or(|(br, _)| ratio > br) {
-            best = Some((ratio, b));
+        if ratio >= contain_ratio && best.is_none_or(|(br, _, _)| ratio > br) {
+            best = Some((ratio, idx, b));
         }
     }
-    best.map(|(_, b)| b)
+    best.map(|(_, idx, b)| (idx, b))
 }

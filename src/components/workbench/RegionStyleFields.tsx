@@ -1,4 +1,4 @@
-import { RotateCcw, X } from 'lucide-react';
+import { Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 
@@ -21,10 +21,18 @@ interface RegionStyleFieldsProps {
 }
 
 export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: RegionStyleFieldsProps) {
+  const stepFontSize = (delta: number) => {
+    onChange((s) => {
+      const base = s.fs.trim() ? Number(s.fs) : 24;
+      const next = Math.min(180, Math.max(8, (Number.isFinite(base) ? base : 24) + delta));
+      return { ...s, fs: String(Math.round(next)) };
+    });
+  };
+
   return (
     <div className="space-y-2.5">
       <div className="grid grid-cols-2 gap-2">
-        <label className="space-y-1">
+        <div className="space-y-1">
           <div className="flex items-center justify-between">
             <span className="text-[var(--ink-muted)]">字号(px)</span>
             <button
@@ -38,17 +46,26 @@ export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: 
               自动
             </button>
           </div>
-          <Input
-            type="number"
-            min={8}
-            max={180}
-            disabled={disabled}
-            value={draftStyle.fs}
-            placeholder="自动"
-            onChange={(e) => onChange((s) => ({ ...s, fs: e.target.value }))}
-            onBlur={onCommit}
-          />
-        </label>
+          <div className="flex items-center gap-1">
+            <Button size="icon" variant="outline" className="h-8 w-7 shrink-0" disabled={disabled} onClick={() => stepFontSize(-2)} title="字号 -2px">
+              <Minus className="h-3 w-3" />
+            </Button>
+            <Input
+              type="number"
+              min={8}
+              max={180}
+              disabled={disabled}
+              value={draftStyle.fs}
+              placeholder="自动"
+              onChange={(e) => onChange((s) => ({ ...s, fs: e.target.value }))}
+              onBlur={onCommit}
+              className="text-center"
+            />
+            <Button size="icon" variant="outline" className="h-8 w-7 shrink-0" disabled={disabled} onClick={() => stepFontSize(2)} title="字号 +2px">
+              <Plus className="h-3 w-3" />
+            </Button>
+          </div>
+        </div>
 
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">行高</span>
@@ -68,7 +85,7 @@ export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: 
           <span className="text-[var(--ink-muted)]">字距(em)</span>
           <Input
             type="number"
-            step={0.5}
+            step={0.05}
             min={-0.2}
             max={1}
             disabled={disabled}

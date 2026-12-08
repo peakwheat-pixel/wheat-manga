@@ -129,7 +129,7 @@ export function useRegionEdits({
     return drainRegionUpdates();
   };
 
-  const handleApplyStyleToPage = (styleSource: RegionItem) => edit(async (p, prev) => {
+  const handleApplyStyleToPage = (styleSource: RegionItem, includeFontSize = false) => edit(async (p, prev) => {
     const targetCount = prev.regions.filter((r) => !r.region_locked).length;
     if (targetCount === 0) {
       notify('info', '本页没有可同步的未锁定气泡');
@@ -141,7 +141,7 @@ export function useRegionEdits({
         : {
             ...r,
             font_family: styleSource.font_family,
-            font_size: styleSource.font_size,
+            font_size: includeFontSize ? styleSource.font_size : r.font_size,
             writing_mode: styleSource.writing_mode,
             text_align: styleSource.text_align,
             line_height: styleSource.line_height,
@@ -153,7 +153,9 @@ export function useRegionEdits({
           }
     ));
     const rows = await api.syncPageRegionsSnapshot(p.id, p.updated_at, nextRegions, prev.regions, prev.links, prev.links);
-    notify('info', `已将当前气泡样式同步到本页 ${targetCount} 个未锁定气泡`);
+    notify('info', includeFontSize
+      ? `已将样式（含字号）同步到本页 ${targetCount} 个未锁定气泡`
+      : `已将字体与样式同步到本页 ${targetCount} 个未锁定气泡（保留各自字号）`);
     return rows;
   });
 

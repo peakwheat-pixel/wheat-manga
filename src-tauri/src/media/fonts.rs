@@ -91,10 +91,15 @@ fn collect_dir_fonts(
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        let name = path
+        let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| filename.clone());
+        let name = if source == "system" {
+            crate::media::font_meta::read_font_family_name(&path).unwrap_or(stem)
+        } else {
+            stem
+        };
         let dedup_key = format!("{source}:{}", filename.to_ascii_lowercase());
         if !seen.insert(dedup_key) {
             continue;

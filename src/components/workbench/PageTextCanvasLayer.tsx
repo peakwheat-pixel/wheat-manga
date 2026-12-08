@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { drawPageRegionsOnCanvas, preloadRegionFonts } from '@/lib/textTypesetter';
+import { DEFAULT_TYPESET_POLICY, type TypesetPolicy } from '@/lib/typesetPolicy';
 import type { FontItem, RegionItem } from '@/lib/types';
 
 interface PageTextCanvasLayerProps {
@@ -8,6 +9,7 @@ interface PageTextCanvasLayerProps {
   pageH: number;
   fonts: FontItem[];
   visible: boolean;
+  typesetPolicy?: TypesetPolicy;
 }
 
 const MAX_CANVAS_PIXELS = 16_000_000;
@@ -19,6 +21,7 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
   pageH,
   fonts,
   visible,
+  typesetPolicy = DEFAULT_TYPESET_POLICY,
 }: PageTextCanvasLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [fontVer, setFontVer] = useState(0);
@@ -32,13 +35,13 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
   useEffect(() => {
     if (!visible || regions.length === 0) return;
     let alive = true;
-    void preloadRegionFonts(regions, fonts, false).then(() => {
+    void preloadRegionFonts(regions, fonts, false, typesetPolicy).then(() => {
       if (alive) setFontVer((v) => v + 1);
     });
     return () => {
       alive = false;
     };
-  }, [regions, fonts, visible]);
+  }, [regions, fonts, visible, typesetPolicy]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -48,8 +51,8 @@ export const PageTextCanvasLayer = memo(function PageTextCanvasLayer({
     ctx.setTransform(canvas.width / safeW, 0, 0, canvas.height / safeH, 0, 0);
     ctx.clearRect(0, 0, safeW, safeH);
     if (!visible || regions.length === 0) return;
-    drawPageRegionsOnCanvas(ctx, regions, safeW, safeH, fonts);
-  }, [regions, safeW, safeH, renderScale, fonts, visible, fontVer]);
+    drawPageRegionsOnCanvas(ctx, regions, safeW, safeH, fonts, undefined, typesetPolicy);
+  }, [regions, safeW, safeH, renderScale, fonts, visible, fontVer, typesetPolicy]);
 
   if (!visible || regions.length === 0) {
     return null;

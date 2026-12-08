@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PipelineMode, PipelineProgressEvent } from '@/lib/types';
+
+export type StepKey = 'detect' | 'ocr' | 'color' | 'glossary' | 'translate' | 'inpaint' | 'typeset' | 'save';
+
+export interface StepMetrics {
+  key: StepKey;
+  label: string;
+  completed: number;
+  inProgress: number;
+  failed: number;
+  total: number;
+  elapsedMs: number;
+}
+
+export interface FailedPageNote {
+  pageId: string;
+  stage: string;
+  message: string;
+}
+
+export interface PipelineProgressBoard {
+  active: boolean;
+  finished: boolean;
+  canceled: boolean;
+  mode: PipelineMode;
+  current: number;
+  total: number;
+  percent: number;
+  totalElapsedMs: number;
+  message: string;
+  steps: StepMetrics[];
+  failures: FailedPageNote[];
+}
+
+const STEP_LABELS: Record<StepKey, string> = {
+  detect: '文字检测',
+  ocr: '文字识别',
+  color: '颜色分析',
+  glossary: '术语提取',
+  translate: '文本翻译',
+  inpaint: '文字修复',
+  typeset: '排版渲染',
+  save: '保存结果',
+};
+
+function stepsForMode(mode: PipelineMode): StepKey[] {
+  switch (mode) {
+    case 'detect':
+      return ['detect', 'save'];
+    case 'ocr_translate':
+      return ['ocr', 'color', 'translate', 'save'];
+    case 'translate':
+      return ['translate', 'save'];
+    case 'inpaint':
+      return ['inpaint', 'save'];
+    case 'retypeset':
+      return ['typeset', 'save'];
+    case 'staggered':
+    case 'full':
+    default:
+      return ['detect', 'ocr', 'color', 'glossary', 'translate', 'inpaint', 'save'];
+  }
+}
+
+export function usePipelineProgress() {
+  const [board, setBoard] = useState<PipelineProgressBoard | null>(null);
+  const startedAtRef = useRef<number | null>(null);
+  const activeModeRef = useRef<PipelineMode>('full');
+  const activeStepPagesRef = useRef<Map<StepKey, Set<string>>>(new Map());
+  const doneStepPagesRef = useRef<Map<StepKey, Set<string>>>(new Map());
+  const failedStepPagesRef = useRef<Map<StepKey, Set<string>>>(new Map());
+  const stepElapsedRef = useRef<Map<StepKey, number>>(new Map());
+  const glossaryFlagRef = useRef<{ active: number; done: number; ms: number }>({ active: 0, done: 0, ms: 0 });
+  const failuresRef = useRef<FailedPageNote[]>([]);
+
+  const beginRun = useCallback((mode: PipelineMode, totalGuess = 0) => {
+    startedAtRef.current = Date.now();
+    activeModeRef.current = mode;
+    activeStepPagesRef.current.clear();
+    doneStepPagesRef.current.clear();
+    failedStepPagesRef.current.clear();
+    stepElapsedRef.current.clear();
+    glossaryFlagRef.current = { active: 0, done: 0, ms: 0 };
+    failuresRef.current = [];
+
+    const keys = stepsForMode(mode);
+    setBoard({
+      active: true,
+      finished: false,
+      canceled: false,
+      mode,
+      current: 0,
+      total: totalGuess,
+      percent: 0,
+      totalElapsedMs: 0,
+      message: '准备流水线任务…',
+      steps: keys.map((k) => ({ key: k, label: STEP_LABELS[k], completed: 0, inProgress: 0, failed: 0, total: totalGuess, elapsedMs: 0 })),
+      failures: [],
+    });
+  }, []);
+
+  const handleEvent = useCallback((ev: PipelineProgressEvent) => {
+    const mode = ((ev.mode as PipelineMode | null) ?? activeModeRef.current) || 'full';
+    activeModeRef.current = mode;
+    if (!startedAtRef.current) startedAtRef.current = Date.now();
+    const isEnd = ev.stage === 'finished' || ev.stage === 'canceled';
+    const total = Math.max(0, ev.total_pages);
+    const current = Math.max(0, Math.min(ev.page_index, total));
+
+    const sk = ev.step_key as StepKey | null | undefined;
+    const st = ev.step_status;
+    if (sk && sk in STEP_LABELS) {
+      if (sk === 'glossary') {
+        if (st === 'started') glossaryFlagRef.current.active = 1;
+        else if (st === 'done' || st === 'skipped') {
+          glossaryFlagRef.current = { active: 0, done: 1, ms: ev.step_elapsed_ms ?? glossaryFlagRef.current.ms };
+        }
+      } else {
+        const pid = ev.page_id ?? `idx-${current}`;
+        const actSet = activeStepPagesRef.current.get(sk) ?? new Set<string>();
+        const doneSet = doneStepPagesRef.current.get(sk) ?? new Set<string>();
+        const failSet = failedStepPagesRef.current.get(sk) ?? new Set<string>();
+        if (st === 'started') {
+          actSet.add(pid);
+        } else if (st === 'done' || st === 'skipped') {
+          actSet.delete(pid);
+          failSet.delete(pid);
+          doneSet.add(pid);
+        } else if (st === 'failed') {
+          actSet.delete(pid);
+          failSet.add(pid);
+          if (ev.page_id && !failuresRef.current.some((f) => f.pageId === ev.page_id && f.stage === sk)) {
+            failuresRef.current.push({ pageId: ev.page_id, stage: STEP_LABELS[sk], message: ev.message });
+          }
+        }
+        activeStepPagesRef.current.set(sk, actSet);
+        doneStepPagesRef.current.set(sk, doneSet);
+        failedStepPagesRef.current.set(sk, failSet);
+        if (typeof ev.step_elapsed_ms === 'number') {
+          stepElapsedRef.current.set(sk, (stepElapsedRef.current.get(sk) ?? 0) + ev.step_elapsed_ms);
+        }
+      }
+    }
+
+    const keys = stepsForMode(mode);
+    const steps: StepMetrics[] = keys.map((k) => {
+      if (k === 'glossary') {
+        const g = glossaryFlagRef.current;
+        return { key: k, label: STEP_LABELS[k], completed: g.done, inProgress: g.active, failed: 0, total: 1, elapsedMs: g.ms };
+      }
+      const completed = doneStepPagesRef.current.get(k)?.size ?? 0;
+      const inProgress = isEnd ? 0 : (activeStepPagesRef.current.get(k)?.size ?? 0);
+      const failed = failedStepPagesRef.current.get(k)?.size ?? 0;
+      return {
+        key: k,
+        label: STEP_LABELS[k],
+        completed,
+        inProgress,
+        failed,
+        total,
+        elapsedMs: stepElapsedRef.current.get(k) ?? 0,
+      };
+    });
+
+    const elapsed = startedAtRef.current ? Date.now() - startedAtRef.current : 0;
+    const donePages = steps.find((s) => s.key === 'save')?.completed ?? current;
+    const displayCurrent = isEnd ? total : Math.max(donePages, current > 0 ? current - 1 : 0);
+    const percent = total > 0 ? Math.min(100, Math.round(((isEnd ? total : Math.max(donePages, current)) / total) * 100)) : 0;
+
+    setBoard({
+      active: !isEnd,
+      finished: isEnd,
+      canceled: ev.stage === 'canceled',
+      mode,
+      current: displayCurrent,
+      total,
+      percent: isEnd ? 100 : percent,
+      totalElapsedMs: elapsed,
+      message: ev.message,
+      steps,
+      failures: [...failuresRef.current],
+    });
+  }, []);
+
+  const markStopped = useCallback(() => {
+    setBoard((cur) => (cur && cur.active ? { ...cur, active: false, finished: true } : cur));
+  }, []);
+
+  const dismiss = useCallback(() => setBoard(null), []);
+
+  useEffect(() => {
+    if (!board?.active) return;
+    const id = window.setInterval(() => {
+      const start = startedAtRef.current;
+      if (!start) return;
+      setBoard((cur) => (cur && cur.active ? { ...cur, totalElapsedMs: Date.now() - start } : cur));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [board?.active]);
+
+  return useMemo(() => ({ board, beginRun, handleEvent, markStopped, dismiss }), [board, beginRun, handleEvent, markStopped, dismiss]);
+}

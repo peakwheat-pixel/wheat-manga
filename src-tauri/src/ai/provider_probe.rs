@@ -9,7 +9,7 @@ use crate::ai::translate::LlmEndpointConfig;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::pipeline::region_ops::resolve_llm_config;
-use crate::security::credentials::{safe_http_error_summary, sanitize_remote_error};
+use crate::security::credentials::safe_http_error_summary;
 
 /// 解析供应商 `/models` 响应：优先匹配 OpenAI `data[].id`，兼容 Ollama `models[].name` / `models[].id`
 pub fn parse_provider_models_json(raw: &str) -> AppResult<Vec<String>> {
@@ -50,7 +50,7 @@ async fn load_provider_cfg(db: &Arc<DbManager>, provider_id: &str) -> AppResult<
 }
 
 async fn request_models_raw(cfg: &LlmEndpointConfig) -> AppResult<(StatusCode, String, u128)> {
-    let client = crate::security::endpoint::client()?;
+    let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;
     let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
     let mut req = client.get(&url).timeout(Duration::from_secs(15));
@@ -59,7 +59,10 @@ async fn request_models_raw(cfg: &LlmEndpointConfig) -> AppResult<(StatusCode, S
     }
     let started = Instant::now();
     let resp = req.send().await.map_err(|e| {
-        AppError::Channel(format!("连接供应商失败: {}", sanitize_remote_error(&e.without_url().to_string(), &secrets)))
+        AppError::Channel(format!(
+            "连接供应商失败: {}",
+            crate::security::endpoint::describe_reqwest_error(&e, &cfg.base_url, &secrets)
+        ))
     })?;
     let latency = started.elapsed().as_millis();
     let status = resp.status();
@@ -96,7 +99,7 @@ pub async fn probe_provider_connection(db: &Arc<DbManager>, provider_id: &str) -
         });
     }
     if matches!(status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) {
-        let client = crate::security::endpoint::client()?;
+        let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;
         let chat_url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
         let body = serde_json::json!({
             "model": cfg.model,
@@ -109,7 +112,10 @@ pub async fn probe_provider_connection(db: &Arc<DbManager>, provider_id: &str) -
         }
         let started = Instant::now();
         let resp = req.send().await.map_err(|e| {
-            AppError::Channel(format!("连接供应商失败: {}", sanitize_remote_error(&e.without_url().to_string(), &secrets)))
+            AppError::Channel(format!(
+                "连接供应商失败: {}",
+                crate::security::endpoint::describe_reqwest_error(&e, &cfg.base_url, &secrets)
+            ))
         })?;
         let chat_latency = started.elapsed().as_millis();
         let chat_status = resp.status();

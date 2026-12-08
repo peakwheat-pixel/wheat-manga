@@ -1,6 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use tauri::{AppHandle, Emitter};
 
@@ -14,6 +15,7 @@ use crate::db::repo_regions::list_page_regions;
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
+use crate::pipeline::step_progress::{elapsed_ms_since, make_step_event, mode_label, with_step_emitter, StepEmitFn};
 pub use crate::pipeline::region_ops::{
     ocr_single_region, re_inpaint_single_region, resolve_active_models,
     resolve_detector_conf_threshold, resolve_inpaint_strategy, resolve_llm_config,
@@ -31,13 +33,13 @@ pub struct BookPipelineParams<'a> {
     pub provider_id: Option<&'a str>,
 }
 
-/// 筛选需要进入流水线的页面（支持单页、指定页码范围不受 done 跳过限制、失败重试与整卷增量）
+/// 筛选需要进入流水线的页面（支持单页、指定页码、分步模式全量覆盖、失败重试与整卷增量）
 pub(crate) fn select_target_pages(
     all_pages: &[PageItem],
     only_page_id: Option<&str>,
     retry_failed_only: bool,
     page_indices: Option<&[usize]>,
-    _only_branch: Option<OnlyBranch>,
+    only_branch: Option<OnlyBranch>,
 ) -> (Vec<PageItem>, usize) {
     if let Some(pid) = only_page_id {
         let matched = all_pages.iter().filter(|p| p.id == pid).cloned().collect();
@@ -66,6 +68,10 @@ pub(crate) fn select_target_pages(
             .cloned()
             .collect();
         return (targets, 0);
+    }
+    // 显式分步模式（重新排版渲染/仅重译/仅消字/仅检测/OCR+翻译）整卷执行时不跳过 done 页面
+    if only_branch.is_some() {
+        return (all_pages.to_vec(), 0);
     }
     // 整卷批翻默认走增量语义：跳过已完成且底图未缺失的页，防止覆盖人工结果与重复算力浪费
     let mut targets = Vec::new();
@@ -118,7 +124,8 @@ pub async fn run_book_pages(
     }
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold) =
+    let pid_r = params.provider_id.map(str::to_string);
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold, base_url_opt) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
@@ -128,7 +135,8 @@ pub async fn run_book_pages(
             let act = resolve_active_models(&db_r);
             let dil_off = resolve_mask_dilate_offset(&db_r);
             let det_conf = resolve_detector_conf_threshold(&db_r);
-            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf))
+            let base_url = resolve_llm_config(&db_r, pid_r.as_deref()).ok().map(|c| c.base_url);
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf, base_url))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -139,7 +147,11 @@ pub async fn run_book_pages(
         params.page_indices,
         params.only_branch,
     );
-    let client = crate::security::endpoint::client()?;
+    let client = match base_url_opt.as_deref() {
+        Some(url) => crate::security::endpoint::client_for_url(url)?,
+        None => crate::security::endpoint::client()?,
+    };
+    let mode_str = mode_label(false, params.only_branch);
 
     let cfg = PageRunConfig {
         book: &book,
@@ -176,6 +188,8 @@ pub async fn run_book_pages(
             total_pages,
             stage: "running".to_string(),
             message: format!("正在处理第 {} 页 ({}/{})", page.page_index + 1, idx + 1, total_pages),
+            mode: Some(mode_str.to_string()),
+            ..Default::default()
         });
         if page.page_locked {
             skipped += 1;
@@ -203,11 +217,17 @@ pub async fn run_book_pages(
             cfg.only_branch
         };
         let page_cfg = PageRunConfig { only_branch: page_branch, ..cfg };
-        if !matches!(page_branch, Some(OnlyBranch::Detect | OnlyBranch::Inpaint | OnlyBranch::VisualOnly)) {
+        if !matches!(page_branch, Some(OnlyBranch::Detect | OnlyBranch::Inpaint | OnlyBranch::VisualOnly | OnlyBranch::Retypeset)) {
             ran_any_translate = true;
         }
         let ctx_slice: Vec<_> = window.iter().cloned().collect();
-        match run_single_page(db, page, &ctx_slice, &page_cfg).await {
+        let app_c = app.clone();
+        let bid_c = params.book_id.to_string();
+        let cur_idx = idx + 1;
+        let emitter: StepEmitFn = Arc::new(move |step_key, step_status, elapsed_ms, page_id, message| {
+            let _ = app_c.emit("pipeline:progress", make_step_event(&bid_c, mode_str, cur_idx, total_pages, step_key, step_status, elapsed_ms, page_id, message));
+        });
+        match with_step_emitter(emitter, run_single_page(db, page, &ctx_slice, &page_cfg)).await {
             Ok(lines) => {
                 succeeded += 1;
                 last_page_idx = Some(page.page_index);
@@ -231,11 +251,21 @@ pub async fn run_book_pages(
         }
     }
 
-    if params.only_page_id.is_none() {
-        crate::ai::vram_reclaim::finalize_book_resources(db, hub, params.provider_id, None, ran_any_translate).await;
-    } else {
-        hub.touch_activity();
+    let is_full_book = params.only_page_id.is_none() && params.page_indices.is_none_or(|v| v.is_empty());
+    if is_full_book && !canceled && ran_any_translate {
+        let g_started = Instant::now();
+        let extracted = crate::pipeline::auto_glossary::maybe_auto_extract_book_glossary(
+            db, &client, cfg.translation, params.book_id,
+            || {
+                let _ = app.emit("pipeline:progress", make_step_event(params.book_id, mode_str, total_pages, total_pages, "glossary", "started", None, None, "正在自动提取整卷专有名词术语表…"));
+            },
+        ).await;
+        if extracted.is_some() {
+            let _ = app.emit("pipeline:progress", make_step_event(params.book_id, mode_str, total_pages, total_pages, "glossary", "done", Some(elapsed_ms_since(g_started)), None, "术语提取完成"));
+        }
     }
+
+    crate::ai::vram_reclaim::finalize_book_resources(db, hub, params.provider_id, None, ran_any_translate).await;
 
     let _ = app.emit("pipeline:progress", PipelineProgressEvent {
         book_id: params.book_id.to_string(),
@@ -244,6 +274,8 @@ pub async fn run_book_pages(
         total_pages,
         stage: if canceled { "canceled" } else { "finished" }.to_string(),
         message: format!("流水线完成：成功 {succeeded}，失败 {failed}，跳过 {skipped}"),
+        mode: Some(mode_str.to_string()),
+        ..Default::default()
     });
 
     Ok(PipelineRunSummary { book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })

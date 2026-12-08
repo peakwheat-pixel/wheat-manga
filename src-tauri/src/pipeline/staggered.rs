@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use reqwest::Url;
 use tauri::{AppHandle, Emitter};
@@ -18,9 +19,11 @@ use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::orchestrator::{
     resolve_active_models, resolve_detector_conf_threshold, resolve_inpaint_strategy,
-    resolve_mask_dilate_offset, seed_window_from_preceding, select_target_pages, BookPipelineParams,
+    resolve_llm_config, resolve_mask_dilate_offset, seed_window_from_preceding, select_target_pages,
+    BookPipelineParams,
 };
-use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
+use crate::pipeline::page_runner::{OnlyBranch, PageRunConfig, TranslationSource};
+use crate::pipeline::step_progress::{elapsed_ms_since, make_step_event, run_page_streaming};
 
 fn resolved_loopback_target(translation: TranslationSource<'_>) -> Option<(String, Option<String>)> {
     let TranslationSource::Resolved(llm, _) = translation else {
@@ -62,7 +65,9 @@ where
 {
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold) =
+    let pid_r = params.provider_id.map(str::to_string);
+    let has_override = translation_override.is_some();
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold, stored_url) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
@@ -72,7 +77,8 @@ where
             let act = resolve_active_models(&db_r);
             let dil_off = resolve_mask_dilate_offset(&db_r);
             let det_conf = resolve_detector_conf_threshold(&db_r);
-            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf))
+            let url = (!has_override).then(|| resolve_llm_config(&db_r, pid_r.as_deref()).ok().map(|c| c.base_url)).flatten();
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf, url))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -84,7 +90,14 @@ where
         params.page_indices,
         None,
     );
-    let client = crate::security::endpoint::client()?;
+    let effective_url = match translation_override {
+        Some(TranslationSource::Resolved(llm, _)) => Some(llm.base_url.as_str()),
+        _ => stored_url.as_deref(),
+    };
+    let client = match effective_url {
+        Some(url) => crate::security::endpoint::client_for_url(url)?,
+        None => crate::security::endpoint::client()?,
+    };
     let translation = translation_override.unwrap_or(TranslationSource::Stored {
         provider_id: params.provider_id,
         template_id: params.template_id,
@@ -161,37 +174,30 @@ where
             total_pages,
             stage: "visual".to_string(),
             message: format!("错峰 1/2 · 视觉与擦除 第 {}/{} 页（第 {} 页）", idx + 1, total_pages, page.page_index + 1),
+            mode: Some("staggered".to_string()),
+            ..Default::default()
         });
         ran_any_visual = true;
         let inpaint_only = is_inpaint_only(page);
         let branch = if inpaint_only { OnlyBranch::Inpaint } else { OnlyBranch::VisualOnly };
         let visual_cfg = PageRunConfig { only_branch: Some(branch), ..cfg };
-        match run_single_page(db, page, &[], &visual_cfg).await {
+        match run_page_streaming(db, page, &[], &visual_cfg, params.book_id, idx + 1, total_pages, &mut emit).await {
             Ok(_) => {
                 if inpaint_only { succeeded += 1; } else { translate_queue.push(page.clone()); }
             }
             Err(e) => {
-                crate::logging::log_error(
-                    "staggered",
-                    "visual",
-                    &e.to_string(),
-                    serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }),
-                );
+                crate::logging::log_error("staggered", "visual", &e.to_string(),
+                    serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
                 failed += 1;
             }
         }
     }
 
-    // Step 2：仅当本轮使用过视觉模型或槽位未空时释放显存，再进入大模型翻译
-    if !canceled && cancel_flag.load(Ordering::Relaxed) {
-        canceled = true;
-    }
-    let mut released_before_translate = false;
+    if !canceled && cancel_flag.load(Ordering::Relaxed) { canceled = true; }
     let mut ran_any_translate = false;
     if !canceled && !translate_queue.is_empty() {
         if ran_any_visual || hub.has_loaded_slots() {
             hub.release_all();
-            released_before_translate = true;
             emit(PipelineProgressEvent {
                 book_id: params.book_id.to_string(),
                 page_id: None,
@@ -199,18 +205,29 @@ where
                 total_pages,
                 stage: "visual".to_string(),
                 message: "已释放本机视觉显存，切换至大模型翻译…".to_string(),
+                mode: Some("staggered".to_string()),
+                ..Default::default()
             });
         }
 
-        // Step 3：按页顺序维护 3-5 页滑动窗口上下文并批量纯翻译
+        let is_full_book = params.only_page_id.is_none() && params.page_indices.is_none_or(|v| v.is_empty());
+        if is_full_book {
+            let t_len = translate_queue.len();
+            let g_started = Instant::now();
+            let extracted = crate::pipeline::auto_glossary::maybe_auto_extract_book_glossary(
+                db, &client, translation, params.book_id,
+                || emit(make_step_event(params.book_id, "staggered", 0, t_len, "glossary", "started", None, None, "正在自动提取整卷专有名词术语表…")),
+            ).await;
+            if extracted.is_some() {
+                emit(make_step_event(params.book_id, "staggered", t_len, t_len, "glossary", "done", Some(elapsed_ms_since(g_started)), None, "术语提取完成"));
+            }
+        }
+
         let t_total = translate_queue.len();
         let mut window: VecDeque<TranslatePageContext> = VecDeque::with_capacity(4);
         let mut last_page_idx: Option<i64> = None;
         for (t_idx, page) in translate_queue.iter().enumerate() {
-            if cancel_flag.load(Ordering::Relaxed) {
-                canceled = true;
-                break;
-            }
+            if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
             emit(PipelineProgressEvent {
                 book_id: params.book_id.to_string(),
                 page_id: Some(page.id.clone()),
@@ -218,6 +235,8 @@ where
                 total_pages: t_total,
                 stage: "translate".to_string(),
                 message: format!("错峰 2/2 · 大模型翻译 第 {}/{} 页（第 {} 页）", t_idx + 1, t_total, page.page_index + 1),
+                mode: Some("staggered".to_string()),
+                ..Default::default()
             });
             let is_contiguous = last_page_idx == Some(page.page_index - 1);
             if !is_contiguous || window.is_empty() {
@@ -229,7 +248,7 @@ where
             let ctx_slice: Vec<_> = window.iter().cloned().collect();
             let tr_cfg = PageRunConfig { only_branch: Some(OnlyBranch::Translate), ..cfg };
             ran_any_translate = true;
-            match run_single_page(db, page, &ctx_slice, &tr_cfg).await {
+            match run_page_streaming(db, page, &ctx_slice, &tr_cfg, params.book_id, t_idx + 1, t_total, &mut emit).await {
                 Ok(lines) => {
                     succeeded += 1;
                     last_page_idx = Some(page.page_index);
@@ -242,30 +261,22 @@ where
                     }
                 }
                 Err(e) => {
-                    crate::logging::log_error(
-                        "staggered",
-                        "translate",
-                        &e.to_string(),
-                        serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }),
-                    );
+                    crate::logging::log_error("staggered", "translate", &e.to_string(),
+                        serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
                     failed += 1;
                 }
             }
         }
     }
 
-    if params.only_page_id.is_none() {
-        finalize_book_resources(
-            db,
-            hub,
-            params.provider_id,
-            resolved_loopback_target(translation),
-            ran_any_translate,
-        )
-        .await;
-    } else if !released_before_translate {
-        hub.touch_activity();
-    }
+    finalize_book_resources(
+        db,
+        hub,
+        params.provider_id,
+        resolved_loopback_target(translation),
+        ran_any_translate,
+    )
+    .await;
 
     emit(PipelineProgressEvent {
         book_id: params.book_id.to_string(),
@@ -274,6 +285,8 @@ where
         total_pages,
         stage: if canceled { "canceled" } else { "finished" }.to_string(),
         message: format!("流水线完成：成功 {succeeded}，失败 {failed}，跳过 {skipped}"),
+        mode: Some("staggered".to_string()),
+        ..Default::default()
     });
     Ok(PipelineRunSummary { book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })
 }

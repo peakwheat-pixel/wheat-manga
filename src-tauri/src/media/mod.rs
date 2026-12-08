@@ -1,3 +1,4 @@
+pub mod font_meta;
 pub mod fonts;
 pub mod importer;
 pub mod importer_pdf;

@@ -4,6 +4,7 @@ import { ExportBookModal } from '@/components/export/ExportBookModal';
 import { ReaderPageView } from '@/components/reader/ReaderPageView';
 import { ReaderToolbar } from '@/components/reader/ReaderToolbar';
 import { useReaderState } from '@/components/reader/useReaderState';
+import { WorkbenchShortcutsDialog } from '@/components/workbench/WorkbenchShortcutsDialog';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input, Select } from '@/components/ui/Input';
@@ -31,6 +32,7 @@ export function ReaderPage({
   const st = useReaderState(selectedBookId, onNotify);
   const [pinKind, setPinKind] = useState<IssueKind>('typeset');
   const [pinNote, setPinNote] = useState('');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
 
   useEffect(() => {
@@ -90,6 +92,7 @@ export function ReaderPage({
           onToggleImmersive={() => st.setImmersive(true)}
           onOpenWorkbenchPage={() => onOpenWorkbenchAtPage(activeBook.id, st.pageIdx)}
           onOpenExport={() => st.setExportOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
         />
       ) : (
         <div className="absolute top-3 right-5 z-20 flex items-center gap-2 rounded-lg bg-slate-900/80 px-3 py-1.5 text-xs text-white shadow backdrop-blur-xs">
@@ -144,6 +147,7 @@ export function ReaderPage({
         regionsMap={st.regionsMap}
         issues={st.issues}
         fonts={st.fonts}
+        typesetPolicy={st.typesetPolicy}
         showTranslated={st.showTranslated}
         pinMode={st.pinMode}
         onEnsureRegions={st.ensurePageRegions}
@@ -157,6 +161,8 @@ export function ReaderPage({
         onClose={() => st.setExportOpen(false)}
         onNotify={onNotify}
       />
+
+      <WorkbenchShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

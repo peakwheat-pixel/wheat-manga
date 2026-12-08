@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { clampPageIndex, stepSpreadIndex } from '@/lib/readerLayout';
 import { api } from '@/lib/tauri';
+import { DEFAULT_TYPESET_POLICY, parseTypesetPolicy, type TypesetPolicy } from '@/lib/typesetPolicy';
 import type { ChapterSummary, FontItem, IssueKind, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
 
 function parseBookmarks(jsonStr: string): number[] {
@@ -22,6 +23,7 @@ export function useReaderState(
   const [chapters, setChapters] = useState<ChapterSummary[]>([]);
   const [state, setState] = useState<ReadingStateItem | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>([]);
+  const [typesetPolicy, setTypesetPolicy] = useState<TypesetPolicy>(DEFAULT_TYPESET_POLICY);
   const [issues, setIssues] = useState<IssueMarkerItem[]>([]);
   const [regionsMap, setRegionsMap] = useState<Record<string, RegionItem[]>>({});
   const [showTranslated, setShowTranslated] = useState(true);
@@ -39,8 +41,9 @@ export function useReaderState(
   activeBookRef.current = selectedBookId;
 
   useEffect(() => {
-    void api.listFonts().then((list) => {
+    void Promise.all([api.listFonts(), api.getSettingsMap().catch(() => null)]).then(([list, settings]) => {
       setFonts(list);
+      setTypesetPolicy(parseTypesetPolicy(settings));
       list.filter((f) => f.source === 'custom').slice(0, 12).forEach((f) => {
         void ensureCustomFontLoaded(f).catch(() => undefined);
       });
@@ -208,7 +211,7 @@ export function useReaderState(
   }, [pages.length, saveState]);
 
   return {
-    pages, chapters, state, fonts, issues, regionsMap, pageIdx, bookmarks,
+    pages, chapters, state, fonts, typesetPolicy, issues, regionsMap, pageIdx, bookmarks,
     showTranslated, immersive, coverSingle, jumpTarget, pinMode, pendingPin, exportOpen,
     setShowTranslated, setImmersive, setCoverSingle, setPinMode, setPendingPin, setExportOpen,
     saveState, ensurePageRegions, toggleBookmark, stepPage, jumpToPage, submitPinIssue,

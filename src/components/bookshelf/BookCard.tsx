@@ -121,7 +121,7 @@ export function BookCard({
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
             <span>已完成 {donePages} / {totalPages} 页</span>
-            <span className="font-mono">{progressPct}%</span>
+            <span className="font-mono tabular-nums">{progressPct}%</span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
             <div
@@ -134,31 +134,32 @@ export function BookCard({
           </div>
         </div>
 
-        <div className="mt-auto flex items-center justify-between gap-1 border-t border-[var(--border)] pt-2.5">
-          <div className="flex gap-1">
-            <Button size="sm" variant="primary" onClick={() => onOpenWorkbench(book.id)}>
-              <Sparkles className="h-3.5 w-3.5" />
+        <div className="mt-auto flex items-center justify-between gap-1.5 border-t border-[var(--border)] pt-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Button size="sm" variant="primary" className="h-8 px-2.5 whitespace-nowrap" onClick={() => onOpenWorkbench(book.id)}>
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
               工作台
             </Button>
-            <Button size="sm" variant="outline" onClick={() => onOpenReader(book.id)}>
-              <BookOpen className="h-3.5 w-3.5" />
+            <Button size="sm" variant="outline" className="h-8 px-2.5 whitespace-nowrap" onClick={() => onOpenReader(book.id)}>
+              <BookOpen className="h-3.5 w-3.5 shrink-0" />
               阅读
             </Button>
           </div>
-          <div className="flex gap-0.5">
-            <Button size="icon" variant="ghost" title="详情与章节" onClick={() => onOpenDetail(book)}>
-              <FolderOpen className="h-4 w-4" />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button size="icon" variant="ghost" className="h-7 w-7" title="详情与章节" onClick={() => onOpenDetail(book)}>
+              <FolderOpen className="h-3.5 w-3.5" />
             </Button>
-            <Button size="icon" variant="ghost" title="编辑信息" onClick={() => onEditBook(book)}>
-              <Pencil className="h-4 w-4" />
+            <Button size="icon" variant="ghost" className="h-7 w-7" title="编辑信息" onClick={() => onEditBook(book)}>
+              <Pencil className="h-3.5 w-3.5" />
             </Button>
             <Button
               size="icon"
               variant="ghost"
+              className="h-7 w-7"
               title="从书架移除（不删除磁盘原文件）"
               onClick={() => onRequestDelete(book)}
             >
-              <Trash2 className="h-4 w-4 text-[var(--danger)]" />
+              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
             </Button>
           </div>
         </div>

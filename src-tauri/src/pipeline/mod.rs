@@ -1,3 +1,4 @@
+pub mod auto_glossary;
 pub mod brush_inpaint;
 pub mod brush_ops;
 pub mod inpaint_crop;
@@ -9,5 +10,7 @@ pub mod page_stages;
 pub mod region_ocr;
 pub mod region_ops;
 mod retry;
+pub mod retypeset;
 pub mod staggered;
+pub mod step_progress;
 pub mod vlm_overlay;

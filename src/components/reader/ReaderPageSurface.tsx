@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
 import { nmPageCleanUrl, nmPageRawUrl } from '@/lib/tauri';
+import type { TypesetPolicy } from '@/lib/typesetPolicy';
 import type { FontItem, IssueMarkerItem, PageItem, RegionItem } from '@/lib/types';
 
 interface ReaderPageSurfaceProps {
@@ -8,6 +9,7 @@ interface ReaderPageSurfaceProps {
   regions: RegionItem[];
   issues: IssueMarkerItem[];
   fonts: FontItem[];
+  typesetPolicy?: TypesetPolicy;
   showTranslated: boolean;
   pinMode: boolean;
   lazyRegions?: boolean;
@@ -18,7 +20,7 @@ interface ReaderPageSurfaceProps {
 }
 
 export const ReaderPageSurface = memo(function ReaderPageSurface({
-  page, regions, issues, fonts, showTranslated, pinMode, lazyRegions = false, className, onVisible, onImageLayout, onPinAt,
+  page, regions, issues, fonts, typesetPolicy, showTranslated, pinMode, lazyRegions = false, className, onVisible, onImageLayout, onPinAt,
 }: ReaderPageSurfaceProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [nat, setNat] = useState({ w: page.width || 800, h: page.height || 1200 });
@@ -102,7 +104,7 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
           style={{ width: natW, height: natH, transform: `scale(${scale})`, transformOrigin: '0 0' }}
           className="pointer-events-none absolute top-0 left-0"
         >
-          <PageTextCanvasLayer regions={regions} pageW={natW} pageH={natH} fonts={fonts} visible />
+          <PageTextCanvasLayer regions={regions} pageW={natW} pageH={natH} fonts={fonts} typesetPolicy={typesetPolicy} visible />
         </div>
       )}
       {issues.filter((m) => m.state === 'open' && m.pos_x !== null && m.pos_y !== null).map((m, idx) => (

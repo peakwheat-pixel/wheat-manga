@@ -1,22 +1,22 @@
 import { useEffect, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
-import { IssueMarkersPanel } from '@/components/workbench/IssueMarkersPanel';
-import { RegionInspector } from '@/components/workbench/RegionInspector';
-import { RegionListPanel } from '@/components/workbench/RegionListPanel';
+import { nudgeRegionBox } from '@/components/workbench/canvasGeometry';
+import { focusTranslationTextarea } from '@/components/workbench/focusTranslationInput';
 import { useWorkbenchShortcuts } from '@/components/workbench/useWorkbenchShortcuts';
+import { useWorkbenchSidePanels } from '@/components/workbench/useWorkbenchSidePanels';
 import { useWorkbenchState } from '@/components/workbench/useWorkbenchState';
 import { WorkbenchCanvas } from '@/components/workbench/WorkbenchCanvas';
 import { WorkbenchModals } from '@/components/workbench/WorkbenchModals';
 import { WorkbenchPageList } from '@/components/workbench/WorkbenchPageList';
+import { WorkbenchRightPanel } from '@/components/workbench/WorkbenchRightPanel';
 import { WorkbenchToolbar } from '@/components/workbench/WorkbenchToolbar';
 import { exportSinglePagePng } from '@/lib/exportSinglePagePng';
 import { parsePageRange } from '@/lib/pageRange';
-import { currentActivity, setActivity, whenIdle } from '@/lib/workbenchActivity';
 import { api } from '@/lib/tauri';
 import type { BookSummary } from '@/lib/types';
+import { currentActivity, setActivity, whenIdle } from '@/lib/workbenchActivity';
 
 interface WorkbenchPageProps {
   books: BookSummary[];
@@ -38,6 +38,7 @@ export function WorkbenchPage({
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [hasHttpInpaint, setHasHttpInpaint] = useState(false);
+  const { leftCollapsed, rightCollapsed, setRightCollapsed, toggleLeft, toggleRight } = useWorkbenchSidePanels();
   const st = useWorkbenchState(selectedBookId, onNotify);
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
 
@@ -53,6 +54,12 @@ export function WorkbenchPage({
     onConsumeTargetPage?.();
   }, [targetPage?.seq, selectedBookId, st.pages.length, onConsumeTargetPage]);
 
+  const focusInspectorEditor = () => {
+    if (rightCollapsed) setRightCollapsed(false);
+    st.setRightTab('inspector');
+    focusTranslationTextarea(false);
+  };
+
   useWorkbenchShortcuts({
     enabled: !!activeBook,
     pageLocked: st.activePage?.page_locked ?? false,
@@ -60,6 +67,14 @@ export function WorkbenchPage({
     onStepPage: st.stepPage,
     onStepRegion: st.stepRegion,
     onFlushInspector: st.flushInspector,
+    onFocusTranslation: focusInspectorEditor,
+    onNudgeSelected: (dx, dy) => {
+      if (st.selectedRegionIds.length !== 1) return;
+      const target = st.regions.find((r) => r.id === st.selectedRegionIds[0]);
+      if (!target || target.region_locked) return;
+      const [bx, by, bw, bh] = nudgeRegionBox([target.bbox_x, target.bbox_y, target.bbox_w, target.bbox_h], dx, dy);
+      void st.handleUpdateRegion({ ...target, bbox_x: bx, bbox_y: by, bbox_w: bw, bbox_h: bh, manual_edited: true });
+    },
     onToolModeChange: st.setToolMode,
     onToggleViewMode: () => st.setViewMode((m) => (m === 'clean' ? 'raw' : 'clean')),
   });
@@ -107,79 +122,108 @@ export function WorkbenchPage({
     regionJob(rid, () => api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined),
       async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框重译');
 
+  const handleTestProvider = () => st.providerId && void api.testProviderConnection(st.providerId).then((m) => onNotify('info', m)).catch((e) => onNotify('error', String(e)));
+  const handleInspectLogs = () => void api.openAppSubdir('logs').catch((e) => onNotify('error', String(e)));
+  const handleReleaseVram = () => void api.releaseVram(st.providerId || undefined)
+    .then((m) => { void st.refreshVramStatus(); onNotify('info', m || '已释放显存与内存缓存'); }).catch((e) => onNotify('error', String(e)));
+  const handleExportPng = (page: typeof st.pages[number]) => {
+    void (async () => {
+      await st.flushInspector();
+      const regs = st.activePage?.id === page.id ? st.displayRegions : await api.listPageRegions(page.id);
+      const saved = await exportSinglePagePng(activeBook.title, page, regs, st.fonts, st.typesetPolicy);
+      if (saved) onNotify('info', `已导出第 ${page.page_index + 1} 页 PNG：${saved}`);
+    })().catch((err) => onNotify('error', String(err)));
+  };
+
+  const gridColsClass = leftCollapsed && rightCollapsed
+    ? 'lg:grid-cols-[1fr]'
+    : leftCollapsed ? 'lg:grid-cols-[1fr_340px]' : rightCollapsed ? 'lg:grid-cols-[200px_1fr]' : 'lg:grid-cols-[200px_1fr_340px]';
+
   return (
-    <div className="flex h-full flex-col gap-3">
+    <div className="flex h-full flex-col gap-2">
       <WorkbenchToolbar
         title={activeBook.title} isQuickWorkspace={activeBook.is_quick_workspace}
-        progressText={st.progressText} pipelineProgress={st.pipelineProgress}
+        progressText={st.progressText} progressBoard={st.progressBoard} pages={st.pages} vramStatus={st.vramStatus}
         templates={st.templates} providers={st.providers} templateId={st.templateId} providerId={st.providerId}
         pipelineMode={st.pipelineMode} pageRangeText={st.pageRangeText} pageRangeError={parsedRange.error}
         hasActivePage={st.activePage !== null} pageIndex={st.activePageIdx} pageCount={st.pages.length}
         regionCount={st.regions.length} pageLocked={st.activePage?.page_locked ?? false}
         running={st.running} toolMode={st.toolMode} brushRadiusNorm={st.brushRadiusNorm}
         canUndo={st.canUndo && !st.blocked} canRedo={st.canRedo && !st.blocked} selectedCount={st.selectedRegionIds.length}
+        leftCollapsed={leftCollapsed} rightCollapsed={rightCollapsed}
+        onToggleLeft={toggleLeft} onToggleRight={toggleRight}
         onToolModeChange={st.setToolMode} onBrushRadiusChange={st.setBrushRadiusNorm}
         onUndo={() => void st.handleUndoRedo('undo')} onRedo={() => void st.handleUndoRedo('redo')}
         onMergeSelected={() => void st.handleMergeSelected()} onTogglePageLock={() => void st.handleTogglePageLock()}
         onPrevPage={() => st.stepPage(-1)} onNextPage={() => st.stepPage(1)}
         onPrevRegion={() => void st.stepRegion(-1)} onNextRegion={() => void st.stepRegion(1)}
-        onOpenShortcuts={() => setShortcutsOpen(true)} onTemplateChange={st.setTemplateId} onProviderChange={st.setProviderId}
+        onOpenShortcuts={() => setShortcutsOpen(true)} onTemplateChange={st.setTemplateId} onProviderChange={st.handleProviderChange}
         onPipelineModeChange={st.setPipelineMode} onPageRangeChange={st.setPageRangeText}
         onRunBook={() => {
           if (parsedRange.error) { onNotify('error', parsedRange.error); return; }
-          void st.runPipeline(() => api.runBookPipeline(
-            activeBook.id, st.templateId || undefined, st.providerId || undefined, st.pipelineMode, parsedRange.indices,
-          ));
+          void st.runPipeline(() => api.runBookPipeline(activeBook.id, st.templateId || undefined, st.providerId || undefined, st.pipelineMode, parsedRange.indices), st.pipelineMode, parsedRange.indices?.length ?? st.pages.length);
         }}
-        onRunPage={() => st.activePage && void st.runPipeline(() => api.runPagePipeline(
-          activeBook.id, st.activePage!.id, st.templateId || undefined, st.providerId || undefined, st.pipelineMode,
-        ))}
-        onRetryFailed={() => void st.runPipeline(() => api.retryFailedPages(activeBook.id, st.templateId || undefined, st.providerId || undefined))}
-        onCancel={() => void api.cancelPipeline()}
-        onOpenGlossary={() => setGlossaryOpen(true)} onOpenTextExchange={() => setTextExchangeOpen(true)} onOpenExport={() => setExportOpen(true)}
-        onReleaseVram={() =>
-          void api
-            .releaseVram(st.providerId || undefined)
-            .then((msg) => onNotify('info', msg || '已释放显存与内存缓存'))
-            .catch((err) => onNotify('error', String(err)))
-        }
+        onRunPage={() => st.activePage && void st.runPipeline(() => api.runPagePipeline(activeBook.id, st.activePage!.id, st.templateId || undefined, st.providerId || undefined, st.pipelineMode), st.pipelineMode, 1)}
+        onRetryFailed={() => void st.runPipeline(() => api.retryFailedPages(activeBook.id, st.templateId || undefined, st.providerId || undefined), 'full')}
+        onCancel={() => void api.cancelPipeline()} onOpenGlossary={() => setGlossaryOpen(true)}
+        onOpenTextExchange={() => setTextExchangeOpen(true)} onOpenExport={() => setExportOpen(true)}
+        onReleaseVram={handleReleaseVram} onDismissProgress={st.dismissProgress} onJumpToPageId={st.jumpToPageId}
         onPromoteQuick={() => setPromoteOpen(true)} onResetQuick={() => setResetConfirmOpen(true)}
       />
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[210px_1fr_340px]">
-        <WorkbenchPageList
-          pages={st.pages} chapters={st.chapters} activePageIdx={st.activePageIdx}
-          openIssueCountByPage={openIssueCountByPage} onSelectPage={st.setActivePageIdx}
-          onRevealPageSource={(pid) => void api.revealBookSource(activeBook.id, pid).catch((err) => onNotify('error', String(err)))}
-        />
+      <div className={`grid min-h-0 flex-1 grid-cols-1 gap-2.5 ${gridColsClass}`}>
+        {!leftCollapsed && (
+          <WorkbenchPageList
+            pages={st.pages} chapters={st.chapters} activePageIdx={st.activePageIdx} running={st.blocked}
+            openIssueCountByPage={openIssueCountByPage} onSelectPage={st.setActivePageIdx}
+            onRunPageMode={(page, mode) => void st.runPipeline(
+              () => api.runPagePipeline(activeBook.id, page.id, st.templateId || undefined, st.providerId || undefined, mode),
+              mode,
+              1,
+            )}
+            onTogglePageLock={(page) => void st.togglePageLockFor(page)}
+            onExportPagePng={handleExportPng}
+            onRevealPageSource={(pid) => void api.revealBookSource(activeBook.id, pid).catch((err) => onNotify('error', String(err)))}
+          />
+        )}
 
         <WorkbenchCanvas
           key={st.activePage?.id} activePage={st.activePage} regions={st.displayRegions}
-          pageIssues={pageIssues} fonts={st.fonts} viewMode={st.viewMode} toolMode={st.toolMode}
+          pageIssues={pageIssues} fonts={st.fonts} typesetPolicy={st.typesetPolicy}
+          viewMode={st.viewMode} compareMode={st.compareMode}
+          showText={st.showText} showBoxes={st.showBoxes} showIssues={st.showIssues}
+          toolMode={st.toolMode}
           brushRadiusNorm={st.brushRadiusNorm} selectedRegionIds={st.selectedRegionIds}
           focusedIssueId={st.focusedIssueId} focusPoint={st.focusPoint} running={st.blocked}
-          onViewModeChange={st.setViewMode} onBrushRadiusChange={st.setBrushRadiusNorm}
+          onViewModeChange={st.setViewMode} onCompareModeChange={st.setCompareMode}
+          onToggleShowText={st.toggleShowText} onToggleShowBoxes={st.toggleShowBoxes}
+          onToggleShowIssues={st.toggleShowIssues} onChangeFontSizeOffset={st.setFontSizeOffset}
+          onResetFontSizeOffset={st.resetFontSizeOffset} onChangeBoxPaddingPx={st.setBoxPaddingPx}
+          onResetBoxPaddingPx={st.resetBoxPaddingPx} onBrushRadiusChange={st.setBrushRadiusNorm}
+          onTestProvider={handleTestProvider} onInspectLogs={handleInspectLogs}
           onSelectRegions={(ids) => {
             st.setSelectedRegionIds(ids);
             if (ids.length === 1 && st.rightTab === 'issues') st.setRightTab('inspector');
           }}
+          onEditRegionText={() => focusInspectorEditor()}
           onCommitRegionBox={(id, [x, y, w, h]) => {
             const r = st.regions.find((item) => item.id === id);
             if (r) void st.handleUpdateRegion({ ...r, bbox_x: x, bbox_y: y, bbox_w: w, bbox_h: h, manual_edited: true });
           }}
           onCreateRegionBox={(box) => void st.handleCreateRegionBox(box)}
           onCommitBrushStroke={(pts, radius) => void st.handleCommitBrushStroke(pts, radius)}
-          onExportCurrentPng={() => {
-            if (!st.activePage) return;
-            void st.flushInspector().then(() => exportSinglePagePng(activeBook.title, st.activePage!, st.displayRegions, st.fonts))
-              .then((saved) => saved && onNotify('info', `已导出当前页 PNG：${saved}`))
-              .catch((err) => onNotify('error', String(err)));
-          }}
+          onExportCurrentPng={() => st.activePage && handleExportPng(st.activePage)}
           onPinIssueAt={(posX, posY, regionId) => {
-            st.setPendingIssuePin({ posX, posY, regionId }); st.setRightTab('issues');
+            st.setPendingIssuePin({ posX, posY, regionId });
+            if (rightCollapsed) setRightCollapsed(false);
+            st.setRightTab('issues');
             onNotify('info', '已拾取画布坐标，请在右侧问题面板填写备注并确认');
           }}
-          onFocusIssue={(issue) => { st.handleJumpToIssue(issue); st.setRightTab('issues'); }}
+          onFocusIssue={(issue) => {
+            st.handleJumpToIssue(issue);
+            if (rightCollapsed) setRightCollapsed(false);
+            st.setRightTab('issues');
+          }}
           onRevealSource={(pid) => void api.revealBookSource(activeBook.id, pid).catch((err) => onNotify('error', String(err)))}
           onReInpaintMissingPage={(pid) => void st.runPipeline(() => api.runPagePipeline(
             activeBook.id, pid, st.templateId || undefined, st.providerId || undefined, 'inpaint',
@@ -192,45 +236,32 @@ export function WorkbenchPage({
           onDeleteRegions={(ids) => void st.handleDeleteRegions(ids)}
         />
 
-        <Card className="flex flex-col overflow-hidden">
-          <div className="flex items-center gap-1 border-b border-[var(--border)] px-2 py-1.5">
-            {([['inspector', '精修属性'], ['list', `气泡 (${st.regions.length})`], ['issues', `问题 (${st.issues.filter((i) => i.state === 'open').length})`]] as const)
-              .map(([key, label]) => (
-                <Button key={key} size="sm" variant={st.rightTab === key ? 'primary' : 'ghost'} onClick={() => st.setRightTab(key)}>{label}</Button>
-              ))}
-          </div>
-          {st.rightTab === 'inspector' && (
-            <RegionInspector
-              regions={st.regions} selectedIds={st.selectedRegionIds} fonts={st.fonts}
-              pageLocked={st.activePage?.page_locked ?? false} running={st.blocked} busyRegionId={st.busyRegionId}
-              onUpdateRegion={(next) => st.handleUpdateRegion(next)} onLivePreviewChange={st.setLiveRegionOverride}
-              registerFlush={st.registerInspectorFlush} onApplyStyleToPage={(r) => st.handleApplyStyleToPage(r)}
-              onSmartBreak={(rid) => void st.handleSmartBreak(rid, false)} onStripBreaks={(rid) => void st.handleSmartBreak(rid, true)}
-              onReInpaint={(rid, engine) => void handleReInpaint(rid, engine)}
-              onOcrRegion={(rid) => void handleOcr(rid)} onRetranslate={(rid) => void handleRetranslate(rid)}
-              hasHttpInpaint={hasHttpInpaint} onMergeSelected={() => void st.handleMergeSelected()}
-              onDeleteSelected={() => void st.handleDeleteRegions(st.selectedRegionIds)}
-            />
-          )}
-          {st.rightTab === 'list' && (
-            <RegionListPanel
-              regions={st.regions} selectedIds={st.selectedRegionIds} pageLocked={(st.activePage?.page_locked ?? false) || st.blocked}
-              busyRegionId={st.busyRegionId} onSelectRegions={st.setSelectedRegionIds}
-              onMergeSelected={() => void st.handleMergeSelected()} onDeleteSelected={() => void st.handleDeleteRegions(st.selectedRegionIds)}
-              onReInpaint={(rid) => void handleReInpaint(rid)} onOcrRegion={(rid) => void handleOcr(rid)}
-              onRetranslate={(rid) => void handleRetranslate(rid)}
-            />
-          )}
-          {st.rightTab === 'issues' && (
-            <IssueMarkersPanel
-              issues={st.issues} pages={st.pages} activePageId={st.activePage?.id ?? null} focusedIssueId={st.focusedIssueId}
-              pendingPin={st.pendingIssuePin} onCancelPin={() => st.setPendingIssuePin(null)}
-              onCreateIssue={(input) => void st.handleCreateIssue(input)}
-              onUpdateIssue={(id, kind, note, state) => void st.handleUpdateIssue(id, kind, note, state)}
-              onDeleteIssue={(id) => void st.handleDeleteIssue(id)} onJumpToIssue={st.handleJumpToIssue}
-            />
-          )}
-        </Card>
+        {!rightCollapsed && (
+          <WorkbenchRightPanel
+            activeBook={activeBook} rightTab={st.rightTab} regions={st.regions} selectedRegionIds={st.selectedRegionIds}
+            fonts={st.fonts} typesetPolicy={st.typesetPolicy} settingsMap={st.settingsMap}
+            pages={st.pages} activePage={st.activePage} issues={st.issues}
+            focusedIssueId={st.focusedIssueId} pendingPin={st.pendingIssuePin}
+            blocked={st.blocked} busyRegionId={st.busyRegionId} hasHttpInpaint={hasHttpInpaint}
+            onTabChange={st.setRightTab} onSelectRegions={st.setSelectedRegionIds}
+            onUpdateRegion={(next) => st.handleUpdateRegion(next)} onLivePreviewChange={st.setLiveRegionOverride}
+            registerInspectorFlush={st.registerInspectorFlush} onApplyStyleToPage={(r, incFs) => st.handleApplyStyleToPage(r, incFs)}
+            onSmartBreak={(rid, stripOnly) => void st.handleSmartBreak(rid, stripOnly)}
+            onReInpaint={(rid, engine) => void handleReInpaint(rid, engine)}
+            onOcrRegion={(rid) => void handleOcr(rid)} onRetranslate={(rid) => void handleRetranslate(rid)}
+            onMergeSelected={() => void st.handleMergeSelected()}
+            onDeleteSelected={() => void st.handleDeleteRegions(st.selectedRegionIds)}
+            onUpdateSetting={st.updateSetting} onChangeFontSizeOffset={st.setFontSizeOffset}
+            onResetFontSizeOffset={st.resetFontSizeOffset} onChangeBoxPaddingPx={st.setBoxPaddingPx}
+            onResetBoxPaddingPx={st.resetBoxPaddingPx}
+            onApplyTypesetToAll={(scope, overrideManual) => void st.handleApplyTypesetSettings(scope, overrideManual)}
+            onUpdateBookOptions={(lh, sp) => void api.updateBookOptions(activeBook.id, lh, sp).then(() => onRefreshBooks()).then(() => onNotify('info', '已更新当前书籍语言/拟声词策略')).catch((e) => onNotify('error', String(e)))}
+            onCancelPin={() => st.setPendingIssuePin(null)}
+            onCreateIssue={(input) => void st.handleCreateIssue(input)}
+            onUpdateIssue={(id, kind, note, state) => void st.handleUpdateIssue(id, kind, note, state)}
+            onDeleteIssue={(id) => void st.handleDeleteIssue(id)} onJumpToIssue={st.handleJumpToIssue}
+          />
+        )}
       </div>
 
       <WorkbenchModals

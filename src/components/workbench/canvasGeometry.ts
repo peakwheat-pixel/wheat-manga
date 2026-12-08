@@ -39,3 +39,13 @@ export function computeResizedBox(
   if (dir.includes('s')) y2 = clampNum(y2 + dy, y1 + 0.015, 1);
   return [x1, y1, x2 - x1, y2 - y1];
 }
+
+/** 按归一化增量微调气泡框坐标并钳制在页面 [0, 1] 内（保持宽高不变） */
+export function nudgeRegionBox(
+  box: [number, number, number, number],
+  dx: number,
+  dy: number,
+): [number, number, number, number] {
+  const [x, y, w, h] = box;
+  return [clampNum(x + dx, 0, Math.max(0, 1 - w)), clampNum(y + dy, 0, Math.max(0, 1 - h)), w, h];
+}

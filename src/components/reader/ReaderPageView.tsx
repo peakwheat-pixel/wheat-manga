@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { ReaderPageSurface } from '@/components/reader/ReaderPageSurface';
 import { getDoubleSpreadIndices } from '@/lib/readerLayout';
+import type { TypesetPolicy } from '@/lib/typesetPolicy';
 import type { FontItem, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
 
 interface ReaderPageViewProps {
@@ -13,6 +14,7 @@ interface ReaderPageViewProps {
   regionsMap: Record<string, RegionItem[]>;
   issues: IssueMarkerItem[];
   fonts: FontItem[];
+  typesetPolicy: TypesetPolicy;
   showTranslated: boolean;
   pinMode: boolean;
   onEnsureRegions: (pageId: string) => void;
@@ -32,7 +34,7 @@ const STRIP_SCROLL_KEYS = new Set([
 
 export function ReaderPageView(props: ReaderPageViewProps) {
   const {
-    pages, pageIdx, state, coverSingle, jumpTarget, regionsMap, issues, fonts, showTranslated,
+    pages, pageIdx, state, coverSingle, jumpTarget, regionsMap, issues, fonts, typesetPolicy, showTranslated,
     pinMode, onEnsureRegions, onPinAt, onScrollMemory,
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -221,6 +223,7 @@ export function ReaderPageView(props: ReaderPageViewProps) {
               regions={regionsMap[p.id] ?? EMPTY_REGIONS}
               issues={issuesByPage.get(p.id) ?? EMPTY_ISSUES}
               fonts={fonts}
+              typesetPolicy={typesetPolicy}
               showTranslated={showTranslated}
               pinMode={pinMode}
               lazyRegions
@@ -250,6 +253,7 @@ export function ReaderPageView(props: ReaderPageViewProps) {
             regions={regionsMap[p.id] ?? EMPTY_REGIONS}
             issues={issuesByPage.get(p.id) ?? EMPTY_ISSUES}
             fonts={fonts}
+            typesetPolicy={typesetPolicy}
             showTranslated={showTranslated}
             pinMode={pinMode}
             className={ordered.length === 2 ? 'w-1/2' : 'w-full'}

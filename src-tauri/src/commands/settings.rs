@@ -18,6 +18,11 @@ use crate::media::{fonts, reveal};
 use crate::security::{credentials, endpoint};
 use crate::state::AppState;
 
+#[allow(unused_imports)]
+pub(crate) use crate::commands::settings_validation::{
+    save_setting_validated, validate_provider_input, validate_setting_key,
+};
+
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredProvider {
     provider_id: String,
@@ -28,80 +33,6 @@ struct StoredProvider {
     vlm_enabled: bool,
     #[serde(default)]
     disable_thinking: Option<bool>,
-}
-
-pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 17] = [
-        "inpaint.strategy",
-        "inpaint.mask_dilate_offset",
-        "detector.conf_threshold",
-        "default.sfx_policy",
-        "vram.idle_auto_release_secs",
-        "vram.auto_unload_llm_on_book_done",
-        "translation.active_provider_id",
-        "translation.timeout_secs",
-        "model.active.detector",
-        "model.active.ocr",
-        "model.active.inpaint",
-        "model.active.upscale",
-        "typeset.default_font_family",
-        "typeset.default_line_height",
-        "typeset.default_stroke_width",
-        "typeset.default_stroke_color",
-        "typeset.default_text_align",
-    ];
-    if !ALLOWED.contains(&key) {
-        return Err(AppError::Validation(format!("不允许写入的设置键: {key}")));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> AppResult<()> {
-    match key {
-        "vram.idle_auto_release_secs" => {
-            if !value.as_u64().is_some_and(|secs| secs == 0 || (60..=3600).contains(&secs)) {
-                return Err(AppError::Validation("vram.idle_auto_release_secs 仅允许 0（关闭）或 60..=3600 秒".into()));
-            }
-        }
-        "vram.auto_unload_llm_on_book_done" => {
-            if !value.is_boolean() {
-                return Err(AppError::Validation("vram.auto_unload_llm_on_book_done 仅允许布尔值".into()));
-            }
-        }
-        "inpaint.mask_dilate_offset" => {
-            if !value.as_i64().is_some_and(|v| (-6..=12).contains(&v)) {
-                return Err(AppError::Validation("inpaint.mask_dilate_offset 仅允许 -6..=12 像素整数".into()));
-            }
-        }
-        "detector.conf_threshold" => {
-            if !value.as_f64().is_some_and(|v| v.is_finite() && (0.15..=0.65).contains(&v)) {
-                return Err(AppError::Validation("detector.conf_threshold 仅允许 0.15..=0.65 数值".into()));
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-pub(crate) fn save_setting_validated(db: &DbManager, key: String, value: serde_json::Value) -> AppResult<()> {
-    validate_setting_key(&key)?;
-    validate_setting_value(&key, &value)?;
-    repo_settings::set_setting(db, key, value)
-}
-
-pub(crate) fn validate_provider_input(input: &SaveProviderInput) -> AppResult<()> {
-    let pid = input.provider_id.trim();
-    if pid.is_empty()
-        || pid.len() > 64
-        || !pid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(AppError::Validation("provider_id 仅允许 1-64 位字母、数字、-、_".to_string()));
-    }
-    endpoint::canonical(&input.base_url)?;
-    if input.name.trim().is_empty() || input.model.trim().is_empty() {
-        return Err(AppError::Validation("供应商名称与模型名不能为空".to_string()));
-    }
-    Ok(())
 }
 
 fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {

@@ -1,17 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StyleDraft } from '@/components/workbench/RegionStyleFields';
+import {
+  DEFAULT_TYPESET_POLICY,
+  resolveEffectiveRegionDraftDefaults,
+  type TypesetPolicy,
+} from '@/lib/typesetPolicy';
 import type { RegionItem } from '@/lib/types';
 
-function toStyleDraft(r: RegionItem | null): StyleDraft {
+function toStyleDraft(r: RegionItem | null, policy: TypesetPolicy = DEFAULT_TYPESET_POLICY): StyleDraft {
+  if (!r) {
+    return {
+      fs: '',
+      lh: String(policy.defaultLineHeight),
+      ls: '0',
+      rot: '0',
+      tc: '#000000',
+      sc: policy.defaultStrokeColor || '#ffffff',
+      sw: String(policy.defaultStrokeEnabled ? policy.defaultStrokeWidth : 0),
+      bg: null,
+    };
+  }
+  const eff = resolveEffectiveRegionDraftDefaults(r, policy);
   return {
-    fs: r?.font_size != null ? String(r.font_size) : '',
-    lh: String(r?.line_height ?? 1.25),
-    ls: String(r?.letter_spacing ?? 0),
-    rot: String(r?.rotation ?? 0),
-    tc: r?.text_color || '#000000',
-    sc: r?.stroke_color || '#ffffff',
-    sw: String(r?.stroke_width ?? 0),
-    bg: r?.bg_color ?? null,
+    fs: eff.fontSize != null ? String(eff.fontSize) : '',
+    lh: String(eff.lineHeight),
+    ls: String(r.letter_spacing ?? 0),
+    rot: String(r.rotation ?? 0),
+    tc: r.text_color || '#000000',
+    sc: eff.strokeColor,
+    sw: String(eff.strokeWidth),
+    bg: r.bg_color ?? null,
   };
 }
 
@@ -46,6 +64,7 @@ function buildPreviewRegion(
 
 interface UseInspectorDraftOptions {
   region: RegionItem | null;
+  typesetPolicy?: TypesetPolicy;
   onUpdateRegion: (next: RegionItem) => Promise<void> | void;
   onLivePreviewChange: (region: RegionItem | null) => void;
   registerFlush?: (fn: (() => Promise<void>) | null) => void;
@@ -54,13 +73,14 @@ interface UseInspectorDraftOptions {
 /** 精修属性实时草稿：即时驱动画布预览，400ms 防抖写入，切框/切页/失焦自动 flush */
 export function useInspectorDraft({
   region,
+  typesetPolicy = DEFAULT_TYPESET_POLICY,
   onUpdateRegion,
   onLivePreviewChange,
   registerFlush,
 }: UseInspectorDraftOptions) {
   const [draftTr, setDraftTr] = useState('');
   const [draftSrc, setDraftSrc] = useState('');
-  const [draftStyle, setDraftStyle] = useState<StyleDraft>(() => toStyleDraft(null));
+  const [draftStyle, setDraftStyle] = useState<StyleDraft>(() => toStyleDraft(null, typesetPolicy));
 
   const timerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
@@ -118,15 +138,15 @@ export function useInspectorDraft({
       lastIdRef.current = nextId;
       setDraftTr(region?.translated_text ?? '');
       setDraftSrc(region?.source_text ?? '');
-      setDraftStyle(toStyleDraft(region));
+      setDraftStyle(toStyleDraft(region, typesetPolicy));
       return;
     }
     if (!dirtyRef.current) {
       setDraftTr(region?.translated_text ?? '');
       setDraftSrc(region?.source_text ?? '');
-      setDraftStyle(toStyleDraft(region));
+      setDraftStyle(toStyleDraft(region, typesetPolicy));
     }
-  }, [region?.id, region?.updated_at, region?.translated_text, region?.source_text]);
+  }, [region?.id, region?.updated_at, region?.translated_text, region?.source_text, region?.manual_edited, typesetPolicy]);
 
   const scheduleUpdate = useCallback((tr: string, src: string, st: StyleDraft) => {
     const cur = regionRef.current;

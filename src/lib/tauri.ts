@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { bookshelfApi } from './tauri_bookshelf';
 import type {
   AppInfo,
+  ApplyTypesetScopeInput,
   BackupEntry,
   BeginExportInput,
   BookSummary,
@@ -30,6 +31,7 @@ import type {
   SfxPolicy,
   UpdateIssueMarkerInput,
   UpdateRegionInput,
+  VramResidencyStatus,
 } from './types';
 
 /** 构造受控 nm:// 二进制图片 URL（Windows WebView2 使用 http://nm.localhost） */
@@ -176,6 +178,9 @@ export const api = {
       templateId: templateId ?? null,
       providerId: providerId ?? null,
     }),
+  getVramStatus: () => invoke<VramResidencyStatus>('get_vram_status'),
+  applyTypesetSettings: (input: ApplyTypesetScopeInput) =>
+    invoke<number>('apply_typeset_settings', { input }),
   releaseVram: (providerId?: string) =>
     invoke<string>('release_vram', { providerId: providerId ?? null }),
   restoreCleanBrush: (pageId: string, strokes: BrushStrokePoint[], radiusNorm: number) =>

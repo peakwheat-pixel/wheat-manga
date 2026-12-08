@@ -262,7 +262,7 @@ pub async fn retranslate_single_region(
         }
     }
 
-    let client = crate::security::endpoint::client()?;
+    let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;
     let input = vec![TranslateBubbleInput { id: target.id.clone(), index: 0, source_text: target.source_text.clone() }];
     let parsed = translate_page_bubbles(&client, &cfg, &template, &glossary, &[], &input, None).await?;
     let translated = parsed

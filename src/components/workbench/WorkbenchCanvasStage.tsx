@@ -1,15 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { BrushOverlaySvg } from '@/components/workbench/BrushOverlaySvg';
-import {
-  clampNum,
-  computeResizedBox,
-  RESIZE_HANDLES,
-  type DragSession,
-  type HandleDir,
-} from '@/components/workbench/canvasGeometry';
+import { RESIZE_HANDLES } from '@/components/workbench/canvasGeometry';
 import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
+import { useCanvasStageDrag } from '@/components/workbench/useCanvasStageDrag';
 import type { BrushStrokePoint, FontItem, IssueMarkerItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
+import { resolveEffectiveBoxPx, type TypesetPolicy } from '@/lib/typesetPolicy';
 import { currentActivity } from '@/lib/workbenchActivity';
 import { cn } from '@/lib/utils';
 
@@ -27,6 +22,7 @@ interface WorkbenchCanvasStageProps {
   regions: RegionItem[];
   issues: IssueMarkerItem[];
   fonts: FontItem[];
+  typesetPolicy: TypesetPolicy;
   toolMode: WorkbenchToolMode;
   brushRadiusNorm: number;
   selectedRegionIds: string[];
@@ -43,151 +39,28 @@ interface WorkbenchCanvasStageProps {
   onPinIssueAt: (nx: number, ny: number) => void;
   onFocusIssue: (issue: IssueMarkerItem) => void;
   onContextMenuAt: (clientX: number, clientY: number, nx: number, ny: number, region: RegionItem | null) => void;
+  onManualViewport?: () => void;
+  onEditRegionText?: (region: RegionItem) => void;
 }
 
 export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
   const {
     viewportRef, natW, natH, setNatSize, vp, setVp, vpRef, spaceDown, toNorm,
-    imageSrc, regions, issues, fonts, toolMode, brushRadiusNorm,
+    imageSrc, regions, issues, fonts, typesetPolicy, toolMode, brushRadiusNorm,
     selectedRegionIds, focusedIssueId, pageLocked, running, showText,
     showBoxes, showIssues, onSelectRegions, onCommitRegionBox, onCreateRegionBox,
-    onCommitBrushStroke, onPinIssueAt, onFocusIssue, onContextMenuAt,
+    onCommitBrushStroke, onPinIssueAt, onFocusIssue, onContextMenuAt, onManualViewport, onEditRegionText,
   } = props;
 
-  const dragRef = useRef<DragSession | null>(null);
-  const [draftBox, setDraftBox] = useState<{ id: string; box: [number, number, number, number] } | null>(null);
-  const [drawBox, setDrawBox] = useState<[number, number, number, number] | null>(null);
-  const [brushStroke, setBrushStroke] = useState<BrushStrokePoint[] | null>(null);
-  const [hoverNorm, setHoverNorm] = useState<BrushStrokePoint | null>(null);
   const editDisabled = pageLocked || running;
   const isBrush = toolMode === 'restore_brush' || toolMode === 'inpaint_brush';
-
-  const effectiveRegions = useMemo(() => {
-    if (!draftBox) return regions;
-    return regions.map((r) =>
-      r.id === draftBox.id
-        ? { ...r, bbox_x: draftBox.box[0], bbox_y: draftBox.box[1], bbox_w: draftBox.box[2], bbox_h: draftBox.box[3] }
-        : r,
-    );
-  }, [regions, draftBox]);
+  const drag = useCanvasStageDrag({
+    viewportRef, natW, natH, vp, setVp, vpRef, spaceDown, toNorm, regions, toolMode,
+    brushRadiusNorm, selectedRegionIds, editDisabled, isBrush, onSelectRegions,
+    onCommitRegionBox, onCreateRegionBox, onCommitBrushStroke, onPinIssueAt, onManualViewport,
+  });
 
   const brushRadiusPx = Math.max(2, brushRadiusNorm * Math.max(natW, natH));
-
-  const onStagePointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
-    if (ev.button === 1 || (ev.button === 0 && spaceDown)) {
-      ev.preventDefault();
-      ev.currentTarget.setPointerCapture(ev.pointerId);
-      dragRef.current = { kind: 'pan', startX: ev.clientX, startY: ev.clientY, origTx: vp.tx, origTy: vp.ty };
-      return;
-    }
-    if (ev.button !== 0) return;
-    const [nx, ny] = toNorm(ev.clientX, ev.clientY);
-    if (toolMode === 'issue') {
-      onPinIssueAt(nx, ny);
-      return;
-    }
-    if (toolMode === 'draw' && !editDisabled) {
-      ev.currentTarget.setPointerCapture(ev.pointerId);
-      dragRef.current = { kind: 'draw', sx: nx, sy: ny, cx: nx, cy: ny };
-      setDrawBox([nx, ny, 0, 0]);
-      return;
-    }
-    if (isBrush && !editDisabled) {
-      ev.currentTarget.setPointerCapture(ev.pointerId);
-      const pts: BrushStrokePoint[] = [{ x: nx, y: ny }];
-      dragRef.current = { kind: 'brush', points: pts };
-      setBrushStroke(pts);
-      return;
-    }
-    onSelectRegions([]);
-  };
-
-  const onStagePointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
-    if (isBrush && !spaceDown && !editDisabled) {
-      const [hx, hy] = toNorm(ev.clientX, ev.clientY);
-      setHoverNorm({ x: hx, y: hy });
-    } else if (hoverNorm) {
-      setHoverNorm(null);
-    }
-
-    const d = dragRef.current;
-    if (!d) return;
-    if (d.kind === 'pan') {
-      setVp((p) => ({ ...p, tx: d.origTx + (ev.clientX - d.startX), ty: d.origTy + (ev.clientY - d.startY) }));
-      return;
-    }
-    if (d.kind === 'draw') {
-      const [nx, ny] = toNorm(ev.clientX, ev.clientY);
-      d.cx = nx;
-      d.cy = ny;
-      setDrawBox([Math.min(d.sx, nx), Math.min(d.sy, ny), Math.abs(nx - d.sx), Math.abs(ny - d.sy)]);
-      return;
-    }
-    if (d.kind === 'brush') {
-      const [nx, ny] = toNorm(ev.clientX, ev.clientY);
-      const last = d.points[d.points.length - 1];
-      const step = Math.hypot((nx - last.x) * natW, (ny - last.y) * natH);
-      if (step >= 1.5) {
-        d.points.push({ x: nx, y: ny });
-        setBrushStroke([...d.points]);
-      }
-      return;
-    }
-    const dx = (ev.clientX - d.startX) / (natW * vpRef.current.zoom);
-    const dy = (ev.clientY - d.startY) / (natH * vpRef.current.zoom);
-    if (d.kind === 'move') {
-      const bx = clampNum(d.orig[0] + dx, 0, 1 - d.orig[2]);
-      const by = clampNum(d.orig[1] + dy, 0, 1 - d.orig[3]);
-      setDraftBox({ id: d.id, box: [bx, by, d.orig[2], d.orig[3]] });
-    } else if (d.kind === 'resize') {
-      setDraftBox({ id: d.id, box: computeResizedBox(d.orig, d.dir, dx, dy) });
-    }
-  };
-
-  const onStagePointerUp = (ev: React.PointerEvent<HTMLDivElement>) => {
-    const d = dragRef.current;
-    dragRef.current = null;
-    if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
-      ev.currentTarget.releasePointerCapture(ev.pointerId);
-    }
-    if (!d) return;
-    if (d.kind === 'draw') {
-      const box = drawBox;
-      setDrawBox(null);
-      if (box && box[2] >= 0.01 && box[3] >= 0.01) onCreateRegionBox(box);
-      return;
-    }
-    if (d.kind === 'brush') {
-      const points = d.points;
-      setBrushStroke(null);
-      if (points.length > 0) onCommitBrushStroke(points, brushRadiusNorm);
-      return;
-    }
-    if ((d.kind === 'move' || d.kind === 'resize') && draftBox && draftBox.id === d.id) {
-      const [bx, by, bw, bh] = draftBox.box;
-      setDraftBox(null);
-      const changed = Math.abs(bx - d.orig[0]) + Math.abs(by - d.orig[1]) + Math.abs(bw - d.orig[2]) + Math.abs(bh - d.orig[3]) > 1e-4;
-      if (changed) onCommitRegionBox(d.id, [bx, by, bw, bh]);
-    }
-  };
-
-  const startRegionDrag = (ev: React.PointerEvent, r: RegionItem, dir?: HandleDir) => {
-    if (ev.button !== 0 || spaceDown || toolMode !== 'select') return;
-    ev.stopPropagation();
-    if (ev.shiftKey || ev.ctrlKey) {
-      const next = selectedRegionIds.includes(r.id) ? selectedRegionIds.filter((id) => id !== r.id) : [...selectedRegionIds, r.id];
-      onSelectRegions(next);
-      return;
-    }
-    if (!selectedRegionIds.includes(r.id)) onSelectRegions([r.id]);
-    if (editDisabled || r.region_locked) return;
-    viewportRef.current?.setPointerCapture(ev.pointerId);
-    const orig: [number, number, number, number] = [r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h];
-    dragRef.current = dir
-      ? { kind: 'resize', id: r.id, dir, startX: ev.clientX, startY: ev.clientY, orig }
-      : { kind: 'move', id: r.id, startX: ev.clientX, startY: ev.clientY, orig };
-  };
-
   const cursorClass = spaceDown
     ? 'cursor-grab'
     : isBrush && !editDisabled
@@ -204,11 +77,14 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
         if (field instanceof HTMLElement && field.matches('textarea, input, select')) field.blur();
         if (currentActivity() === 'saving') ev.stopPropagation();
       }}
-      onPointerDown={onStagePointerDown}
-      onPointerMove={onStagePointerMove}
-      onPointerUp={onStagePointerUp}
-      onPointerCancel={onStagePointerUp}
-      onPointerLeave={() => setHoverNorm(null)}
+      onPointerDown={(ev) => {
+        if (currentActivity() === 'saving') return;
+        drag.onStagePointerDown(ev);
+      }}
+      onPointerMove={drag.onStagePointerMove}
+      onPointerUp={drag.onStagePointerUp}
+      onPointerCancel={drag.onStagePointerUp}
+      onPointerLeave={() => drag.setHoverNorm(null)}
       onContextMenu={(ev) => {
         ev.preventDefault();
         const [nx, ny] = toNorm(ev.clientX, ev.clientY);
@@ -234,14 +110,28 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
           }}
           className="block h-full w-full pointer-events-none"
         />
-        <PageTextCanvasLayer regions={effectiveRegions} pageW={natW} pageH={natH} fonts={fonts} visible={showText} />
+        <PageTextCanvasLayer regions={drag.effectiveRegions} pageW={natW} pageH={natH} fonts={fonts} visible={showText} typesetPolicy={typesetPolicy} />
         {showBoxes && regions.map((r, idx) => {
-          const box = draftBox?.id === r.id ? draftBox.box : [r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h];
+          const isDragging = drag.draftBox?.id === r.id;
+          const eff = !isDragging && !r.region_locked && typesetPolicy.boxPaddingPx
+            ? resolveEffectiveBoxPx(r, natW, natH, typesetPolicy)
+            : null;
+          const box = isDragging
+            ? drag.draftBox!.box
+            : eff
+              ? [eff.bx / natW, eff.by / natH, eff.bw / natW, eff.bh / natH]
+              : [r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h];
           const sel = selectedRegionIds.includes(r.id);
           return (
             <div
               key={r.id}
-              onPointerDown={(e) => startRegionDrag(e, r)}
+              onPointerDown={(e) => drag.startRegionDrag(e, r)}
+              onDoubleClick={(e) => {
+                if (isBrush || toolMode !== 'select') return;
+                e.stopPropagation();
+                onSelectRegions([r.id]);
+                onEditRegionText?.(r);
+              }}
               style={{ left: `${box[0] * 100}%`, top: `${box[1] * 100}%`, width: `${box[2] * 100}%`, height: `${box[3] * 100}%` }}
               className={cn(
                 'absolute border-2 transition-colors',
@@ -249,27 +139,33 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
                 isBrush ? 'pointer-events-none' : (!editDisabled && !r.region_locked && toolMode === 'select' ? 'cursor-move' : 'cursor-pointer'),
               )}
             >
-              <span className={cn('inline-flex items-center gap-0.5 px-1 text-[11px] font-bold text-white', sel ? 'bg-amber-500' : 'bg-blue-600')}>
+              <span
+                className={cn(
+                  'pointer-events-none absolute inline-flex items-center gap-0.5 px-1 text-[10px] leading-4 font-bold text-white shadow-xs',
+                  box[1] >= 0.025 ? '-top-4 -left-[2px] rounded-t' : 'top-0 left-0 rounded-br',
+                  sel ? 'bg-amber-500' : 'bg-blue-600/90',
+                )}
+              >
                 #{idx + 1}
                 {(r.translation_locked || r.inpaint_locked || r.region_locked) && <Lock className="h-2.5 w-2.5" />}
               </span>
               {sel && selectedRegionIds.length === 1 && !editDisabled && !r.region_locked && toolMode === 'select' &&
                 RESIZE_HANDLES.map((h) => (
-                  <span key={h.dir} onPointerDown={(e) => startRegionDrag(e, r, h.dir)} style={{ cursor: h.cursor }} className={cn('absolute h-2.5 w-2.5 rounded-xs border border-white bg-amber-500 shadow', h.cls)} />
+                  <span key={h.dir} onPointerDown={(e) => drag.startRegionDrag(e, r, h.dir)} style={{ cursor: h.cursor }} className={cn('absolute h-2.5 w-2.5 rounded-xs border border-white bg-amber-500 shadow', h.cls)} />
                 ))}
             </div>
           );
         })}
-        {drawBox && (
-          <div style={{ left: `${drawBox[0] * 100}%`, top: `${drawBox[1] * 100}%`, width: `${drawBox[2] * 100}%`, height: `${drawBox[3] * 100}%` }} className="pointer-events-none absolute border-2 border-dashed border-emerald-500 bg-emerald-400/15" />
+        {drag.drawBox && (
+          <div style={{ left: `${drag.drawBox[0] * 100}%`, top: `${drag.drawBox[1] * 100}%`, width: `${drag.drawBox[2] * 100}%`, height: `${drag.drawBox[3] * 100}%` }} className="pointer-events-none absolute border-2 border-dashed border-emerald-500 bg-emerald-400/15" />
         )}
         <BrushOverlaySvg
           natW={natW}
           natH={natH}
           zoom={vp.zoom}
           brushRadiusPx={brushRadiusPx}
-          brushStroke={brushStroke}
-          hoverNorm={hoverNorm}
+          brushStroke={drag.brushStroke}
+          hoverNorm={drag.hoverNorm}
           showCursor={isBrush && !editDisabled}
           variant={toolMode === 'inpaint_brush' ? 'inpaint' : 'restore'}
         />

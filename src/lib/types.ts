@@ -3,7 +3,7 @@ export type NavTab = 'bookshelf' | 'workbench' | 'reader' | 'settings';
 export type LanguageHint = 'auto' | 'ja' | 'ko';
 export type SfxPolicy = 'skip' | 'translate';
 export type SourceType = 'folder' | 'zip' | 'cbz' | 'pdf' | 'images' | 'collection' | 'quick';
-export type PipelineMode = 'full' | 'staggered' | 'detect' | 'ocr_translate' | 'translate' | 'inpaint';
+export type PipelineMode = 'full' | 'staggered' | 'detect' | 'ocr_translate' | 'translate' | 'inpaint' | 'retypeset';
 
 export interface BrushStrokePoint {
   x: number;
@@ -230,6 +230,10 @@ export interface PipelineProgressEvent {
   total_pages: number;
   stage: string;
   message: string;
+  step_key?: string | null;
+  step_status?: string | null;
+  step_elapsed_ms?: number | null;
+  mode?: string | null;
 }
 
 export interface PipelineRunSummary {
@@ -239,6 +243,20 @@ export interface PipelineRunSummary {
   failed: number;
   skipped: number;
   canceled: boolean;
+}
+
+export interface VramResidencyStatus {
+  visual_loaded: boolean;
+  active_visual_slot: string | null;
+  local_llm_origins: string[];
+  idle_release_secs: number;
+  remaining_secs: number | null;
+}
+
+export interface ApplyTypesetScopeInput {
+  book_id: string;
+  page_id: string | null;
+  override_manual?: boolean;
 }
 
 export * from './types_workbench';
