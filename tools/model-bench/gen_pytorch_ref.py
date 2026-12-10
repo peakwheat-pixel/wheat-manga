@@ -208,6 +208,9 @@ def _rfdetr_tile(sess, tile: Image.Image):
 def _rtdetr_tile_pt(pt_model, proc, dev, tile: Image.Image, conf: float = 0.35):
     w, h = tile.size
     t_in = torch.from_numpy(np.asarray(tile, dtype=np.float32)).permute(2, 0, 1)[None] / 255.0
+    # antialias=True 与官方预处理 resample=2（PIL BILINEAR）更接近，实测 15/16；False 退化到 6/16。
+    # 已知差异 kr_strip_02 21 vs 19：官方后处理把 (query × class) 展平后 topk，同一 query 可同时出
+    # text_bubble 与 text_free；Rust 每 query 只取 argmax（对产品更合理，同一条文字不该重复）。
     pix = F.interpolate(t_in, size=(640, 640), mode="bilinear", align_corners=False, antialias=True).to(dev)
     with torch.no_grad():
         res = proc.post_process_object_detection(pt_model(pixel_values=pix), target_sizes=torch.tensor([(h, w)], device=dev), threshold=conf)[0]
