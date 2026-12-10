@@ -13,6 +13,8 @@ pub(crate) mod inpaint_fft_gpu;
 pub mod inpaint_lama;
 pub mod inpaint_lama_ffc;
 pub mod inpaint_tiling;
+pub mod llm_autostart;
+pub mod llm_launcher;
 pub mod ocr_hayai;
 pub mod ocr_hayai_v27;
 mod ocr_hayai_v27_batch;

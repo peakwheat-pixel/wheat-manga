@@ -47,11 +47,15 @@ pub fn nms_candidates(mut items: Vec<RawCandidate>, iou_thresh: f32) -> Vec<RawC
 }
 
 /// 读取 RF-DETR 输出张量前校验维度（dets `[1,Q,4]`、labels `[1,Q,C]`、masks `[1,Q,H,W]`）：
-/// 权重与代码预期不一致时返回可读错误，而不是索引越界 panic。返回 query 数 Q
-pub fn check_rfdetr_output_shapes(dets: &[usize], labels: &[usize], masks: &[usize], num_classes: usize) -> AppResult<usize> {
+/// 权重与代码预期不一致时返回可读错误，而不是索引越界 panic。返回 query 数 Q。
+///
+/// 类别维 C 只要求 `>= num_thresholds`（阈值数组覆盖的类别数），不要求相等：
+/// 模型的分类头可能比 `model.json` 声明的类名多出通道（当前主力权重就是 C=5、类名 4 个），
+/// 多出来的通道不参与判定，但也不能因此判定整个输出不合法
+pub fn check_rfdetr_output_shapes(dets: &[usize], labels: &[usize], masks: &[usize], num_thresholds: usize) -> AppResult<usize> {
     let n = dets.get(1).copied().unwrap_or(300);
-    let labels_ok = labels.len() == 3 && labels[0] == 1 && labels[1] == n && labels[2] == num_classes;
-    if dets.len() != 3 || dets[0] != 1 || dets[2] != 4 || !labels_ok || masks.len() != 4 || masks[0] != 1 || masks[1] != n {
+    let labels_ok = labels.len() == 3 && labels[0] == 1 && labels.get(1) == Some(&n) && labels[2] >= num_thresholds;
+    if dets.len() != 3 || dets[0] != 1 || dets[2] != 4 || !labels_ok || masks.len() != 4 || masks[0] != 1 || masks.get(1) != Some(&n) {
         return Err(AppError::Validation(format!("RF-DETR 输出维度与预期不符: dets={dets:?} labels={labels:?} masks={masks:?}")));
     }
     Ok(n)

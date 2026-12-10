@@ -45,6 +45,7 @@ export function ProvidersSection({
   const [draftModels, setDraftModels] = useState<Record<string, string>>({});
   const [draftVlms, setDraftVlms] = useState<Record<string, boolean>>({});
   const [draftDisableThinkings, setDraftDisableThinkings] = useState<Record<string, boolean>>({});
+  const [draftLaunchCommands, setDraftLaunchCommands] = useState<Record<string, string>>({});
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
   const [probeStatus, setProbeStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [busyProbePid, setBusyProbePid] = useState<string | null>(null);
@@ -54,11 +55,11 @@ export function ProvidersSection({
   const [adding, setAdding] = useState(false);
 
   const clearDraft = (id: string) => {
-    for (const set of [setDraftKeys, setDraftUrls, setDraftModels]) {
-      set((cur) => { const next = { ...cur }; delete next[id]; return next; });
+    for (const set of [setDraftKeys, setDraftUrls, setDraftModels, setDraftLaunchCommands]) {
+      set((cur: Record<string, string>) => { const next = { ...cur }; delete next[id]; return next; });
     }
     for (const set of [setDraftVlms, setDraftDisableThinkings]) {
-      set((cur) => { const next = { ...cur }; delete next[id]; return next; });
+      set((cur: Record<string, boolean>) => { const next = { ...cur }; delete next[id]; return next; });
     }
   };
 
@@ -137,6 +138,7 @@ export function ProvidersSection({
           const vlm = draftVlms[p.provider_id] ?? p.vlm_enabled;
           const disableThinking = draftDisableThinkings[p.provider_id] ?? p.disable_thinking;
           const apiKey = draftKeys[p.provider_id] ?? '';
+          const launchCommand = draftLaunchCommands[p.provider_id] ?? p.launch_command ?? '';
           const isActive = activeProviderId === p.provider_id;
           const modelList = fetchedModels[p.provider_id] ?? [];
           const probe = probeStatus[p.provider_id];
@@ -199,6 +201,7 @@ export function ProvidersSection({
                         vlm_enabled: vlm,
                         disable_thinking: disableThinking,
                         api_key: apiKey.trim() ? apiKey : null,
+                        launch_command: launchCommand.trim() ? launchCommand.trim() : null,
                       });
                       if (ok) clearDraft(p.provider_id);
                     }}
@@ -255,6 +258,7 @@ export function ProvidersSection({
                   onChange={(e) => setDraftKeys((prev) => ({ ...prev, [p.provider_id]: e.target.value }))}
                   placeholder={p.has_secret && baseUrl.trim() === p.base_url ? '留空保留现有凭据，输入则更新' : '输入 API Key（本地模型可留空）'}
                 />
+                <Input value={launchCommand} onChange={(e) => setDraftLaunchCommands((prev) => ({ ...prev, [p.provider_id]: e.target.value }))} placeholder="启动命令（可选，仅回环地址执行；翻译前未监听则自动拉起）" />
               </div>
             </div>
           );

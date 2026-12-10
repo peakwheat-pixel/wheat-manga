@@ -98,6 +98,9 @@ pub struct ProviderConfig {
     pub vlm_enabled: bool,
     pub disable_thinking: bool,
     pub has_secret: bool,
+    /// 本机服务未监听时执行的启动命令；只有回环地址会执行
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +113,9 @@ pub struct SaveProviderInput {
     #[serde(default)]
     pub disable_thinking: bool,
     pub api_key: Option<String>,
+    /// 本机服务未监听时执行的启动命令；留空表示不自动拉起
+    #[serde(default)]
+    pub launch_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

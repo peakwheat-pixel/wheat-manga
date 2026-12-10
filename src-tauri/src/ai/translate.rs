@@ -209,28 +209,44 @@ pub(crate) async fn send_chat_once(
     Ok((status, retry_after_secs, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
+/// 发一次聊天请求（含 disable_thinking 的三种参数回退），返回状态码与响应文本
+async fn send_chat(client: &Client, cfg: &LlmEndpointConfig, body: &serde_json::Value) -> AppResult<(StatusCode, String)> {
+    let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+    let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
+    let should_inject = cfg.disable_thinking && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
+    let (status, text) = if should_inject {
+        let mut r = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
+        if matches!(r.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            r = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
+        }
+        if matches!(r.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            r = send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?;
+        }
+        r
+    } else {
+        send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?
+    };
+    Ok((status, text))
+}
 pub(crate) async fn post_chat_completion(
     client: &Client,
     cfg: &LlmEndpointConfig,
     body: &serde_json::Value,
 ) -> AppResult<String> {
-    let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
-    let should_inject = cfg.disable_thinking
-        && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
-    let (status, text) = if should_inject {
-        let mut res = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
-        if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            res = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
-        }
-        if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            res = send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?;
-        }
-        res
-    } else {
-        send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?
-    };
+    post_chat_completion_with_launcher(client, cfg, body, None).await
+}
+
+/// 带「按需拉起本机服务」的版本：发请求前确保目标地址在监听，请求因连接失败仍失败时再拉起一次并重试。
+/// 具体逻辑在 `llm_launcher::run_with_auto_spawn`；`db` 为 `None` 时与 `post_chat_completion` 完全一致。
+pub(crate) async fn post_chat_completion_with_launcher(
+    client: &Client,
+    cfg: &LlmEndpointConfig,
+    body: &serde_json::Value,
+    db: Option<&crate::db::DbManager>,
+) -> AppResult<String> {
+    let (status, text) = crate::ai::llm_autostart::run_with_auto_spawn(db, &cfg.base_url, || async { send_chat(client, cfg, body).await }).await?;
     crate::ai::vram_reclaim::record_local_llm_activity(&cfg.base_url, &cfg.model);
+    let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
     if !status.is_success() {
         let msg = safe_http_error_summary("翻译接口返回错误", status, &text, &secrets);
         crate::logging::log_error(

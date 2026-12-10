@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde::Deserialize;
 
 use crate::ai::translate::{
-    post_chat_completion, strip_json_fence, strip_think_blocks, LlmEndpointConfig,
+    post_chat_completion_with_launcher, strip_json_fence, strip_think_blocks, LlmEndpointConfig,
 };
 use crate::db::models_pipeline::{GlossaryTermItem, SaveGlossaryInput};
 use crate::db::{repo_books, repo_glossary, repo_regions, DbManager};
@@ -124,7 +124,7 @@ pub async fn extract_book_glossary(
         ]
     });
 
-    let raw = post_chat_completion(client, cfg, &body).await?;
+    let raw = post_chat_completion_with_launcher(client, cfg, &body, Some(db)).await?;
     let no_think = strip_think_blocks(&raw);
     let parsed = parse_extracted_terms(strip_json_fence(&no_think))?;
 

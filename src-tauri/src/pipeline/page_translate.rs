@@ -47,6 +47,23 @@ pub(crate) async fn request_page_translation(
     } else {
         None
     };
+    // 本机服务可能因为闲置被卸载、或用户压根没启动：翻译前先确保它在监听。
+    // 没有配置启动命令、或已在监听时这一步不产生任何副作用
+    if llm.vlm_enabled || crate::ai::translate::is_local_loopback_endpoint(&llm.base_url) {
+        let (db_c, base_url) = (db.clone(), llm.base_url.clone());
+        let command = tokio::task::spawn_blocking(move || crate::ai::llm_autostart::launch_command_for(&db_c, &base_url))
+            .await
+            .unwrap_or(None);
+        if command.is_some() {
+            let origin = reqwest::Url::parse(&llm.base_url).ok().map(|u| u.origin().ascii_serialization());
+            if let Some(origin) = origin {
+                let outcome = crate::ai::llm_launcher::ensure_running(&origin, command.as_deref()).await;
+                if let crate::ai::llm_launcher::SpawnOutcome::Failed(reason) = outcome {
+                    return Err(AppError::Channel(format!("本机翻译服务启动失败: {reason}")));
+                }
+            }
+        }
+    }
     tokio::select! {
         biased;
         _ = cancel_scope::wait_canceled() => Err(cancel_scope::canceled_error()),

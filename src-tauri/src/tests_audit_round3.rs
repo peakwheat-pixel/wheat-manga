@@ -218,7 +218,7 @@ fn test_r3_hub_poison_zip_limit_glossary_case_pdf_and_mask320() {
     // 4. 设置白名单、provider_id、book_id、reading_state、PDF Rotate=90、320x320 掩膜与循环文件夹导入
     assert!(validate_setting_key("evil.key").is_err());
     assert!(validate_provider_input(&SaveProviderInput {
-        provider_id: "bad id!".into(), name: "n".into(), base_url: "ftp://x".into(), model: "m".into(), vlm_enabled: false, disable_thinking: false, api_key: None,
+        provider_id: "bad id!".into(), name: "n".into(), base_url: "ftp://x".into(), model: "m".into(), vlm_enabled: false, disable_thinking: false, api_key: None, launch_command: None,
     }).is_err());
     assert!(delete_book(&db, "../escape".into()).is_err());
     assert!(save_reading_state(&db, ReadingStateItem {

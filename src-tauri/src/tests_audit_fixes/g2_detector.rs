@@ -44,9 +44,12 @@ fn infer_rejects_mismatched_output_shape() {
     let rfdetr_bad = |dets: &[usize], labels: &[usize], masks: &[usize]| {
         matches!(check_rfdetr_output_shapes(dets, labels, masks, 4), Err(AppError::Validation(_)))
     };
-    assert!(rfdetr_bad(&[1, 300, 4], &[1, 300, 5], &[1, 300, 288, 288]), "类别数不符");
+    // 类别维只需 >= 阈值数组覆盖的类别数：主力权重的分类头是 5 通道、model.json 只声明 4 个类名，
+    // 多出来的通道不参与判定，但输出本身合法（曾经因为要求严格相等而让所有检测失败）
+    assert_eq!(check_rfdetr_output_shapes(&[1, 300, 4], &[1, 300, 5], &[1, 300, 288, 288], 4).unwrap(), 300);
+    assert!(rfdetr_bad(&[1, 300, 4], &[1, 300, 3], &[1, 300, 288, 288]), "类别数少于阈值数组长度");
     assert!(rfdetr_bad(&[1, 300, 4], &[1, 300, 4], &[1, 100, 288, 288]), "masks 的 query 数不符");
-    assert!(rfdetr_bad(&[1, 300, 4], &[1, 200, 4], &[1, 300, 288, 288]), "labels 的 query 数不符");
+    assert!(rfdetr_bad(&[1, 300, 4], &[1, 100, 4], &[1, 300, 288, 288]), "labels 的 query 数不符");
     assert!(rfdetr_bad(&[300, 4], &[1, 300, 4], &[1, 300, 288, 288]), "dets 维度数不符");
     assert!(rfdetr_bad(&[1, 300, 4], &[1, 300, 4], &[1, 300, 288]), "masks 维度数不符");
     assert!(rfdetr_bad(&[], &[1, 300, 4], &[1, 300, 288, 288]), "空 shape");

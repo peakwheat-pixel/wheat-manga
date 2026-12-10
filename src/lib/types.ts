@@ -100,6 +100,8 @@ export interface ProviderConfig {
   vlm_enabled: boolean;
   disable_thinking: boolean;
   has_secret: boolean;
+  /** 本机服务未监听时执行的启动命令；只有回环地址会执行 */
+  launch_command?: string | null;
 }
 
 export interface SaveProviderInput {
@@ -110,6 +112,8 @@ export interface SaveProviderInput {
   vlm_enabled: boolean;
   disable_thinking: boolean;
   api_key?: string | null;
+  /** 本机服务未监听时执行的启动命令；留空表示不自动拉起 */
+  launch_command?: string | null;
 }
 
 export interface ModelPluginInfo {

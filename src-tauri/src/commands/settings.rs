@@ -33,6 +33,9 @@ struct StoredProvider {
     vlm_enabled: bool,
     #[serde(default)]
     disable_thinking: Option<bool>,
+    /// 本机服务未监听时执行的启动命令；空表示不自动拉起。只有回环地址才会被执行
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch_command: Option<String>,
 }
 
 fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
@@ -124,6 +127,7 @@ pub(crate) fn list_providers_from_db(db: &DbManager) -> AppResult<Vec<ProviderCo
                 vlm_enabled: p.vlm_enabled && auth.is_ok(),
                 disable_thinking,
                 has_secret: auth.ok().flatten().is_some(),
+                launch_command: p.launch_command,
             }
         })
         .collect())
@@ -148,6 +152,12 @@ pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> Ap
         model: input.model.trim().to_string(),
         vlm_enabled: input.vlm_enabled,
         disable_thinking: Some(input.disable_thinking),
+        launch_command: input
+            .launch_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
     };
     if let Some(existing) = stored.iter_mut().find(|p| p.provider_id == pid) {
         *existing = entry;

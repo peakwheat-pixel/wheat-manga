@@ -74,6 +74,7 @@ export function ProviderAddForm({
     vlm_enabled: false,
     disable_thinking: false,
     api_key: '',
+    launch_command: '',
   });
 
   const existingIds = new Set(existingProviders.map((p) => p.provider_id));
@@ -108,6 +109,7 @@ export function ProviderAddForm({
       vlm_enabled: form.vlm_enabled,
       disable_thinking: form.disable_thinking,
       api_key: form.api_key.trim() ? form.api_key : null,
+      launch_command: form.launch_command.trim() ? form.launch_command.trim() : null,
     });
     if (ok) onCancel();
   };
@@ -131,6 +133,17 @@ export function ProviderAddForm({
         <Input value={form.base_url} onChange={(e) => setForm((s) => ({ ...s, base_url: e.target.value }))} placeholder="Base URL" />
         <Input value={form.model} onChange={(e) => setForm((s) => ({ ...s, model: e.target.value }))} placeholder="模型名" />
         <Input type="password" value={form.api_key} onChange={(e) => setForm((s) => ({ ...s, api_key: e.target.value }))} placeholder="API Key (可选)" />
+      </div>
+      <div className="space-y-1">
+        <Input
+          value={form.launch_command}
+          onChange={(e) => setForm((s) => ({ ...s, launch_command: e.target.value }))}
+          placeholder="启动命令（可选，如 C:\path\basalt.exe serve --port 8080）"
+        />
+        <p className="text-[10px] text-[var(--ink-muted)]">
+          翻译前若该地址没有在监听，自动执行这条命令把本机服务拉起来，等端口就绪后再发请求；留空则不自动拉起。
+          只有本机回环地址（127.0.0.1 / localhost）会执行命令。闲置后自动卸载模型，下次翻译时再次拉起。
+        </p>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
