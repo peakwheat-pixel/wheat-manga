@@ -33,6 +33,13 @@ interface WorkbenchPageProps {
 export function WorkbenchPage({
   books, selectedBookId, targetPage, onConsumeTargetPage, onSelectBook, onRefreshBooks, onNotify,
 }: WorkbenchPageProps) {
+  // V65 手动验收用：在开发者工具控制台执行
+  //   localStorage.setItem('nm:throw-workbench', '1')
+  // 再切到工作台，本页渲染即抛错，用来肉眼确认「页面级错误边界只替换内容区、
+  // 侧边栏仍可切页」。清掉这个键（localStorage.removeItem）就恢复正常，正式使用无影响
+  if (localStorage.getItem('nm:throw-workbench') === '1') {
+    throw new Error('V65 页面级错误边界测试');
+  }
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [textExchangeOpen, setTextExchangeOpen] = useState(false);
