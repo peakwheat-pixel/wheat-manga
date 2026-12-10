@@ -4,13 +4,14 @@ use crate::error::{AppError, AppResult};
 use crate::security::{credentials, endpoint};
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 37] = [
+    const ALLOWED: [&str; 38] = [
         "inpaint.strategy",
         "inpaint.mask_dilate_offset",
         "detector.conf_threshold",
         "default.sfx_policy",
         "vram.idle_auto_release_secs",
         "vram.auto_unload_llm_on_book_done",
+        "vram.kill_llm_on_idle",
         "translation.active_provider_id",
         "translation.active_template_id",
         "translation.timeout_secs",
@@ -59,6 +60,7 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
             }
         }
         "vram.auto_unload_llm_on_book_done"
+        | "vram.kill_llm_on_idle"
         | "typeset.auto_font_enabled"
         | "typeset.auto_font_size"
         | "typeset.auto_text_color"

@@ -17,6 +17,8 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting }: PipelineDefa
   const idleAutoRelease = rawIdleSecs === undefined ? true : Number(rawIdleSecs) > 0;
   const rawAutoUnload = settingsMap['vram.auto_unload_llm_on_book_done'];
   const autoUnloadOnBookDone = rawAutoUnload === undefined ? false : Boolean(rawAutoUnload);
+  const rawKillOnIdle = settingsMap['vram.kill_llm_on_idle'];
+  const killLlmOnIdle = rawKillOnIdle === undefined ? false : Boolean(rawKillOnIdle);
   const autoExtractGlossary = settingsMap['glossary.auto_extract_on_book_run'] === undefined ? true : Boolean(settingsMap['glossary.auto_extract_on_book_run']);
 
   const [dilateDraft, setDilateDraft] = useState(dilateOffset);
@@ -89,6 +91,14 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting }: PipelineDefa
           <input type="checkbox" checked={autoUnloadOnBookDone} onChange={(e) => void onSetSetting('vram.auto_unload_llm_on_book_done', e.target.checked)} />
           翻译完成后立即卸载模型（默认关闭，改由 5 分钟闲置或关闭窗口时自动卸载）
         </label>
+        <label className="flex items-center gap-2 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer">
+          <input type="checkbox" checked={killLlmOnIdle} onChange={(e) => void onSetSetting('vram.kill_llm_on_idle', e.target.checked)} />
+          闲置释放时连本机翻译服务进程一起结束
+        </label>
+        <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+          默认关闭：闲置后只卸载模型，进程留着，下次翻译加载更快。开启后会结束由本软件拉起的服务进程（含子进程）；
+          你自己手动启动的实例不会被结束。关闭软件时本软件拉起的进程总会结束。
+        </p>
       </div>
     </Card>
   );

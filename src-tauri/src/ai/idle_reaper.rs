@@ -27,6 +27,14 @@ pub fn read_idle_release_secs(db: &DbManager) -> u64 {
     }
 }
 
+/// 闲置释放时是否连本程序拉起的翻译服务进程一起结束（默认否：只卸载模型，下次加载更快）
+pub fn read_kill_llm_on_idle(db: &DbManager) -> bool {
+    repo_settings::get_all_settings(db)
+        .ok()
+        .and_then(|s| s.get("vram.kill_llm_on_idle").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
+
 /// 解析当前激活翻译供应商是否为本机回环地址，若是则返回其 origin（含 scheme/host/port）。
 /// 生产代码走 `vram_reclaim::resolve_loopback_target`，这个函数只供测试断言使用
 #[cfg(test)]
@@ -94,6 +102,19 @@ pub async fn run_idle_release_tick(
     }
     for (origin, model) in expired_llms {
         let _ = crate::ai::vram_reclaim::unload_loopback_llm(&origin, model.as_deref()).await;
+    }
+    // 可选：卸载之后再结束本程序拉起的进程（只按自己记录的 PID，手动启动的不受影响）
+    if crate::ai::llm_process::has_spawned_children() {
+        let db_k = db.clone();
+        let kill = tokio::task::spawn_blocking(move || read_kill_llm_on_idle(&db_k)).await.unwrap_or(false);
+        if kill {
+            let (killed, total) = crate::ai::llm_process::kill_spawned_children();
+            crate::logging::log_info(
+                "llm_launcher",
+                "idle_kill_children",
+                &format!("闲置释放：已结束本程序拉起的翻译服务进程 {killed}/{total} 个"),
+            );
+        }
     }
     true
 }

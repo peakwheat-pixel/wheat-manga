@@ -289,6 +289,9 @@ pub fn run() {
                 )
                 .await;
             });
+            // 卸载模型之后再结束本程序自己拉起的翻译服务进程。
+            // 只按自己记录的 PID 动手，手动启动的实例不会被误杀
+            let _ = ai::llm_process::kill_spawned_children();
         }
     });
 }

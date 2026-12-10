@@ -229,6 +229,8 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
         ("default.sfx_policy", serde_json::json!("skip")),
         ("vram.idle_auto_release_secs", serde_json::json!(300)),
         ("vram.auto_unload_llm_on_book_done", serde_json::json!(false)),
+        // 闲置释放时是否连本程序拉起的翻译服务进程一起结束（默认只卸载模型）
+        ("vram.kill_llm_on_idle", serde_json::json!(false)),
         ("translation.providers", default_providers),
         ("translation.active_provider_id", serde_json::json!("ollama-local")),
         ("typeset.auto_font_enabled", serde_json::json!(true)),
