@@ -5,8 +5,12 @@
 //! 应用退出时结束**本程序自己拉起的**进程。手动启动的实例只卸载模型、不结束进程——
 //! 同一个端口上是谁拉起的无法可靠区分，只按自己记录的 PID 动手才不会误杀。
 //!
-//! 安全边界：只有本机回环地址（localhost / 127.0.0.1 / ::1）的供应商才允许执行启动命令。
-//! 远程地址配了命令一律忽略并记一条日志：否则「在设置里填个 URL」就等于任意代码执行。
+//! 安全边界（三层）：
+//! 1. 只有本机回环地址（localhost / 127.0.0.1 / ::1）的供应商才允许执行启动命令；
+//!    远程地址配了命令一律忽略并记日志，否则「在设置里填个 URL」就等于任意代码执行。
+//! 2. **不经 shell**：命令解析成「可执行文件 + 参数列表」后直接 `Command::new`，
+//!    不经过 `cmd /C` / `sh -c`，因此 `&&`、`|`、`>` 等 shell 语法不会被解释。
+//! 3. 可执行文件后缀限定为 `.exe` / `.cmd` / `.bat` / `.com`，其余一律拒绝。
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -138,26 +142,65 @@ async fn wait_until_listening(origin: &str) -> bool {
     false
 }
 
-/// 执行启动命令。Windows 上经 `cmd /C`，其它平台经 `sh -c`：用户配置的是完整命令行，
-/// 而不是单个可执行文件路径，这样才能带参数、带环境变量前缀
-fn run_command(command: &str) -> Result<u32, String> {
-    #[cfg(target_os = "windows")]
-    let mut child = Command::new("cmd")
-        .args(["/C", command])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法执行启动命令: {e}"))?;
+/// 把配置的启动命令解析成「可执行文件 + 参数列表」，不做任何 shell 解释。
+/// 支持双引号包住带空格的路径，如 `"C:\Program Files\Basalt\basalt.exe" serve`。
+/// `&&`、`|`、`>` 会原样作为参数字符串传给程序，不会被当成 shell 语法。
+pub(crate) fn parse_argv(command: &str) -> Result<(String, Vec<String>), String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    let mut has_token = false;
+    for ch in command.chars() {
+        match ch {
+            '"' => {
+                in_quote = !in_quote;
+                has_token = true;
+            }
+            c if c.is_whitespace() && !in_quote => {
+                if has_token {
+                    out.push(std::mem::take(&mut cur));
+                    has_token = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if in_quote {
+        return Err("启动命令里的双引号没有闭合".to_string());
+    }
+    if has_token {
+        out.push(cur);
+    }
+    let mut iter = out.into_iter();
+    let program = iter.next().ok_or_else(|| "启动命令为空".to_string())?;
+    Ok((program, iter.collect()))
+}
 
-    #[cfg(not(target_os = "windows"))]
-    let mut child = Command::new("sh")
-        .args(["-c", command])
+/// 可执行文件后缀白名单：不让配置项变成「随便执行一个文件」
+pub(crate) fn is_allowed_program(program: &str) -> bool {
+    let lower = program.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat", ".com"].iter().any(|ext| lower.ends_with(ext))
+}
+
+/// 执行启动命令：解析成参数列表后直接启动，不经 shell。
+///
+/// 不用 `cmd /C "<整条命令>"` 有两个原因：Windows 的引号规则会让 `cd /d X && app.exe`
+/// 这类复合命令解析错位（实测只开了个交互 shell 就退出）；把输入交给 shell 也带来注入面。
+fn run_command(command: &str) -> Result<u32, String> {
+    let (program, args) = parse_argv(command)?;
+    if !is_allowed_program(&program) {
+        return Err(format!("启动命令只接受 .exe / .cmd / .bat / .com，收到: {program}"));
+    }
+    let mut child = Command::new(&program)
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("无法执行启动命令: {e}"))?;
+        .map_err(|e| format!("无法启动 {program}: {e}"))?;
 
     let pid = child.id();
     // 命令本身立刻失败时把 stderr 带进错误里，比只报「等待超时」有用得多。
@@ -203,43 +246,5 @@ impl SpawnOutcome {
     /// 是否可以继续发翻译请求（由后续请求自己判断成败）
     pub fn can_proceed(&self) -> bool {
         matches!(self, Self::AlreadyRunning | Self::SpawnedAndReady | Self::NotConfigured)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loopback_detection_covers_localhost_and_private_loopbacks() {
-        assert!(is_loopback_origin("http://127.0.0.1:8080"));
-        assert!(is_loopback_origin("http://localhost:11434"));
-        assert!(is_loopback_origin("http://[::1]:8080"));
-        // 非回环一律拒绝
-        assert!(!is_loopback_origin("http://192.168.1.10:8080"));
-        assert!(!is_loopback_origin("https://api.deepseek.com"));
-        assert!(!is_loopback_origin(""));
-    }
-
-    #[tokio::test]
-    async fn unreachable_origin_is_not_listening() {
-        // 9 号端口通常没有服务；连不上即视为未监听
-        assert!(!is_listening("http://127.0.0.1:9").await);
-    }
-
-    #[test]
-    fn empty_command_is_not_configured() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let out = rt.block_on(ensure_running("http://127.0.0.1:9", None));
-        assert_eq!(out, SpawnOutcome::NotConfigured);
-        assert!(out.can_proceed());
-    }
-
-    #[test]
-    fn remote_origin_refuses_to_run_command() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let out = rt.block_on(ensure_running("https://example.com", Some("echo hi")));
-        assert_eq!(out, SpawnOutcome::RefusedRemote);
-        assert!(!out.can_proceed());
     }
 }

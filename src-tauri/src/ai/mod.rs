@@ -16,6 +16,8 @@ pub mod inpaint_tiling;
 pub mod llm_autostart;
 pub mod llm_launcher;
 pub mod llm_process;
+#[cfg(test)]
+mod llm_launcher_tests;
 pub mod ocr_hayai;
 pub mod ocr_hayai_v27;
 mod ocr_hayai_v27_batch;
