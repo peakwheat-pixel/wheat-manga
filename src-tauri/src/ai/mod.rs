@@ -28,6 +28,7 @@ pub mod registry;
 pub mod resize_util;
 pub mod traits;
 pub mod translate;
+pub mod translate_http;
 pub mod translate_parse;
 mod translate_repair;
 pub(crate) mod translate_retry;

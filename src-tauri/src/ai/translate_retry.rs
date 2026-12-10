@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 
-use crate::ai::translate::{send_chat_once, LlmEndpointConfig};
+use crate::ai::translate::LlmEndpointConfig;
+use crate::ai::translate_http::send_chat_once;
 use crate::error::AppResult;
 
 /// 429 / 502 / 503 / 504 的最多重试次数（不含首次请求）
