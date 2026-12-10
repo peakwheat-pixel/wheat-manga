@@ -42,12 +42,16 @@ class PreprocessGateTests(unittest.TestCase):
         self.assertFalse(bad["preprocess_ok"] or bad["passed"])
         self.assertIn("超过门槛 0.0001", bad["preprocess_note"])
 
-    def test_main_detector_keeps_a_loose_limit_until_measured(self):
-        # 同样 5e-3 的差值，对门槛 1e-2 的主力检测器仍算对齐；0.25 则不通过
-        ok = self.evaluate("ja_ok", "rfdetr-seg-2xl", (0.0, 5e-3))
+    def test_main_detector_limit_follows_the_measured_value(self):
+        # 2026-12-10 用独立 PyTorch 参考实测 13 页最大 3.38e-4，门槛收紧到 2e-3：
+        # 实测值以内算对齐，明显超出（5e-3，是旧门槛下的样板值）就不通过
+        ok = self.evaluate("ja_ok", "rfdetr-seg-2xl", (0.0, 3.38e-4))
         self.assertTrue(ok["preprocess_ok"] and ok["passed"])
-        bad = self.evaluate("ja_bad", "rfdetr-seg-2xl", (0.0, 0.25))
+        bad = self.evaluate("ja_bad", "rfdetr-seg-2xl", (0.0, 5e-3))
         self.assertFalse(bad["preprocess_ok"] or bad["passed"])
+        self.assertIn("超过门槛 0.002", bad["preprocess_note"])
+        huge = self.evaluate("ja_huge", "rfdetr-seg-2xl", (0.0, 0.25))
+        self.assertFalse(huge["preprocess_ok"] or huge["passed"])
 
     def test_one_sided_export_fails_but_pages_without_tensors_are_not_gated(self):
         name = detector_preprocess.PREPROCESS_FILES["rtdetr-v2"]

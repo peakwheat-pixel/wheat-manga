@@ -23,8 +23,10 @@ PREPROCESS_FILE = PREPROCESS_FILES["rfdetr-seg-2xl"]
 # 输入张量逐元素最大绝对差的门槛（bench.py 并入每页的 passed）。
 # RT-DETR 的张量取值 0..1：2026-12-09 在 13 张黄金页上实测最大 4.8e-5（Rust 两遍 f32 累加与 torch 抗锯齿实现的舍入差），
 # 门槛取约 2 倍余量；插值方式或相位不对齐时的差在 1e-2 以上，拦得住。
-# 主力 RF-DETR 还没有实测值：先取只拦得住实质性偏差（归一化参数、抗锯齿开关）的宽松值，实测后再收紧
-MAX_ABS_DIFF = {"rfdetr-seg-2xl": 1e-2, "rtdetr-v2": 1e-4}
+# 主力 RF-DETR：2026-12-10 用独立 PyTorch 参考（rfdetr==1.7.0 + model.safetensors）实测 13 张黄金页，
+# 最大绝对差 3.38e-4（分布在 3.0e-4–3.4e-4，同样是两侧抗锯齿缩放的舍入差），门槛取 2e-3 留约 6 倍余量。
+# 此前是 1e-2（无实测依据的宽松值，比实测宽 30 倍），本次按实测收紧。
+MAX_ABS_DIFF = {"rfdetr-seg-2xl": 2e-3, "rtdetr-v2": 1e-4}
 
 
 def detector_preprocess(tile, size: int = INPUT_SIZE) -> np.ndarray:

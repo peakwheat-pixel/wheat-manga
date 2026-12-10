@@ -52,3 +52,6 @@ tools/model-bench/golden_rtdetr_reexport/
 tools/model-bench/rust_out_rtdetr_reexport/
 tools/model-bench/output_rtdetr_reexport/
 tools/model-bench/output_rtdetr_export/
+tools/model-bench/golden_v56/
+tools/model-bench/rust_out_v56/
+tools/model-bench/output_v56/
