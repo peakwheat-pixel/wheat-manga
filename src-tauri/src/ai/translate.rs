@@ -246,6 +246,10 @@ pub(crate) async fn post_chat_completion_with_launcher(
 ) -> AppResult<String> {
     let (status, text) = crate::ai::llm_autostart::run_with_auto_spawn(db, &cfg.base_url, || async { send_chat(client, cfg, body).await }).await?;
     crate::ai::vram_reclaim::record_local_llm_activity(&cfg.base_url, &cfg.model);
+    // 同时刷新「本程序拉起的进程」的活跃时间：闲置结束进程按它判断，翻译过就不算闲置
+    if let Ok(url) = reqwest::Url::parse(cfg.base_url.trim()) {
+        crate::ai::llm_process::touch_origin(&url.origin().ascii_serialization());
+    }
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
     if !status.is_success() {
         let msg = safe_http_error_summary("翻译接口返回错误", status, &text, &secrets);

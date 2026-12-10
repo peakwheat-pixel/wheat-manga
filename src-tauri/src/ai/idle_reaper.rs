@@ -80,8 +80,27 @@ pub async fn run_idle_release_tick(
             crate::ai::vram_reclaim::take_expired_idle_llms(max_idle),
         )
     };
+    // 结束本程序拉起的服务进程：必须在下面那个提前返回之前处理。
+    // 已拉起但从未成功翻译（或翻译失败）的服务不在 LAST_LOCAL_LLMS 里，
+    // 此时 expired_llms 为空、视觉引擎也可能没在闲置，若等到后面才判断就永远不会执行
+    let mut killed_children = 0;
+    if crate::ai::llm_process::has_spawned_children() {
+        let db_k = db.clone();
+        if tokio::task::spawn_blocking(move || read_kill_llm_on_idle(&db_k)).await.unwrap_or(false) {
+            // 只结束闲置超过阈值的：刚拉起或刚翻译过的不会被误杀
+            let (killed, total) = crate::ai::llm_process::kill_idle_children(max_idle);
+            killed_children = killed;
+            if total > 0 {
+                crate::logging::log_info(
+                    "llm_launcher",
+                    "idle_kill_children",
+                    &format!("闲置释放：已结束本程序拉起的翻译服务进程 {killed}/{total} 个"),
+                );
+            }
+        }
+    }
     if !visual_released && expired_llms.is_empty() {
-        return false;
+        return killed_children > 0;
     }
     let db_o = db.clone();
     let fallback_target = tokio::task::spawn_blocking(move || {
@@ -102,19 +121,6 @@ pub async fn run_idle_release_tick(
     }
     for (origin, model) in expired_llms {
         let _ = crate::ai::vram_reclaim::unload_loopback_llm(&origin, model.as_deref()).await;
-    }
-    // 可选：卸载之后再结束本程序拉起的进程（只按自己记录的 PID，手动启动的不受影响）
-    if crate::ai::llm_process::has_spawned_children() {
-        let db_k = db.clone();
-        let kill = tokio::task::spawn_blocking(move || read_kill_llm_on_idle(&db_k)).await.unwrap_or(false);
-        if kill {
-            let (killed, total) = crate::ai::llm_process::kill_spawned_children();
-            crate::logging::log_info(
-                "llm_launcher",
-                "idle_kill_children",
-                &format!("闲置释放：已结束本程序拉起的翻译服务进程 {killed}/{total} 个"),
-            );
-        }
     }
     true
 }
