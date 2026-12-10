@@ -28,16 +28,17 @@ interface WorkbenchPageProps {
   onSelectBook: (bookId: string) => void;
   onRefreshBooks: () => Promise<void>;
   onNotify: (kind: 'info' | 'error', text: string) => void;
+  /** V65 验收开关：数据目录存在标记文件时为 true，本页会故意抛错以验证页面级错误边界 */
+  debugThrow?: boolean;
 }
 
 export function WorkbenchPage({
-  books, selectedBookId, targetPage, onConsumeTargetPage, onSelectBook, onRefreshBooks, onNotify,
+  books, selectedBookId, targetPage, onConsumeTargetPage, onSelectBook, onRefreshBooks, onNotify, debugThrow,
 }: WorkbenchPageProps) {
-  // V65 手动验收用：在开发者工具控制台执行
-  //   localStorage.setItem('nm:throw-workbench', '1')
-  // 再切到工作台，本页渲染即抛错，用来肉眼确认「页面级错误边界只替换内容区、
-  // 侧边栏仍可切页」。清掉这个键（localStorage.removeItem）就恢复正常，正式使用无影响
-  if (localStorage.getItem('nm:throw-workbench') === '1') {
+  // V65 手动验收用：数据目录下放一个 nm-v65-throw-workbench.flag，本页渲染即抛错，
+  // 用来肉眼确认「页面级错误边界只替换内容区、侧边栏仍可切页」。删掉该文件即恢复正常，
+  // 正常使用不会存在这个文件
+  if (debugThrow) {
     throw new Error('V65 页面级错误边界测试');
   }
   const [glossaryOpen, setGlossaryOpen] = useState(false);

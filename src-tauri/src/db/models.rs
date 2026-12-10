@@ -145,6 +145,10 @@ pub struct AppInfo {
     pub cuda_runtime_ready: bool,
     pub cuda_status_message: String,
     pub vram_budget_note: String,
+    /// V65 手动验收开关：数据目录下存在 `nm-v65-throw-workbench.flag` 时为 true，
+    /// 前端据此让工作台页面故意抛错，用来肉眼确认页面级错误边界。默认 false
+    #[serde(default)]
+    pub debug_throw_workbench: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

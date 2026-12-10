@@ -115,6 +115,7 @@ export default function App() {
             onSelectBook={setSelectedBookId}
             onRefreshBooks={refreshAll}
             onNotify={notify}
+            debugThrow={appInfo?.debug_throw_workbench === true}
           />
         </ErrorBoundary>
       )}

@@ -62,6 +62,8 @@ fn app_info(db: &DbManager) -> AppInfo {
         cuda_runtime_ready: gpu.ort_ready && gpu.candle_ready,
         cuda_status_message: gpu.message,
         vram_budget_note: "EngineHub 分时互斥零常驻（16GB 显卡参考：2.66MP LaMa cuDNN 增量约 3.5GB / 峰值约 4.1GB；RF-DETR 2XL 检测瞬态上限 7.2GB，用完即释放）".to_string(),
+        // 验收开关：只在数据目录出现该标记文件时为 true，正常使用不会有这个文件
+        debug_throw_workbench: p.root.join("nm-v65-throw-workbench.flag").is_file(),
     }
 }
 

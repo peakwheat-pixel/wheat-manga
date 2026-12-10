@@ -156,6 +156,8 @@ export interface AppInfo {
   cuda_runtime_ready: boolean;
   cuda_status_message: string;
   vram_budget_note: string;
+  /** V65 验收开关：数据目录存在 `nm-v65-throw-workbench.flag` 时为 true */
+  debug_throw_workbench?: boolean;
 }
 
 export interface FontItem {
