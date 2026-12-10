@@ -5,6 +5,8 @@ use lopdf::xobject::PdfImage;
 use lopdf::{Document, Object, ObjectId};
 
 use crate::error::{AppError, AppResult};
+use crate::media::image_limits::decode_bounded;
+use crate::media::pdf_budget::check_stream_budget;
 use crate::media::pdf_geometry::{inherited_xobject_dict, verify_page_is_single_full_page_image};
 
 /// 页面显示旋转角（沿 Parent 链继承），取值 0..360
@@ -182,7 +184,7 @@ pub fn extract_pdf_page_raster(
         )));
     }
     if let Some(mime) = mime_from_magic(img.content) {
-        let decoded = image::load_from_memory(img.content)
+        let decoded = decode_bounded(img.content)
             .map_err(|e| AppError::Pdf(format!("解码校验 PDF 第 {page_num} 页图像失败: {e}")))?;
         if i64::from(decoded.width()) != img.width || i64::from(decoded.height()) != img.height {
             return Err(AppError::Validation("PDF 声明尺寸与实际位图不一致".into()));
@@ -198,6 +200,15 @@ pub fn extract_pdf_page_raster(
         .and_then(|o| o.as_stream())
         .map_err(|e| AppError::Pdf(format!("读取 PDF 第 {page_num} 页图像流失败: {e}")))?;
     let raw = if stream.dict.get(b"Filter").is_ok() {
+        // lopdf 是完整解压后才返回，必须在解压前按声明值把疑似解压炸弹挡掉
+        check_stream_budget(
+            page_num,
+            img.width,
+            img.height,
+            img.bits_per_component.unwrap_or(8),
+            img.color_space.as_deref(),
+            stream.content.len(),
+        )?;
         let mut temp_dict = stream.dict.clone();
         temp_dict.remove(b"Subtype");
         lopdf::Stream::new(temp_dict, stream.content.clone())

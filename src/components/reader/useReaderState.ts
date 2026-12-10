@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { clampPageIndex, stepSpreadIndex } from '@/lib/readerLayout';
+import { createSerializedSaver } from '@/lib/serializedSaver';
 import { api } from '@/lib/tauri';
+import { DEFAULT_TYPESET_POLICY, parseTypesetPolicy, type TypesetPolicy } from '@/lib/typesetPolicy';
 import type { ChapterSummary, FontItem, IssueKind, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
 
 function parseBookmarks(jsonStr: string): number[] {
@@ -22,6 +24,7 @@ export function useReaderState(
   const [chapters, setChapters] = useState<ChapterSummary[]>([]);
   const [state, setState] = useState<ReadingStateItem | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>([]);
+  const [typesetPolicy, setTypesetPolicy] = useState<TypesetPolicy>(DEFAULT_TYPESET_POLICY);
   const [issues, setIssues] = useState<IssueMarkerItem[]>([]);
   const [regionsMap, setRegionsMap] = useState<Record<string, RegionItem[]>>({});
   const [showTranslated, setShowTranslated] = useState(true);
@@ -39,8 +42,9 @@ export function useReaderState(
   activeBookRef.current = selectedBookId;
 
   useEffect(() => {
-    void api.listFonts().then((list) => {
+    void Promise.all([api.listFonts(), api.getSettingsMap().catch(() => null)]).then(([list, settings]) => {
       setFonts(list);
+      setTypesetPolicy(parseTypesetPolicy(settings));
       list.filter((f) => f.source === 'custom').slice(0, 12).forEach((f) => {
         void ensureCustomFontLoaded(f).catch(() => undefined);
       });
@@ -96,18 +100,23 @@ export function useReaderState(
       });
   }, []);
 
+  // 阅读状态串行化保存：快速翻页 / 滚动时同一时刻只有一个保存在途，排队期间只保留最新快照，
+  // 先发后至的旧快照不会把数据库里的进度覆盖回去
+  const stateSaver = useMemo(
+    () => createSerializedSaver<ReadingStateItem | null>(
+      (value) => (value ? api.saveReadingState(value) : Promise.resolve()),
+      (err) => onNotify('error', String(err)),
+    ),
+    [onNotify],
+  );
   const saveState = useCallback(async (patch: Partial<ReadingStateItem>) => {
     const cur = stateRef.current;
     if (!cur || cur.book_id !== activeBookRef.current) return;
     const next: ReadingStateItem = { ...cur, ...patch };
     setState(next);
     stateRef.current = next;
-    try {
-      await api.saveReadingState(next);
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  }, [onNotify]);
+    await stateSaver.request(() => stateRef.current);
+  }, [stateSaver]);
 
   const pageIdx = useMemo(
     () => (state ? clampPageIndex(state.current_page_index, pages.length) : 0),
@@ -208,7 +217,7 @@ export function useReaderState(
   }, [pages.length, saveState]);
 
   return {
-    pages, chapters, state, fonts, issues, regionsMap, pageIdx, bookmarks,
+    pages, chapters, state, fonts, typesetPolicy, issues, regionsMap, pageIdx, bookmarks,
     showTranslated, immersive, coverSingle, jumpTarget, pinMode, pendingPin, exportOpen,
     setShowTranslated, setImmersive, setCoverSingle, setPinMode, setPendingPin, setExportOpen,
     saveState, ensurePageRegions, toggleBookmark, stepPage, jumpToPage, submitPinIssue,

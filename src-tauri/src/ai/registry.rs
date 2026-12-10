@@ -64,8 +64,19 @@ fn is_safe_rel_model_path(rel: &str) -> bool {
     !rel.is_empty() && !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// 扫描外置 models/{detector,ocr,inpaint,upscale}/<model-id>/model.json 并校验权重与 SHA-256（带 (mtime, size) 缓存）
+/// 凭据探测：http_plugin 插件 `task` / `model_id` 在服务地址 `url` 上是否已存有凭据。生产环境查系统凭据管理器，测试注入自己的实现
+pub type SecretProbe<'a> = &'a dyn Fn(&str, &str, &str) -> bool;
+
+/// 扫描外置 models/{detector,ocr,inpaint,upscale}/<model-id>/model.json 并校验权重与 SHA-256（带 (mtime, size) 缓存）；
+/// 遇到 http_plugin 插件会读一次系统凭据管理器，判断是否已存凭据
 pub fn scan_models_dir(models_dir: &Path) -> AppResult<Vec<ModelPluginInfo>> {
+    scan_models_dir_with(models_dir, Some(&|task, id, url| {
+        crate::security::endpoint::plugin(&credentials::http_plugin_account_scoped(task, id), url).ok().flatten().is_some()
+    }))
+}
+
+/// 同 `scan_models_dir`。`probe` 传 `None` 时不探测凭据（`has_secret` 一律为空），用于不该读凭据管理器的场合
+pub fn scan_models_dir_with(models_dir: &Path, probe: Option<SecretProbe>) -> AppResult<Vec<ModelPluginInfo>> {
     let mut plugins = Vec::new();
     for task in MODEL_TASKS {
         let task_dir = models_dir.join(task);
@@ -82,7 +93,7 @@ pub fn scan_models_dir(models_dir: &Path) -> AppResult<Vec<ModelPluginInfo>> {
             if !manifest_path.is_file() {
                 continue;
             }
-            plugins.push(parse_model_dir(task, &model_dir, &manifest_path));
+            plugins.push(parse_model_dir(task, &model_dir, &manifest_path, probe));
         }
     }
     plugins.sort_by(|a, b| a.task.cmp(&b.task).then_with(|| a.id.cmp(&b.id)));
@@ -99,7 +110,12 @@ pub fn scan_models_dir(models_dir: &Path) -> AppResult<Vec<ModelPluginInfo>> {
     Ok(plugins)
 }
 
-fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) -> ModelPluginInfo {
+fn parse_model_dir<'a>(
+    expected_task: &str,
+    model_dir: &Path,
+    manifest_path: &Path,
+    probe: Option<SecretProbe<'a>>,
+) -> ModelPluginInfo {
     let fallback_id = model_dir
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -207,8 +223,14 @@ fn parse_model_dir(expected_task: &str, model_dir: &Path, manifest_path: &Path) 
         }
     }
 
-    let has_secret = is_http_plugin
-        .then(|| manifest.defaults.as_ref().and_then(|v| v.get("endpoint")?.as_str()).and_then(|url| crate::security::endpoint::plugin(&credentials::http_plugin_account_scoped(&manifest.task, &manifest.id), url).ok().flatten()).is_some());
+    // 只有 http_plugin 插件需要知道凭据在不在；凭据只经调用方给的探测函数读，本函数不直接碰凭据管理器
+    let has_secret = if is_http_plugin {
+        manifest.defaults.as_ref()
+            .and_then(|v| v.get("endpoint")?.as_str())
+            .and_then(|url| probe.map(|probe| probe(&manifest.task, &manifest.id, url)))
+    } else {
+        None
+    };
 
     ModelPluginInfo {
         id: manifest.id,

@@ -1,13 +1,16 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use reqwest::Url;
 use tokio::sync::Mutex;
 use tokio::time::MissedTickBehavior;
 
 use crate::ai::engine_hub::EngineHub;
+#[cfg(test)]
 use crate::ai::translate::is_local_loopback_endpoint;
 use crate::db::{repo_settings, DbManager};
+use crate::export::ExportManager;
 
 pub const DEFAULT_IDLE_RELEASE_SECS: u64 = 300;
 pub const IDLE_CHECK_INTERVAL_SECS: u64 = 30;
@@ -24,7 +27,9 @@ pub fn read_idle_release_secs(db: &DbManager) -> u64 {
     }
 }
 
-/// 解析当前激活翻译供应商是否为本机回环地址，若是则返回其 origin（含 scheme/host/port）
+/// 解析当前激活翻译供应商是否为本机回环地址，若是则返回其 origin（含 scheme/host/port）。
+/// 生产代码走 `vram_reclaim::resolve_loopback_target`，这个函数只供测试断言使用
+#[cfg(test)]
 pub fn resolve_active_loopback_origin(db: &DbManager) -> Option<String> {
     let settings = repo_settings::get_all_settings(db).ok()?;
     let active_id = settings
@@ -42,11 +47,6 @@ pub fn resolve_active_loopback_origin(db: &DbManager) -> Option<String> {
     Url::parse(base_url.trim())
         .ok()
         .map(|u| u.origin().ascii_serialization())
-}
-
-/// 向本机回环推理服务发一次卸载探测（由 vram_reclaim 统一兼容 Basalt /v1/unload 与 Ollama keep_alive=0）
-pub async fn probe_loopback_unload(origin: &str) {
-    let _ = crate::ai::vram_reclaim::unload_loopback_llm(origin, None).await;
 }
 
 /// 单轮闲置检查与释放：先非阻塞尝试获取 pipeline_lock，同时检查视觉槽位和回环 LLM 活跃时间戳
@@ -98,11 +98,13 @@ pub async fn run_idle_release_tick(
     true
 }
 
-/// 在 Tauri 异步运行时启动每 30 秒执行一次的显存闲置自动释放后台循环（单进程无子进程）
+/// 在 Tauri 异步运行时启动每 30 秒执行一次的后台巡检：回收被遗弃的导出会话，
+/// 并按闲置时长自动释放显存（单进程无子进程）
 pub fn spawn_idle_reaper(
     db: Arc<DbManager>,
     engine_hub: Arc<EngineHub>,
     pipeline_lock: Arc<Mutex<()>>,
+    export_manager: Arc<ExportManager>,
 ) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(IDLE_CHECK_INTERVAL_SECS));
@@ -110,6 +112,9 @@ pub fn spawn_idle_reaper(
         ticker.tick().await;
         loop {
             ticker.tick().await;
+            // 导出会话自己就持有 pipeline_lock，回收不能放进 run_idle_release_tick：它拿不到锁会直接返回
+            let sessions = export_manager.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || sessions.reclaim_idle_sessions(Instant::now())).await;
             let _ = run_idle_release_tick(&db, &engine_hub, &pipeline_lock).await;
         }
     });

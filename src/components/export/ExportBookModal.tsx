@@ -6,6 +6,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Select } from '@/components/ui/Input';
 import { rasterizePageToBytes } from '@/lib/pageRasterizer';
 import { api } from '@/lib/tauri';
+import { parseTypesetPolicy } from '@/lib/typesetPolicy';
+import { setExporting as markExporting } from '@/lib/workbenchActivity';
 import type { BookSummary, ExportFormat, ExportImageFormat, FontItem } from '@/lib/types';
 
 interface ExportBookModalProps {
@@ -62,6 +64,13 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     }
   }, [open]);
 
+  // 弹窗被卸载（页面重载、被切走）时取消还没结束的会话：后端的导出锁随会话释放，不会一直占着
+  useEffect(() => () => {
+    cancelFlagRef.current = true;
+    const sid = sessionIdRef.current;
+    if (sid) void api.cancelExportSession(sid).catch(() => undefined);
+  }, []);
+
   const handleClose = () => {
     const dlg = dialogRef.current;
     if (dlg) dlg.returnValue = '';
@@ -95,6 +104,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     if (!picked || !dialogRef.current?.open) return;
 
     setExporting(true);
+    markExporting(true);
     cancelFlagRef.current = false;
     let sessionId: string | null = null;
     try {
@@ -110,7 +120,12 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       });
       sessionIdRef.current = sessionId;
       if (cancelFlagRef.current) throw new Error('导出已取消');
-      const [pages, fonts] = await Promise.all([api.listBookPages(book.id), api.listFonts()]);
+      const [pages, fonts, settingsMap] = await Promise.all([
+        api.listBookPages(book.id),
+        api.listFonts(),
+        api.getSettingsMap().catch(() => null),
+      ]);
+      const typesetPolicy = parseTypesetPolicy(settingsMap);
       if (!pages.length) throw new Error('当前书籍没有任何可导出页面');
       const missing = pages.filter((p) => !p.clean_image_path || p.clean_file_missing);
       const confirmed = new Set<string>();
@@ -136,6 +151,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
             if (confirmed.has(p.id)) return true;
             return confirmFallback(`第 ${p.page_index + 1} 页的擦除底图已损坏或不可读取。是否使用含原文的原图继续？${overlapHint}`);
           },
+          typesetPolicy,
         );
         if (cancelFlagRef.current) throw new Error('导出已取消');
         if (exportFormat === 'pdf' && includeText) {
@@ -159,6 +175,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     } finally {
       sessionIdRef.current = null;
       setExporting(false);
+      markExporting(false);
       setProgress(null);
     }
   };

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, FolderOpen, KeyRound, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import type { ModelPluginInfo } from '@/lib/types';
@@ -14,7 +15,7 @@ interface ModelsSectionProps {
   models: ModelPluginInfo[];
   activeModels: Record<string, string>;
   onSelectActiveModel: (task: string, modelId: string) => void;
-  onSaveHttpSecret: (modelId: string, apiKey: string, task: string) => Promise<void>;
+  onSaveHttpSecret: (modelId: string, apiKey: string, task: string) => Promise<boolean>;
   onDeleteHttpSecret: (modelId: string, task: string) => Promise<void>;
   onRefresh: () => void;
   onOpenDir: () => void;
@@ -40,6 +41,7 @@ export function ModelsSection({
   onOpenDir,
 }: ModelsSectionProps) {
   const [tokenInputs, setTokenInputs] = useState<Record<string, string>>({});
+  const [clearingSecret, setClearingSecret] = useState<{ id: string; task: string } | null>(null);
   return (
     <Card className="p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -126,13 +128,14 @@ export function ModelsSection({
                         onClick={async () => {
                           const tok = (tokenInputs[inputKey] ?? '').trim();
                           if (!tok) return;
-                          await onSaveHttpSecret(m.id, tok, m.task);
-                          setTokenInputs((prev) => ({ ...prev, [inputKey]: '' }));
+                          const saved = await onSaveHttpSecret(m.id, tok, m.task);
+                          // 保存失败时保留输入，避免 keyring 写入失败后要重新去服务商控制台获取 Token
+                          if (saved) setTokenInputs((prev) => ({ ...prev, [inputKey]: '' }));
                         }}
                       >
                         保存
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => void onDeleteHttpSecret(m.id, m.task)}>
+                      <Button size="sm" variant="ghost" onClick={() => setClearingSecret({ id: m.id, task: m.task })}>
                         清除
                       </Button>
                     </div>
@@ -144,6 +147,20 @@ export function ModelsSection({
           })}
         </div>
       )}
+      <ConfirmDialog
+        open={clearingSecret !== null}
+        title="确认清除该插件的凭据？"
+        description={clearingSecret ? `将从 Windows 凭据管理器中移除插件 ${clearingSecret.id} 已保存的 Bearer Token，之后相关的生成式重绘 / 超分请求会因缺少凭据而失败。` : ''}
+        confirmLabel="确认清除"
+        cancelLabel="取消"
+        destructive
+        onConfirm={async () => {
+          const target = clearingSecret;
+          setClearingSecret(null);
+          if (target) await onDeleteHttpSecret(target.id, target.task);
+        }}
+        onCancel={() => setClearingSecret(null)}
+      />
     </Card>
   );
 }

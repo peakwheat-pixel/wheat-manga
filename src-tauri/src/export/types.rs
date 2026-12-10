@@ -49,21 +49,58 @@ pub(crate) struct FinalizeJob {
     pub(crate) export_format: String,
     pub(crate) include_text: bool,
     pub(crate) output_path: PathBuf,
+    pub(crate) target_snapshot: TargetSnapshot,
     pub(crate) pages: Vec<StoredExportPage>,
+}
+
+/// 会话开始时导出目标文件的状态。保存对话框确认覆盖之后到提交之前可能相隔数分钟，
+/// 期间目标若被别的程序新建或改写，提交时据此拒绝覆盖
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetSnapshot {
+    Missing,
+    Present { modified_nanos: u128, len: u64 },
+}
+
+impl TargetSnapshot {
+    pub(crate) fn capture(path: &Path) -> Self {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => TargetSnapshot::Present {
+                modified_nanos: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos()),
+                len: meta.len(),
+            },
+            Err(_) => TargetSnapshot::Missing,
+        }
+    }
+
+    /// 目标文件与快照不一致（被新建或改写）即拒绝
+    pub(crate) fn ensure_unchanged(&self, path: &Path) -> crate::error::AppResult<()> {
+        if TargetSnapshot::capture(path) == *self {
+            return Ok(());
+        }
+        Err(crate::error::AppError::Validation(
+            "导出目标文件在导出期间被新建或修改，已拒绝覆盖，请另存为其他文件名".into(),
+        ))
+    }
 }
 
 /// 已写出、尚未提交到目标位置的导出成品；未经提交即丢弃时自动清理临时文件
 pub(crate) struct StagedExport {
     tmp_path: PathBuf,
     output_path: PathBuf,
+    target_snapshot: TargetSnapshot,
     page_count: usize,
 }
 
 impl StagedExport {
-    pub(crate) fn new(tmp_path: PathBuf, output_path: PathBuf, page_count: usize) -> Self {
+    pub(crate) fn new(tmp_path: PathBuf, output_path: PathBuf, target_snapshot: TargetSnapshot, page_count: usize) -> Self {
         Self {
             tmp_path,
             output_path,
+            target_snapshot,
             page_count,
         }
     }
@@ -72,8 +109,9 @@ impl StagedExport {
         &self.tmp_path
     }
 
-    /// 在与导入相同的提交边界锁下复验来源并原子替换目标
+    /// 先确认目标文件仍是会话开始时的那个，再在与导入相同的提交边界锁下复验来源并原子替换
     pub(crate) fn commit(self, db: &DbManager) -> AppResult<ExportResult> {
+        self.target_snapshot.ensure_unchanged(&self.output_path)?;
         commit_export_file(db, &self.tmp_path, &self.output_path)?;
         let meta = std::fs::metadata(&self.output_path)?;
         Ok(ExportResult {

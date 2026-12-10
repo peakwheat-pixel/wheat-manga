@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { BookOpen, CheckSquare, FolderOpen, Layers, Pencil, Sparkles, Square, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -42,6 +43,9 @@ export function BookCard({
   onRequestDelete,
 }: BookCardProps) {
   const coverSrc = book.cover_page_id ? nmBookCoverUrl(book.id) : null;
+  // 加载失败按封面地址记录：地址一变（封面更新）就自动回到正常显示
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const coverFailed = coverSrc !== null && failedSrc === coverSrc;
   const totalPages = Math.max(0, book.page_count);
   const donePages = Math.max(0, Math.min(book.done_count, totalPages));
   const progressPct = totalPages > 0 ? Math.round((donePages / totalPages) * 100) : 0;
@@ -59,18 +63,19 @@ export function BookCard({
         className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden bg-[var(--surface-muted)]"
         title={batchMode ? '点击勾选/取消' : '点击查看书籍详情与章节'}
       >
-        {coverSrc ? (
+        {coverSrc && !coverFailed ? (
           <img
             src={coverSrc}
             alt={book.title}
             loading={index < 8 ? 'eager' : 'lazy'}
             decoding="async"
+            onError={() => setFailedSrc(coverSrc)}
             className="h-full w-full object-cover"
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[var(--ink-muted)]">
             <Layers className="h-8 w-8 opacity-60" />
-            <span>暂无页面（点击添加章节）</span>
+            <span>{coverSrc ? '封面加载失败' : '暂无页面（点击添加章节）'}</span>
           </div>
         )}
 
@@ -121,7 +126,7 @@ export function BookCard({
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
             <span>已完成 {donePages} / {totalPages} 页</span>
-            <span className="font-mono">{progressPct}%</span>
+            <span className="font-mono tabular-nums">{progressPct}%</span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
             <div
@@ -134,31 +139,32 @@ export function BookCard({
           </div>
         </div>
 
-        <div className="mt-auto flex items-center justify-between gap-1 border-t border-[var(--border)] pt-2.5">
-          <div className="flex gap-1">
-            <Button size="sm" variant="primary" onClick={() => onOpenWorkbench(book.id)}>
-              <Sparkles className="h-3.5 w-3.5" />
+        <div className="mt-auto flex items-center justify-between gap-1.5 border-t border-[var(--border)] pt-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Button size="sm" variant="primary" className="h-8 px-2.5 whitespace-nowrap" onClick={() => onOpenWorkbench(book.id)}>
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
               工作台
             </Button>
-            <Button size="sm" variant="outline" onClick={() => onOpenReader(book.id)}>
-              <BookOpen className="h-3.5 w-3.5" />
+            <Button size="sm" variant="outline" className="h-8 px-2.5 whitespace-nowrap" onClick={() => onOpenReader(book.id)}>
+              <BookOpen className="h-3.5 w-3.5 shrink-0" />
               阅读
             </Button>
           </div>
-          <div className="flex gap-0.5">
-            <Button size="icon" variant="ghost" title="详情与章节" onClick={() => onOpenDetail(book)}>
-              <FolderOpen className="h-4 w-4" />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button size="icon" variant="ghost" className="h-7 w-7" title="详情与章节" onClick={() => onOpenDetail(book)}>
+              <FolderOpen className="h-3.5 w-3.5" />
             </Button>
-            <Button size="icon" variant="ghost" title="编辑信息" onClick={() => onEditBook(book)}>
-              <Pencil className="h-4 w-4" />
+            <Button size="icon" variant="ghost" className="h-7 w-7" title="编辑信息" onClick={() => onEditBook(book)}>
+              <Pencil className="h-3.5 w-3.5" />
             </Button>
             <Button
               size="icon"
               variant="ghost"
+              className="h-7 w-7"
               title="从书架移除（不删除磁盘原文件）"
               onClick={() => onRequestDelete(book)}
             >
-              <Trash2 className="h-4 w-4 text-[var(--danger)]" />
+              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
             </Button>
           </div>
         </div>

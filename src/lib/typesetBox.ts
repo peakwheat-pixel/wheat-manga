@@ -1,0 +1,77 @@
+import type { RegionItem } from './types.ts';
+import type { AlignMode, TypesetPolicy } from './typesetPolicy.ts';
+
+function readAlign(raw: unknown, fallback: AlignMode): AlignMode {
+  return raw === 'start' || raw === 'center' || raw === 'end' ? raw : fallback;
+}
+
+/** 计算应用全局气泡框偏移（boxPaddingPx）后的等效像素包围盒 */
+export function resolveEffectiveBoxPx(
+  region: Pick<RegionItem, 'bbox_x' | 'bbox_y' | 'bbox_w' | 'bbox_h' | 'region_locked'>,
+  pageW: number,
+  pageH: number,
+  policy: TypesetPolicy,
+): { bx: number; by: number; bw: number; bh: number } {
+  const bx = region.bbox_x * pageW;
+  const by = region.bbox_y * pageH;
+  const bw = Math.max(16, region.bbox_w * pageW);
+  const bh = Math.max(16, region.bbox_h * pageH);
+  const pad = region.region_locked ? 0 : policy.boxPaddingPx;
+  if (!pad) return { bx, by, bw, bh };
+
+  const targetW = Math.max(16, bw + pad * 2);
+  const targetH = Math.max(16, bh + pad * 2);
+  const cx = bx + bw / 2;
+  const cy = by + bh / 2;
+  const nx = Math.max(0, Math.min(Math.max(0, pageW - 16), cx - targetW / 2));
+  const ny = Math.max(0, Math.min(Math.max(0, pageH - 16), cy - targetH / 2));
+  return {
+    bx: nx,
+    by: ny,
+    bw: Math.max(16, Math.min(pageW - nx, targetW)),
+    bh: Math.max(16, Math.min(pageH - ny, targetH)),
+  };
+}
+
+export function resolveEffectiveWritingMode(
+  region: Pick<RegionItem, 'writing_mode' | 'manual_edited'>,
+  policy: TypesetPolicy,
+): 'vertical' | 'horizontal' {
+  if (!region.manual_edited && policy.defaultWritingMode !== 'auto') {
+    return policy.defaultWritingMode;
+  }
+  return region.writing_mode === 'horizontal' ? 'horizontal' : 'vertical';
+}
+
+export function resolveEffectiveTextColor(
+  region: Pick<RegionItem, 'text_color' | 'manual_edited'>,
+  policy: TypesetPolicy,
+): string {
+  if (!region.manual_edited && !policy.autoTextColor && policy.defaultTextColor) {
+    return policy.defaultTextColor;
+  }
+  return region.text_color || '#000000';
+}
+
+export function resolveEffectiveTextAlign(
+  region: Pick<RegionItem, 'text_align' | 'manual_edited'>,
+  policy: TypesetPolicy,
+): AlignMode {
+  if (!region.manual_edited) return policy.defaultTextAlign;
+  return readAlign(region.text_align, policy.defaultTextAlign);
+}
+
+export function resolveEffectiveBlockAlign(
+  region: Pick<RegionItem, 'style_json' | 'manual_edited'>,
+  policy: TypesetPolicy,
+): AlignMode {
+  if (region.manual_edited && region.style_json) {
+    try {
+      const obj = JSON.parse(region.style_json) as { block_align?: unknown };
+      if (obj && typeof obj === 'object') return readAlign(obj.block_align, policy.defaultBlockAlign);
+    } catch {
+      // 忽略无效 style_json
+    }
+  }
+  return policy.defaultBlockAlign;
+}

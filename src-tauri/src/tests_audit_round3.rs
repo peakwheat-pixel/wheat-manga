@@ -8,8 +8,8 @@ use crate::ai::detector_post::{decode_rle_to_mask, mask_to_polygon_sized, mask_t
 use crate::ai::engine_hub::{select_ready_plugin, EngineHub};
 use crate::ai::glossary::{filter_confirmed_glossary, sample_lines_evenly};
 use crate::ai::inpaint_tiling::{im2col_buffer_bytes, IM2COL_FALLBACK_TILE};
-use crate::ai::registry::scan_models_dir;
-use crate::ai::traits::{ImageBuffer, InpaintEngine, InpaintStrategy, MaskBuffer};
+use crate::ai::registry::{scan_models_dir, ModelPluginInfo};
+use crate::ai::traits::{DetectedRegion, DetectorEngine, ImageBuffer, InpaintEngine, InpaintStrategy, MaskBuffer};
 use crate::ai::translate::{parse_translation_json, TranslateBubbleInput};
 use crate::commands::settings::{validate_provider_input, validate_setting_key};
 use crate::db::models::{ReadingStateItem, SaveProviderInput};
@@ -27,6 +27,12 @@ use crate::pipeline::mask_utils::{parse_hex_rgb, run_page_inpaint, PageInpaintJo
 
 fn tmp_root(name: &str) -> crate::tests::TempDirGuard {
     crate::tests::TempDirGuard::new(&format!("nmv2-r3-{name}"))
+}
+
+/// 什么也检测不到的检测器
+struct NoDet;
+impl DetectorEngine for NoDet {
+    fn detect(&self, _: &ImageBuffer, _: &str) -> AppResult<Vec<DetectedRegion>> { Ok(vec![]) }
 }
 
 #[test]
@@ -156,10 +162,18 @@ fn test_r3_backup_rollback_and_busy_cache_preserves_old_generation() {
 
 #[test]
 fn test_r3_hub_poison_zip_limit_glossary_case_pdf_and_mask320() {
-    // 1. 真实 EngineHub 中毒后仍可正常恢复、空 files 不可就绪
+    // 1. 真实 EngineHub 中毒后仍可正常恢复：释放之后检测器槽照常可用，能重新装进检测器并取出来用
     let hub = EngineHub::new();
+    let registry = vec![ModelPluginInfo {
+        id: "mock-det".into(), name: "mock-det".into(), task: "detector".into(), backend: "ort".into(), arch: "rfdetr_seg".into(),
+        languages: vec![], dir_path: ".".into(), weights_ready: true, sha256_verified: None, total_bytes: 1, files: vec![],
+        input: None, defaults: None, has_secret: None, error: None,
+    }];
     hub.poison_detector_for_test();
     hub.release_detector();
+    hub.seed_mock_engines(Some("mock-det"), Some(Arc::new(NoDet)), None, None, None, None);
+    let det = hub.get_detector_with_pref(&registry, Some("mock-det")).expect("中毒并释放之后仍应能重新加载检测器");
+    assert!(det.detect(&ImageBuffer { width: 2, height: 2, rgb: vec![0; 12] }, "ja").unwrap().is_empty());
 
     // 2. read_bounded_bytes 真实拒绝超限载荷（不信任 ZIP 声明尺寸）
     let oversize = vec![0xABu8; 64];

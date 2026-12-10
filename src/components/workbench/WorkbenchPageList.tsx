@@ -1,18 +1,29 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image as ImageIcon, List, Lock } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
+import {
+  PageListContextMenu,
+  type PageContextMenuPayload,
+  type PageListContextMenuHandle,
+} from '@/components/workbench/PageListContextMenu';
 import { nmPageThumbUrl } from '@/lib/tauri';
-import type { ChapterSummary, PageItem } from '@/lib/types';
+import type { ChapterSummary, PageItem, PipelineMode } from '@/lib/types';
 import { cn } from '@/lib/utils';
+
+type PageFilter = 'all' | 'failed' | 'issues';
 
 interface WorkbenchPageListProps {
   pages: PageItem[];
   chapters: ChapterSummary[];
   activePageIdx: number;
+  running: boolean;
   openIssueCountByPage: Map<string, number>;
   onSelectPage: (idx: number) => void;
+  onRunPageMode: (page: PageItem, mode: PipelineMode) => void;
+  onTogglePageLock: (page: PageItem) => void;
+  onExportPagePng: (page: PageItem) => void;
   onRevealPageSource: (pageId: string) => void;
 }
 
@@ -26,20 +37,52 @@ function statusDotClass(status: string): string {
 }
 
 export function WorkbenchPageList({
-  pages,
-  chapters,
-  activePageIdx,
-  openIssueCountByPage,
-  onSelectPage,
-  onRevealPageSource,
+  pages, chapters, activePageIdx, running, openIssueCountByPage,
+  onSelectPage, onRunPageMode, onTogglePageLock, onExportPagePng, onRevealPageSource,
 }: WorkbenchPageListProps) {
   const [listView, setListView] = useState<'thumb' | 'compact'>('thumb');
+  const [filter, setFilter] = useState<PageFilter>('all');
+  const listRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<PageListContextMenuHandle>(null);
+  const [menuPayload, setMenuPayload] = useState<PageContextMenuPayload | null>(null);
   const activePage = pages[activePageIdx];
-  const chapterMap = new Map(chapters.map((c) => [c.id, c]));
+  const chapterMap = useMemo(() => new Map(chapters.map((c) => [c.id, c])), [chapters]);
+
+  const failedCount = useMemo(() => pages.filter((p) => p.status === 'failed').length, [pages]);
+  const issuePagesCount = useMemo(
+    () => pages.filter((p) => (openIssueCountByPage.get(p.id) ?? 0) > 0).length,
+    [pages, openIssueCountByPage],
+  );
+
+  const visibleEntries = useMemo(
+    () =>
+      pages
+        .map((page, idx) => ({ page, idx }))
+        .filter(({ page }) => {
+          if (filter === 'failed') return page.status === 'failed';
+          if (filter === 'issues') return (openIssueCountByPage.get(page.id) ?? 0) > 0;
+          return true;
+        }),
+    [pages, filter, openIssueCountByPage],
+  );
+
+  useEffect(() => {
+    const box = listRef.current;
+    if (!box) return;
+    const el = box.querySelector<HTMLElement>(`[data-wb-page-idx="${activePageIdx}"]`);
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [activePageIdx, listView]);
+
+  const openContext = (ev: React.MouseEvent, page: PageItem) => {
+    ev.preventDefault();
+    const p = { clientX: ev.clientX, clientY: ev.clientY, page };
+    setMenuPayload(p);
+    menuRef.current?.openAt(p);
+  };
 
   return (
     <Card className="flex flex-col overflow-hidden p-2">
-      <div className="mb-2 flex items-center justify-between px-1">
+      <div className="mb-1.5 flex items-center justify-between px-1">
         <span className="text-xs font-semibold text-[var(--ink-muted)]">页面（{pages.length}）</span>
         <div className="flex items-center rounded border border-[var(--border)] bg-[var(--bg)] p-0.5 text-[11px]">
           <button
@@ -67,9 +110,31 @@ export function WorkbenchPageList({
         </div>
       </div>
 
-      {chapters.length > 0 && (
+      <div className="mb-1.5 flex items-center gap-1 text-[11px]">
+        {([
+          ['all', `全部`],
+          ['failed', `失败 ${failedCount}`],
+          ['issues', `问题 ${issuePagesCount}`],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setFilter(key)}
+            className={cn(
+              'flex-1 rounded px-1.5 py-0.5 whitespace-nowrap cursor-pointer',
+              filter === key
+                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {chapters.length > 1 && (
         <Select
-          className="mb-2 h-7 text-xs"
+          className="mb-1.5 h-7 text-xs"
           value={activePage?.chapter_id ?? ''}
           onChange={(e) => {
             const ch = chapters.find((c) => c.id === e.target.value);
@@ -86,16 +151,18 @@ export function WorkbenchPageList({
         </Select>
       )}
 
-      <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
-        {pages.map((p, idx) => {
+      <div ref={listRef} className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+        {visibleEntries.length === 0 ? (
+          <div className="py-6 text-center text-[11px] text-[var(--ink-muted)]">当前筛选无页面</div>
+        ) : visibleEntries.map(({ page: p, idx }, vIdx) => {
           const openIssues = openIssueCountByPage.get(p.id) ?? 0;
-          const prevChapterId = idx > 0 ? pages[idx - 1].chapter_id : null;
-          const showGroupHeader = chapters.length > 0 && p.chapter_id && p.chapter_id !== prevChapterId;
+          const prevChId = vIdx > 0 ? visibleEntries[vIdx - 1].page.chapter_id : null;
+          const showGroupHeader = chapters.length > 1 && p.chapter_id && p.chapter_id !== prevChId;
           const chTitle = p.chapter_id ? chapterMap.get(p.chapter_id)?.title : null;
           const isActive = idx === activePageIdx;
 
           return (
-            <div key={p.id}>
+            <div key={p.id} data-wb-page-idx={idx}>
               {showGroupHeader && chTitle && (
                 <div className="mt-1.5 mb-1 truncate border-t border-[var(--border)] px-1.5 pt-1.5 text-[11px] font-semibold text-[var(--ink-muted)]" title={chTitle}>
                   {chTitle}
@@ -106,11 +173,8 @@ export function WorkbenchPageList({
                 <button
                   type="button"
                   onClick={() => onSelectPage(idx)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    onRevealPageSource(p.id);
-                  }}
-                  title="左键切页；右键打开原图所在文件夹"
+                  onContextMenu={(e) => openContext(e, p)}
+                  title="左键切页；右键打开单页操作菜单"
                   className={cn(
                     'flex w-full items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-left text-xs cursor-pointer',
                     isActive ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--surface-muted)]',
@@ -129,11 +193,8 @@ export function WorkbenchPageList({
                 <button
                   type="button"
                   onClick={() => onSelectPage(idx)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    onRevealPageSource(p.id);
-                  }}
-                  title={`第 ${p.page_index + 1} 页（${p.status}）· 右键定位原图`}
+                  onContextMenu={(e) => openContext(e, p)}
+                  title={`第 ${p.page_index + 1} 页（${p.status}）· 右键打开单页菜单`}
                   className={cn(
                     'group relative block w-full overflow-hidden rounded-lg border p-1 text-left cursor-pointer transition-colors',
                     isActive
@@ -143,7 +204,7 @@ export function WorkbenchPageList({
                 >
                   <div className="relative h-32 w-full overflow-hidden rounded bg-slate-900/10">
                     <img
-                      src={nmPageThumbUrl(p.id)}
+                      src={nmPageThumbUrl(p.id, p.updated_at)}
                       alt={`第 ${p.page_index + 1} 页`}
                       loading="lazy"
                       decoding="async"
@@ -171,6 +232,17 @@ export function WorkbenchPageList({
           );
         })}
       </div>
+
+      <PageListContextMenu
+        ref={menuRef}
+        payload={menuPayload}
+        running={running}
+        onClose={() => setMenuPayload(null)}
+        onRunPageMode={onRunPageMode}
+        onTogglePageLock={onTogglePageLock}
+        onExportPagePng={onExportPagePng}
+        onRevealPageSource={onRevealPageSource}
+      />
     </Card>
   );
 }

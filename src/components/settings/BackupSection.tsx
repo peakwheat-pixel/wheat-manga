@@ -165,7 +165,7 @@ export function BackupSection({
         title="确认恢复整库备份？"
         description={
           restoringFile
-            ? `恢复 ${restoringFile} 前会自动执行 PRAGMA integrity_check 并把当前数据库备份留底为 pre-restore-*.zip。`
+            ? `恢复 ${restoringFile} 前会自动执行 PRAGMA integrity_check 并把当前数据库备份留底为 pre-restore-*.zip。恢复将整库替换当前书架与随包缓存，不是增量合并；现有数据以 pre-restore 留底，可再次恢复撤销。`
             : ''
         }
         confirmLabel="确认恢复"

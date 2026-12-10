@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
 import { nmPageCleanUrl, nmPageRawUrl } from '@/lib/tauri';
+import type { TypesetPolicy } from '@/lib/typesetPolicy';
 import type { FontItem, IssueMarkerItem, PageItem, RegionItem } from '@/lib/types';
 
 interface ReaderPageSurfaceProps {
@@ -8,6 +9,7 @@ interface ReaderPageSurfaceProps {
   regions: RegionItem[];
   issues: IssueMarkerItem[];
   fonts: FontItem[];
+  typesetPolicy?: TypesetPolicy;
   showTranslated: boolean;
   pinMode: boolean;
   lazyRegions?: boolean;
@@ -18,12 +20,15 @@ interface ReaderPageSurfaceProps {
 }
 
 export const ReaderPageSurface = memo(function ReaderPageSurface({
-  page, regions, issues, fonts, showTranslated, pinMode, lazyRegions = false, className, onVisible, onImageLayout, onPinAt,
+  page, regions, issues, fonts, typesetPolicy, showTranslated, pinMode, lazyRegions = false, className, onVisible, onImageLayout, onPinAt,
 }: ReaderPageSurfaceProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [nat, setNat] = useState({ w: page.width || 800, h: page.height || 1200 });
   const [nearby, setNearby] = useState(!lazyRegions);
   const [dispW, setDispW] = useState(0);
+  // 加载失败与「改用原图」都按图片地址 / 页面派生：地址一变就自动回到正常显示
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [rawFallbackPage, setRawFallbackPage] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     const el = wrapRef.current;
@@ -66,7 +71,9 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
   const natW = nat.w || page.width || 800;
   const natH = nat.h || page.height || 1200;
   const scale = dispW > 0 ? dispW / natW : 0;
-  const src = showTranslated ? nmPageCleanUrl(page.id, page.updated_at) : nmPageRawUrl(page.id);
+  const useRawFallback = rawFallbackPage === page.id;
+  const src = showTranslated && !useRawFallback ? nmPageCleanUrl(page.id, page.updated_at) : nmPageRawUrl(page.id);
+  const imgFailed = failedSrc === src;
 
   return (
     <div
@@ -82,6 +89,20 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
       }}
       className={`relative overflow-hidden bg-slate-900/40 shadow-xl ${pinMode ? 'cursor-crosshair ring-2 ring-rose-500/70' : ''} ${className ?? ''}`}
     >
+      {imgFailed ? (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/60 text-xs text-white/85" role="alert">
+          <span>第 {page.page_index + 1} 页加载失败</span>
+          {showTranslated && !useRawFallback && (
+            <button
+              type="button"
+              onClick={(ev) => { ev.stopPropagation(); setRawFallbackPage(page.id); }}
+              className="cursor-pointer rounded border border-white/40 px-2 py-0.5 hover:bg-white/10"
+            >
+              使用原图
+            </button>
+          )}
+        </div>
+      ) : (
       <img
         src={src}
         alt={`第 ${page.page_index + 1} 页`}
@@ -95,14 +116,16 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
             setNat({ w: img.naturalWidth, h: img.naturalHeight });
           }
         }}
+        onError={() => setFailedSrc(src)}
         className="block h-auto w-full select-none pointer-events-none"
       />
+      )}
       {nearby && showTranslated && scale > 0 && regions.length > 0 && (
         <div
           style={{ width: natW, height: natH, transform: `scale(${scale})`, transformOrigin: '0 0' }}
           className="pointer-events-none absolute top-0 left-0"
         >
-          <PageTextCanvasLayer regions={regions} pageW={natW} pageH={natH} fonts={fonts} visible />
+          <PageTextCanvasLayer regions={regions} pageW={natW} pageH={natH} fonts={fonts} typesetPolicy={typesetPolicy} visible />
         </div>
       )}
       {issues.filter((m) => m.state === 'open' && m.pos_x !== null && m.pos_y !== null).map((m, idx) => (

@@ -215,11 +215,18 @@ fn pdf_search_reader_gate() {
     let status = std::process::Command::new("python").arg("-B")
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/check_pdf_search.py"))
         .args(&samples).output().unwrap();
-    assert!(
-        status.status.success(),
-        "阅读器未能检索全部用例，样本保留在 {:?}\n{}",
-        roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>(),
-        String::from_utf8_lossy(&status.stderr)
-    );
+    if !status.status.success() {
+        // 样本所在的临时目录会随 guard 一起被清掉：先把它们复制到固定位置，再报告那里
+        let keep = std::env::temp_dir().join("nmv2-pdf-search-samples");
+        let _ = fs::create_dir_all(&keep);
+        for pdf in &samples {
+            let _ = fs::copy(pdf, keep.join(pdf.file_name().unwrap()));
+        }
+        panic!(
+            "阅读器未能检索全部用例，样本已复制到 {}\n{}",
+            keep.display(),
+            String::from_utf8_lossy(&status.stderr)
+        );
+    }
     let _roots = roots;
 }

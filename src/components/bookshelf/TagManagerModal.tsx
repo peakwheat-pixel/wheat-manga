@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pencil, Plus, Tag, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input } from '@/components/ui/Input';
 import { api } from '@/lib/tauri';
 import type { TagItem } from '@/lib/types';
@@ -21,6 +22,7 @@ export function TagManagerModal({ open, tags, onClose, onChanged, onNotify }: Ta
   const [name, setName] = useState('');
   const [color, setColor] = useState(PRESET_COLORS[0]);
   const [busy, setBusy] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<TagItem | null>(null);
 
   useEffect(() => {
     const el = ref.current;
@@ -54,7 +56,10 @@ export function TagManagerModal({ open, tags, onClose, onChanged, onNotify }: Ta
     }
   };
 
-  const handleDelete = async (tag: TagItem) => {
+  const handleDelete = async () => {
+    const tag = pendingDelete;
+    setPendingDelete(null);
+    if (!tag) return;
     setBusy(true);
     try {
       await api.deleteTag(tag.id);
@@ -144,7 +149,7 @@ export function TagManagerModal({ open, tags, onClose, onChanged, onNotify }: Ta
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </Button>
-                  <Button size="icon" variant="ghost" disabled={busy} onClick={() => void handleDelete(t)} title="删除标签">
+                  <Button size="icon" variant="ghost" disabled={busy} onClick={() => setPendingDelete(t)} title="删除标签">
                     <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
                   </Button>
                 </div>
@@ -153,6 +158,15 @@ export function TagManagerModal({ open, tags, onClose, onChanged, onNotify }: Ta
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="删除标签"
+        description={pendingDelete ? `将删除标签「${pendingDelete.name}」，并解除所有书籍与该标签的关联，此操作不可撤销。` : ''}
+        confirmLabel="删除"
+        destructive
+        onConfirm={() => void handleDelete()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </dialog>
   );
 }

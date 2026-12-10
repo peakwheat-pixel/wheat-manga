@@ -258,12 +258,18 @@ impl EngineHub {
         crate::ai::inpaint_fft_gpu::clear_dft_basis_cache();
         crate::ai::vram_reclaim::trim_cuda_mempool();
     }
-
     pub fn release_all(&self) { self.release_vram(); }
-
     pub fn has_loaded_slots(&self) -> bool {
         lock_unpoison(&self.detector).is_some() || lock_unpoison(&self.ocr).is_some()
             || lock_unpoison(&self.inpainter).is_some() || lock_unpoison(&self.upscaler).is_some()
+    }
+    pub fn residency_snapshot(&self) -> (Option<&'static str>, Option<Instant>) {
+        let slot = if lock_unpoison(&self.detector).is_some() { Some("detector") }
+        else if lock_unpoison(&self.ocr).is_some() { Some("ocr") }
+        else if lock_unpoison(&self.inpainter).is_some() { Some("inpaint") }
+        else if lock_unpoison(&self.upscaler).is_some() { Some("upscale") }
+        else { None };
+        (slot, *lock_unpoison(&self.last_activity))
     }
 
     /// 仅释放体积最大的检测 Session（在加载 OCR 或进入翻译/擦除前为显存让路）
@@ -271,10 +277,7 @@ impl EngineHub {
 
     #[cfg(test)]
     pub fn poison_detector_for_test(&self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = self.detector.lock().unwrap();
-            panic!("simulated mutex poison");
-        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let _g = self.detector.lock().unwrap(); panic!("simulated mutex poison"); }));
     }
 
     #[cfg(test)]
@@ -291,7 +294,4 @@ impl EngineHub {
         *lock_unpoison(&self.inpainter) = inp.map(|engine| CachedSlot { plugin_id: inp_id.unwrap_or("mock-inp").into(), engine, keep_on_switch: true });
     }
 }
-
-#[cfg(test)]
-#[path = "engine_cache_tests.rs"]
-mod cache_tests;
+#[cfg(test)] #[path = "engine_cache_tests.rs"] mod cache_tests;

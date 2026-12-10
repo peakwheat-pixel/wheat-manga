@@ -18,6 +18,11 @@ use crate::media::{fonts, reveal};
 use crate::security::{credentials, endpoint};
 use crate::state::AppState;
 
+#[allow(unused_imports)]
+pub(crate) use crate::commands::settings_validation::{
+    save_setting_validated, validate_provider_input, validate_setting_key,
+};
+
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredProvider {
     provider_id: String,
@@ -30,80 +35,6 @@ struct StoredProvider {
     disable_thinking: Option<bool>,
 }
 
-pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 17] = [
-        "inpaint.strategy",
-        "inpaint.mask_dilate_offset",
-        "detector.conf_threshold",
-        "default.sfx_policy",
-        "vram.idle_auto_release_secs",
-        "vram.auto_unload_llm_on_book_done",
-        "translation.active_provider_id",
-        "translation.timeout_secs",
-        "model.active.detector",
-        "model.active.ocr",
-        "model.active.inpaint",
-        "model.active.upscale",
-        "typeset.default_font_family",
-        "typeset.default_line_height",
-        "typeset.default_stroke_width",
-        "typeset.default_stroke_color",
-        "typeset.default_text_align",
-    ];
-    if !ALLOWED.contains(&key) {
-        return Err(AppError::Validation(format!("不允许写入的设置键: {key}")));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> AppResult<()> {
-    match key {
-        "vram.idle_auto_release_secs" => {
-            if !value.as_u64().is_some_and(|secs| secs == 0 || (60..=3600).contains(&secs)) {
-                return Err(AppError::Validation("vram.idle_auto_release_secs 仅允许 0（关闭）或 60..=3600 秒".into()));
-            }
-        }
-        "vram.auto_unload_llm_on_book_done" => {
-            if !value.is_boolean() {
-                return Err(AppError::Validation("vram.auto_unload_llm_on_book_done 仅允许布尔值".into()));
-            }
-        }
-        "inpaint.mask_dilate_offset" => {
-            if !value.as_i64().is_some_and(|v| (-6..=12).contains(&v)) {
-                return Err(AppError::Validation("inpaint.mask_dilate_offset 仅允许 -6..=12 像素整数".into()));
-            }
-        }
-        "detector.conf_threshold" => {
-            if !value.as_f64().is_some_and(|v| v.is_finite() && (0.15..=0.65).contains(&v)) {
-                return Err(AppError::Validation("detector.conf_threshold 仅允许 0.15..=0.65 数值".into()));
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-pub(crate) fn save_setting_validated(db: &DbManager, key: String, value: serde_json::Value) -> AppResult<()> {
-    validate_setting_key(&key)?;
-    validate_setting_value(&key, &value)?;
-    repo_settings::set_setting(db, key, value)
-}
-
-pub(crate) fn validate_provider_input(input: &SaveProviderInput) -> AppResult<()> {
-    let pid = input.provider_id.trim();
-    if pid.is_empty()
-        || pid.len() > 64
-        || !pid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(AppError::Validation("provider_id 仅允许 1-64 位字母、数字、-、_".to_string()));
-    }
-    endpoint::canonical(&input.base_url)?;
-    if input.name.trim().is_empty() || input.model.trim().is_empty() {
-        return Err(AppError::Validation("供应商名称与模型名不能为空".to_string()));
-    }
-    Ok(())
-}
-
 fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
     let settings = repo_settings::get_all_settings(db)?;
     let raw = settings
@@ -113,11 +44,10 @@ fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
     Ok(serde_json::from_value(raw).unwrap_or_default())
 }
 
-#[tauri::command]
-pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
-    let p = state.db.paths();
+fn app_info(db: &DbManager) -> AppInfo {
+    let p = db.paths();
     let gpu = probe_runtime_cuda_status();
-    Ok(AppInfo {
+    AppInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_root: p.root.to_string_lossy().to_string(),
         is_portable: p.is_portable,
@@ -129,7 +59,15 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
         cuda_runtime_ready: gpu.ort_ready && gpu.candle_ready,
         cuda_status_message: gpu.message,
         vram_budget_note: "EngineHub 分时互斥零常驻（16GB 显卡参考：2.66MP LaMa cuDNN 增量约 3.5GB / 峰值约 4.1GB；RF-DETR 2XL 检测瞬态上限 7.2GB，用完即释放）".to_string(),
-    })
+    }
+}
+
+#[tauri::command]
+pub async fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || app_info(&db))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))
 }
 
 #[tauri::command]
@@ -145,8 +83,11 @@ pub async fn scan_models(state: State<'_, AppState>) -> AppResult<Vec<ModelPlugi
 }
 
 #[tauri::command]
-pub fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> {
-    fonts::scan_all_fonts(&state.db.paths().fonts_dir)
+pub async fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> {
+    let fonts_dir = state.db.paths().fonts_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || fonts::scan_all_fonts(&fonts_dir))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
@@ -218,14 +159,23 @@ pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> Ap
     list_providers(state)
 }
 
+/// 先删凭据、成功后再删库记录：凭据删除失败时库记录保持不变，避免留下孤儿凭据，
+/// 也避免之后用同一 id 重建供应商时静默沿用旧 Key
+pub(crate) fn delete_provider_record(
+    db: &DbManager,
+    provider_id: &str,
+    delete_secret: impl FnOnce(&str) -> AppResult<()>,
+) -> AppResult<()> {
+    delete_secret(&credentials::provider_account(provider_id))?;
+    let stored = read_stored_providers(db)?;
+    let next: Vec<_> = stored.into_iter().filter(|p| p.provider_id != provider_id).collect();
+    repo_settings::set_setting(db, "translation.providers".to_string(), serde_json::to_value(&next)?)
+}
+
 #[tauri::command]
 pub fn delete_provider(state: State<'_, AppState>, provider_id: String) -> AppResult<Vec<ProviderConfig>> {
     let _guard = state.try_acquire_lock("删除供应商", "删除供应商")?;
-    let stored = read_stored_providers(&state.db)?;
-    let next: Vec<_> = stored.into_iter().filter(|p| p.provider_id != provider_id).collect();
-    repo_settings::set_setting(&state.db, "translation.providers".to_string(), serde_json::to_value(&next)?)?;
-    let acc = credentials::provider_account(&provider_id);
-    credentials::delete_secret(&acc)?;
+    delete_provider_record(&state.db, &provider_id, credentials::delete_secret)?;
     drop(_guard);
     list_providers(state)
 }

@@ -1,9 +1,12 @@
 """拉取 16 页 4 类公开合法黄金测试集至 tools/model-bench/golden_raw/。"""
 
 import io
+import ipaddress
 import json
 import pathlib
+import socket
 import sys
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -16,7 +19,22 @@ PEPPER_BASE = "https://www.peppercarrot.com/0_sources"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 
+def assert_public_http_url(url: str) -> None:
+    """发请求前校验 URL：仅允许 http/https，并拒绝 localhost、环回、私有与保留地址。"""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(f"仅允许 http/https URL: {url}")
+    host = parts.hostname
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        raise ValueError(f"URL 主机非法: {url}")
+    for _, _, _, _, sockaddr in socket.getaddrinfo(host, None):
+        addr = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+        if addr.is_loopback or addr.is_private or addr.is_reserved or addr.is_link_local or addr.is_multicast:
+            raise ValueError(f"URL 主机指向非公网地址，已拒绝: {url}")
+
+
 def fetch_bytes(url: str, timeout: int = 180) -> bytes:
+    assert_public_http_url(url)
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()

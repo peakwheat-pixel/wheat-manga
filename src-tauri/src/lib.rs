@@ -74,6 +74,12 @@ mod tests_staggered;
 mod tests_logging_and_fixes;
 #[cfg(test)]
 mod tests_vram_reclaim;
+#[cfg(test)]
+mod tests_p0_typeset_auto;
+#[cfg(test)]
+mod tests_workbench_enhancements;
+#[cfg(test)]
+mod tests_audit_fixes;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -128,6 +134,11 @@ pub fn run() {
     logging::init(db.paths().logs_dir.clone());
     logging::log_info("app", "startup", &format!("New Manga v2 {} 启动", env!("CARGO_PKG_VERSION")));
     let db_bg = db.clone();
+    let db_exit = db.clone();
+    let engine_hub = Arc::new(EngineHub::new());
+    let hub_exit = engine_hub.clone();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_exit = cancel_flag.clone();
     if let Err(e) = recover_interrupted_pages(&db) {
         eprintln!("[startup] 恢复上次中断残留页面状态失败: {e}");
         logging::log_error("app", "startup_recover", &e.to_string(), serde_json::json!({}));
@@ -136,19 +147,19 @@ pub fn run() {
 
     let model_registry = Arc::new(RwLock::new(Vec::new()));
     let reg_bg = model_registry.clone();
-    let engine_hub = Arc::new(EngineHub::new());
     let pipeline_lock = Arc::new(Mutex::new(()));
     let app_state = AppState {
         db,
         model_registry,
         engine_hub: engine_hub.clone(),
-        pipeline_cancel: Arc::new(AtomicBool::new(false)),
+        pipeline_cancel: cancel_flag,
         pipeline_lock: pipeline_lock.clone(),
         pipeline_lock_holder: Arc::new(RwLock::new(None)),
         export_manager: Arc::new(export::ExportManager::new()),
     };
+    let export_manager_bg = app_state.export_manager.clone();
 
-    if let Err(e) = tauri::Builder::default()
+    let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(move |_app| {
@@ -160,8 +171,8 @@ pub fn run() {
                     }
                 }
             });
-            // 每 30 秒检查一次视觉推理空闲时长，按设置自动释放显存并通知本机回环服务卸载
-            ai::idle_reaper::spawn_idle_reaper(db_bg, engine_hub, pipeline_lock);
+            // 每 30 秒巡检一次：回收被遗弃的导出会话；按视觉推理闲置时长自动释放显存并通知本机回环服务卸载
+            ai::idle_reaper::spawn_idle_reaper(db_bg, engine_hub, pipeline_lock, export_manager_bg);
             Ok(())
         })
         .register_uri_scheme_protocol("nm", media::protocol::handle_nm_protocol)
@@ -219,6 +230,9 @@ pub fn run() {
             commands::pipeline::re_inpaint_region,
             commands::pipeline::ocr_single_region,
             commands::pipeline::retranslate_region,
+            commands::pipeline::get_vram_status,
+            commands::pipeline::apply_typeset_settings,
+            commands::pipeline::count_typeset_targets,
             commands::pipeline::release_vram,
             commands::pipeline::restore_clean_brush,
             commands::pipeline::inpaint_clean_brush,
@@ -247,12 +261,34 @@ pub fn run() {
             commands::export::cancel_export_session,
             commands::export::save_http_plugin_secret,
             commands::export::delete_http_plugin_secret,
+            commands::export::pick_export_target,
             commands::export::write_exported_file_bytes,
             commands::export::write_exported_text_file,
-            commands::export::read_import_text_file,
+            commands::export::pick_import_text_file,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
     {
-        fatal_exit("New Manga v2 运行异常", format!("Tauri 主程序启动失败: {e}"));
-    }
+        Ok(app) => app,
+        Err(e) => fatal_exit("New Manga v2 运行异常", format!("Tauri 主程序启动失败: {e}")),
+    };
+
+    let cleaned_on_exit = Arc::new(AtomicBool::new(false));
+    app.run(move |_app_handle, event| {
+        let should_cleanup = matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. }
+                | tauri::RunEvent::Exit
+                | tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. }
+        );
+        if should_cleanup && !cleaned_on_exit.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            cancel_exit.store(true, std::sync::atomic::Ordering::Relaxed);
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(3500),
+                    ai::vram_residency::unload_all_on_app_exit(&db_exit, &hub_exit),
+                )
+                .await;
+            });
+        }
+    });
 }

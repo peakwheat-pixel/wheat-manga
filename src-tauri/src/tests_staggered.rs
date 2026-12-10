@@ -138,7 +138,7 @@ fn test_staggered_releases_vram_between_visual_and_translate() {
     )).unwrap();
 
     assert_eq!((summary.succeeded, summary.failed, summary.canceled), (2, 0, false));
-    assert_eq!(unload_cnt.load(Ordering::SeqCst), 2, "默认开启整卷自动卸载后，应在视觉前与翻译完成后各卸载一次");
+    assert_eq!(unload_cnt.load(Ordering::SeqCst), 1, "默认不立即卸载，仅应在视觉前卸载 1 次（保持 5 分钟驻留）");
     assert_eq!(slots_at_chat.lock().unwrap().as_slice(), &[false, false], "翻译阶段前必须已释放所有视觉显存槽位");
     assert!(chat_bodies.lock().unwrap()[1].contains("前文滑动窗口上下文"), "第 2 页应携带第 1 页滑动窗口上下文");
     let first_tr = events.iter().position(|e| e.stage == "translate").unwrap();

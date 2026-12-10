@@ -6,7 +6,8 @@ use crate::ai::glossary;
 use crate::ai::registry::scan_models_dir;
 use crate::db::models::{PageItem, PromptTemplateItem};
 use crate::db::models_pipeline::{
-    GlossaryTermItem, PipelineRunSummary, RegionItem, SaveGlossaryInput, SavePromptTemplateInput,
+    ApplyTypesetScopeInput, GlossaryTermItem, PipelineRunSummary, RegionItem, SaveGlossaryInput,
+    SavePromptTemplateInput, TypesetTargetCount, VramResidencyStatus,
 };
 use crate::db::{repo_glossary, repo_regions};
 use crate::error::{AppError, AppResult};
@@ -19,7 +20,9 @@ use crate::pipeline::orchestrator::{
 use crate::pipeline::page_runner::OnlyBranch;
 use crate::state::AppState;
 
-fn snapshot_registry(state: &AppState) -> AppResult<Vec<crate::ai::registry::ModelPluginInfo>> {
+/// 取模型清单快照；后台扫描尚未完成时兜底按需扫描一次，确保启动后立即可用。
+/// 扫描要读完所有权重做 SHA-256（几个 GB、数秒），放进阻塞线程池，不占异步运行时线程
+pub(crate) async fn snapshot_registry(state: &AppState) -> AppResult<Vec<crate::ai::registry::ModelPluginInfo>> {
     let cur = state
         .model_registry
         .read()
@@ -28,8 +31,10 @@ fn snapshot_registry(state: &AppState) -> AppResult<Vec<crate::ai::registry::Mod
     if !cur.is_empty() {
         return Ok(cur);
     }
-    // 后台扫描尚未完成时兜底按需扫描一次，确保启动后立即可用
-    let scanned = scan_models_dir(&state.db.paths().models_dir)?;
+    let models_dir = state.db.paths().models_dir.clone();
+    let scanned = tauri::async_runtime::spawn_blocking(move || scan_models_dir(&models_dir))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))??;
     if let Ok(mut w) = state.model_registry.write() {
         *w = scanned.clone();
     }
@@ -62,7 +67,7 @@ async fn execute_pipeline_run(
 ) -> AppResult<PipelineRunSummary> {
     let _guard = state.try_acquire_lock("流水线", "运行流水线")?;
     state.pipeline_cancel.store(false, Ordering::Relaxed);
-    let registry = snapshot_registry(state)?;
+    let registry = snapshot_registry(state).await?;
     run_book_pages(
         app, &state.db, &state.engine_hub, &registry, &state.pipeline_cancel,
         BookPipelineParams { book_id, only_page_id, page_indices, retry_failed_only, only_branch, staggered, template_id, provider_id },
@@ -113,7 +118,7 @@ pub async fn re_inpaint_region(
     engine: Option<String>,
 ) -> AppResult<()> {
     let _guard = state.try_acquire_lock("单框重擦", "执行单框重擦")?;
-    let registry = snapshot_registry(&state)?;
+    let registry = snapshot_registry(&state).await?;
     re_inpaint_single_region(&state.db, &state.engine_hub, &registry, &region_id, engine.as_deref()).await
 }
 
@@ -123,7 +128,7 @@ pub async fn ocr_single_region(
     region_id: String,
 ) -> AppResult<RegionItem> {
     let _guard = state.try_acquire_lock("单框识别", "执行单框 OCR")?;
-    let registry = snapshot_registry(&state)?;
+    let registry = snapshot_registry(&state).await?;
     run_ocr_single_region(&state.db, &state.engine_hub, &registry, &region_id).await
 }
 
@@ -135,7 +140,7 @@ pub async fn retranslate_region(
     provider_id: Option<String>,
 ) -> AppResult<String> {
     let _guard = state.try_acquire_lock("单框重译", "执行单框重译")?;
-    let registry = snapshot_registry(&state)?;
+    let registry = snapshot_registry(&state).await?;
     retranslate_single_region(
         &state.db,
         &state.engine_hub,
@@ -145,6 +150,42 @@ pub async fn retranslate_region(
         provider_id.as_deref(),
     )
     .await
+}
+
+#[tauri::command]
+pub fn get_vram_status(state: State<'_, AppState>) -> VramResidencyStatus {
+    crate::ai::vram_residency::get_vram_residency_status(&state.db, &state.engine_hub)
+}
+
+#[tauri::command]
+pub async fn apply_typeset_settings(
+    state: State<'_, AppState>,
+    input: ApplyTypesetScopeInput,
+) -> AppResult<usize> {
+    let _guard = state.try_acquire_lock("应用排版设置", "批量排版")?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, updated) = crate::pipeline::retypeset::apply_typeset_to_scope(
+            &db,
+            &input.book_id,
+            input.page_id.as_deref(),
+            input.override_manual,
+        )?;
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn count_typeset_targets(state: State<'_, AppState>, input: ApplyTypesetScopeInput) -> AppResult<TypesetTargetCount> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::pipeline::retypeset::count_typeset_to_scope(&db, &input.book_id, input.page_id.as_deref(), input.override_manual)
+            .map(|(pages, regions)| TypesetTargetCount { pages, regions })
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
@@ -186,7 +227,7 @@ pub async fn inpaint_clean_brush(
     radius_norm: f32,
 ) -> AppResult<PageItem> {
     let _guard = state.try_acquire_lock("涂抹重擦", "执行局部重擦")?;
-    let registry = snapshot_registry(&state)?;
+    let registry = snapshot_registry(&state).await?;
     let db = state.db.clone();
     let hub = state.engine_hub.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -229,7 +270,7 @@ pub async fn extract_book_glossary(
     let cfg = tauri::async_runtime::spawn_blocking(move || resolve_llm_config(&db_r, pid.as_deref()))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
-    let client = crate::security::endpoint::client()?;
+    let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;
     glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id).await
 }
 

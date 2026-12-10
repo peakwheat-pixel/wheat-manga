@@ -1,7 +1,12 @@
+pub mod font_meta;
 pub mod fonts;
+pub mod image_limits;
 pub mod importer;
+pub mod import_collect;
+pub mod import_name;
 pub mod importer_pdf;
 pub mod importer_scan;
+pub mod pdf_budget;
 pub mod pdf_geometry;
 pub mod pdf_raster;
 pub mod protocol;

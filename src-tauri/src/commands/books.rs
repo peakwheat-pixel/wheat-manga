@@ -109,9 +109,12 @@ pub fn update_book_options(
 }
 
 #[tauri::command]
-pub fn delete_book(state: State<'_, AppState>, book_id: String) -> AppResult<()> {
+pub async fn delete_book(state: State<'_, AppState>, book_id: String) -> AppResult<()> {
     let _guard = state.try_acquire_lock("删除书籍", "移除书籍")?;
-    repo_books::delete_book(&state.db, book_id)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || repo_books::delete_book(&db, book_id))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]

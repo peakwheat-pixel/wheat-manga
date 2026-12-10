@@ -1,23 +1,19 @@
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::{StatusCode, Url};
 use serde_json::{json, Value};
 
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::translate::is_local_loopback_endpoint;
+pub use crate::ai::vram_residency::{
+    clear_local_llm_activity, record_local_llm_activity, take_expired_idle_llms,
+};
+#[cfg(test)]
+pub(crate) use crate::ai::vram_residency::set_local_llm_activity_for_test;
 use crate::db::{repo_settings, DbManager};
 
 const UNLOAD_TIMEOUT_SECS: u64 = 15;
-
-#[derive(Debug, Clone)]
-struct LocalLlmActivity {
-    origin: String,
-    model: Option<String>,
-    last_used: Instant,
-}
-
-static LAST_LOCAL_LLMS: Mutex<Vec<LocalLlmActivity>> = Mutex::new(Vec::new());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnloadOutcome {
@@ -92,60 +88,14 @@ pub fn shrink_host_memory(db: Option<&DbManager>) {
     }
 }
 
-/// 记录本机回环大模型最近一次调用时间，避免视觉槽位提前释放后闲置自动回收哑火
-pub fn record_local_llm_activity(base_url: &str, model: &str) {
-    if !is_local_loopback_endpoint(base_url) {
-        return;
-    }
-    let Ok(url) = Url::parse(base_url.trim()) else {
-        return;
-    };
-    let origin = url.origin().ascii_serialization();
-    let trimmed_model = model.trim();
-    let model_opt = (!trimmed_model.is_empty()).then(|| trimmed_model.to_string());
-    let mut guard = LAST_LOCAL_LLMS.lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|a| a.origin != origin);
-    if guard.len() >= 8 {
-        guard.remove(0);
-    }
-    guard.push(LocalLlmActivity {
-        origin,
-        model: model_opt,
-        last_used: Instant::now(),
-    });
-}
-
-pub fn take_expired_idle_llms(max_idle: Duration) -> Vec<(String, Option<String>)> {
-    let mut guard = LAST_LOCAL_LLMS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut expired = Vec::new();
-    let mut kept = Vec::new();
-    for item in guard.drain(..) {
-        if item.last_used.elapsed() >= max_idle {
-            expired.push((item.origin, item.model));
-        } else {
-            kept.push(item);
-        }
-    }
-    *guard = kept;
-    expired
-}
-
-pub fn clear_local_llm_activity(origin: &str) {
-    let clean = origin.trim_end_matches('/');
-    LAST_LOCAL_LLMS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|a| a.origin.trim_end_matches('/') != clean);
-}
-
 pub fn read_auto_unload_on_book_done(db: &DbManager) -> bool {
     let Ok(settings) = repo_settings::get_all_settings(db) else {
-        return true;
+        return false;
     };
     settings
         .get("vram.auto_unload_llm_on_book_done")
         .and_then(Value::as_bool)
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 /// 从数据库解析目标（或当前激活）供应商是否为本机回环地址，并返回 (origin, model)
@@ -182,22 +132,27 @@ pub fn resolve_loopback_target(db: &DbManager, provider_id: Option<&str>) -> Opt
 
 /// 通知本机回环大模型服务卸载模型：优先 POST /v1/unload（Basalt），若 404/405 且已知模型名则回退 Ollama keep_alive=0
 pub async fn unload_loopback_llm(origin: &str, model: Option<&str>) -> UnloadOutcome {
-    let client = match crate::security::endpoint::client() {
+    unload_loopback_llm_with_timeout(origin, model, UNLOAD_TIMEOUT_SECS).await
+}
+
+pub async fn unload_loopback_llm_with_timeout(origin: &str, model: Option<&str>, timeout_secs: u64) -> UnloadOutcome {
+    let clean_origin = origin.trim_end_matches('/');
+    let client = match crate::security::endpoint::client_for_url(clean_origin) {
         Ok(c) => c,
         Err(e) => return UnloadOutcome::Failed(e.to_string()),
     };
-    let clean_origin = origin.trim_end_matches('/');
+    let timeout = Duration::from_secs(timeout_secs.clamp(1, 30));
     let url = format!("{clean_origin}/v1/unload");
     let resp = match client
         .post(&url)
-        .timeout(Duration::from_secs(UNLOAD_TIMEOUT_SECS))
+        .timeout(timeout)
         .json(&json!({}))
         .send()
         .await
     {
         Ok(r) => r,
         Err(e) => {
-            let msg = e.without_url().to_string();
+            let msg = crate::security::endpoint::describe_reqwest_error(&e, clean_origin, &[]);
             crate::logging::log_error("vram_reclaim", "unload_loopback", &msg, json!({ "origin": clean_origin }));
             return UnloadOutcome::Failed(msg);
         }
@@ -230,7 +185,7 @@ pub async fn unload_loopback_llm(origin: &str, model: Option<&str>) -> UnloadOut
             let ollama_url = format!("{clean_origin}/api/generate");
             if let Ok(r2) = client
                 .post(&ollama_url)
-                .timeout(Duration::from_secs(UNLOAD_TIMEOUT_SECS))
+                .timeout(timeout)
                 .json(&json!({ "model": m, "keep_alive": 0 }))
                 .send()
                 .await
@@ -249,7 +204,8 @@ pub async fn unload_loopback_llm(origin: &str, model: Option<&str>) -> UnloadOut
     UnloadOutcome::Failed(err_msg)
 }
 
-/// 整卷流水线结束统一收尾：释放本机视觉槽位/显存池、收缩内存，并在启用开关且执行过翻译时卸载本地回环 LLM
+/// 流水线结束收尾：默认保留模型 5 分钟供连续翻译复用（仅刷新活跃时间并收缩主机内存）；
+/// 仅当用户在设置中显式开启「完成后立即卸载」时才立刻卸载视觉与本机回环大模型。
 pub async fn finalize_book_resources(
     db: &Arc<DbManager>,
     hub: &Arc<EngineHub>,
@@ -257,30 +213,27 @@ pub async fn finalize_book_resources(
     resolved_loopback: Option<(String, Option<String>)>,
     ran_translation: bool,
 ) {
-    hub.release_all();
     let (db_c, pid_c) = (db.clone(), provider_id.map(str::to_string));
-    let target_opt = tokio::task::spawn_blocking(move || {
+    let immediate_unload = tokio::task::spawn_blocking(move || {
         shrink_host_memory(Some(&db_c));
-        if !ran_translation || !read_auto_unload_on_book_done(&db_c) {
+        if !read_auto_unload_on_book_done(&db_c) {
             return None;
         }
-        resolved_loopback.or_else(|| resolve_loopback_target(&db_c, pid_c.as_deref()))
+        Some(if ran_translation {
+            resolved_loopback.or_else(|| resolve_loopback_target(&db_c, pid_c.as_deref()))
+        } else {
+            None
+        })
     })
     .await
     .ok()
     .flatten();
-    if let Some((origin, model)) = target_opt {
-        let _ = unload_loopback_llm(&origin, model.as_deref()).await;
+    if let Some(llm_target) = immediate_unload {
+        hub.release_all();
+        if let Some((origin, model)) = llm_target {
+            let _ = unload_loopback_llm(&origin, model.as_deref()).await;
+        }
+    } else if hub.has_loaded_slots() {
+        hub.touch_activity();
     }
-}
-
-#[cfg(test)]
-pub(crate) fn set_local_llm_activity_for_test(origin: &str, model: Option<&str>, last_used: Instant) {
-    let mut guard = LAST_LOCAL_LLMS.lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|a| a.origin != origin);
-    guard.push(LocalLlmActivity {
-        origin: origin.to_string(),
-        model: model.map(str::to_string),
-        last_used,
-    });
 }

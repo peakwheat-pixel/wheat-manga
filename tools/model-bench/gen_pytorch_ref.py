@@ -17,6 +17,7 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer
 from transformers import AutoImageProcessor, AutoModel, AutoModelForObjectDetection
 from bench import box_iou
+from detector_preprocess import detector_preprocess, export_preprocess_tensor
 warnings.filterwarnings("ignore")
 
 _APPDATA = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData/Roaming"))
@@ -186,11 +187,7 @@ def _tiled_detect(img: Image.Image, tile_size: int, infer_tile_fn):
     return kept
 
 def _rfdetr_tile(sess, tile: Image.Image):
-    t_in = torch.from_numpy(np.asarray(tile, dtype=np.float32)).permute(2, 0, 1)[None] / 255.0
-    arr = F.interpolate(t_in, size=(1152, 1152), mode="bilinear", align_corners=False, antialias=True)[0].permute(1, 2, 0).numpy()
-    mean = np.array([0.485, 0.456, 0.406], np.float32)
-    std = np.array([0.229, 0.224, 0.225], np.float32)
-    dets, labels, _ = sess.run(None, {"input": ((arr - mean) / std).transpose(2, 0, 1)[None]})
+    dets, labels, _ = sess.run(None, {"input": detector_preprocess(tile)})
     probs = 1.0 / (1.0 + np.exp(-labels[0, :, :4]))
     thresholds = (0.35, 0.20, 0.50, 0.50)
     out = []
@@ -265,6 +262,8 @@ def main() -> None:
         (case_out / "timing.json").write_text('{"complete": false}', encoding="utf-8")
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
+        # 送进检测模型的输入张量另存一份，供 bench.py 与 Rust 侧导出的逐元素比较（长图页不导出）
+        export_preprocess_tensor(img, case_out, detector=args.detector)
         _enforce_strict_fp32(dev)
         t0 = time.perf_counter()
         dets = detect_fn(img)

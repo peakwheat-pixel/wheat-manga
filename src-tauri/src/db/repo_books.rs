@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::db::models::{BookSummary, PageItem, TagItem};
 use crate::db::pool::DbManager;
+use crate::db::source_guard::remove_cache_dir;
 use crate::error::{AppError, AppResult};
 
 fn map_book_summary(row: &Row<'_>) -> rusqlite::Result<BookSummary> {
@@ -278,12 +279,8 @@ pub fn delete_book(db: &DbManager, book_id: String) -> AppResult<()> {
         }
         Ok(())
     })?;
-    if cache_dir.exists() {
-        let _ = std::fs::remove_dir_all(cache_dir);
-    }
-    if thumb_dir.exists() {
-        let _ = std::fs::remove_dir_all(thumb_dir);
-    }
+    remove_cache_dir(&cache_dir);
+    remove_cache_dir(&thumb_dir);
     db.invalidate_source_overlap();
     Ok(())
 }

@@ -1,0 +1,169 @@
+// 默认打包交付口径（AGENTS.md §6）：只产出 CUDA 免安装便携版文件夹，不生成安装包与压缩包。
+// 步骤：设置 NM_CUDA_BUNDLE=1 后执行 `tauri build --features cuda --no-bundle`，构建期由 stage_win_crt.mjs
+// 把运行库暂存到 src-tauri/gen/win-crt/；再把 exe、运行库 DLL、LICENSE、便携标记与使用说明组装到
+// src-tauri/target/release-dist/<version>/New-Manga-v2_<version>_x64_cuda_portable/。
+// 用法：node tools/build_portable.mjs [--dry-run] [--skip-build]
+//   --dry-run    只打印将要做的事与已具备的文件，不构建、不写任何文件
+//   --skip-build 跳过构建只组装（要求 target/release/new-manga-v2.exe 已经是 --features cuda 构建出来的）
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const TAURI_DIR = path.join(REPO_ROOT, "src-tauri");
+const RELEASE_DIR = path.join(TAURI_DIR, "target", "release");
+const DIST_ROOT = path.join(TAURI_DIR, "target", "release-dist");
+const STAGED_DIR = path.join(TAURI_DIR, "gen", "win-crt");
+const EXE_NAME = "new-manga-v2.exe";
+const README_NAME = "使用说明-免安装便携版.txt";
+// CUDA 便携版缺了任何一个都不算完整：MSVC CRT 四件套、ORT CUDA Provider 两个、CUDA 运行时与 cuDNN 主库
+const REQUIRED_DLLS = [
+  "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+  "onnxruntime_providers_cuda.dll", "onnxruntime_providers_shared.dll", "cudnn64_9.dll",
+];
+const REQUIRED_DLL_PATTERNS = [/^cudart64_\d+\.dll$/i, /^cublas64_\d+\.dll$/i, /^cublasLt64_\d+\.dll$/i];
+// 便携目录里使用中才会出现的个人数据；组装时原样保留，只覆盖程序文件
+const DATA_DIRS = ["data", "models", "fonts"];
+// Windows 上 .cmd / .bat 只能经 shell 执行
+const RUNNER = process.platform === "win32" ? "npx.cmd" : "npx";
+const BUILD_ARGS = ["tauri", "build", "--features", "cuda", "--no-bundle"];
+
+const args = new Set(process.argv.slice(2));
+const dryRun = args.has("--dry-run");
+const skipBuild = args.has("--skip-build");
+const say = (msg) => console.log(`[build_portable] ${msg}`);
+
+function fileSize(file) {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return null;
+  }
+}
+
+function describe(file) {
+  const size = fileSize(file);
+  return size === null ? `${file}（不存在）` : `${file}（${(size / 1048576).toFixed(2)} MiB）`;
+}
+
+function fail(msg) {
+  console.error(`[build_portable] ${msg}`);
+  process.exit(1);
+}
+
+// 版本目录沿用既有的 `v<version>` 命名（release-dist/v0.2.0/），文件夹本身不带 v
+function readVersion() {
+  const conf = JSON.parse(fs.readFileSync(path.join(TAURI_DIR, "tauri.conf.json"), "utf8"));
+  const slug = String(conf.productName).trim().replace(/\s+/g, "-");
+  return { version: String(conf.version), distDir: path.join(DIST_ROOT, `v${conf.version}`, `${slug}_${conf.version}_x64_cuda_portable`) };
+}
+
+function collectDlls() {
+  if (!fs.existsSync(STAGED_DIR)) fail(`运行库暂存目录不存在：${STAGED_DIR}（正常构建会自动生成；--skip-build 时请先运行 npm run stage:win-cuda）`);
+  const dlls = fs.readdirSync(STAGED_DIR).filter((name) => /\.dll$/i.test(name)).map((name) => path.join(STAGED_DIR, name)).sort((a, b) => a.localeCompare(b, "en"));
+  const names = dlls.map((p) => path.basename(p));
+  for (const name of REQUIRED_DLLS) {
+    if (!names.includes(name)) fail(`暂存目录缺少 ${name}，不是完整的 CUDA 运行库；请确认构建时设置了 NM_CUDA_BUNDLE=1`);
+  }
+  for (const pattern of REQUIRED_DLL_PATTERNS) {
+    if (!names.some((n) => pattern.test(n))) fail(`暂存目录缺少匹配 ${pattern} 的运行库；请确认 CUDA Toolkit 已安装`);
+  }
+  return dlls;
+}
+
+function build() {
+  // `shell: true` 时把整条命令作为一个字符串交给 shell：同时再传参数数组的话，Node 只做拼接、不转义（DEP0190）。
+  // 命令与参数都是上面写死的常量，不接受外部输入
+  say(`执行 ${RUNNER} ${BUILD_ARGS.join(" ")}（NM_CUDA_BUNDLE=1）`);
+  const result = spawnSync(`${RUNNER} ${BUILD_ARGS.join(" ")}`, { cwd: REPO_ROOT, stdio: "inherit", shell: true, env: { ...process.env, NM_CUDA_BUNDLE: "1" } });
+  if (result.error) fail(`无法启动构建命令：${result.error.message}`);
+  if (result.status !== 0) fail(`构建失败（退出码 ${result.status}）`);
+}
+
+function readme(version, dllCount) {
+  return `New Manga v2 (v${version}) - Windows x64 CUDA 免安装便携版使用说明
+==============================================================
+
+1. 快速启动
+   - 请把整个文件夹放在有写权限的磁盘目录（不要放在压缩包预览里直接运行，也不要放在只读位置）。
+   - 直接双击 new-manga-v2.exe 即可使用。
+   - 本目录自带 portable.flag 标记文件，所有个人数据保存在程序同级的 data\\ 目录（不写入系统 AppData）：
+     - data\\library.sqlite      主数据库（导入只建立只读引用，不会修改或删除磁盘上的原漫画文件）
+     - data\\backups\\            整库备份
+     - data\\cache\\clean\\        页面擦除底图缓存
+     - data\\cache\\thumb\\        页面缩略图缓存
+     - data\\export-staging\\     导出暂存（成品提交后才出现在目标位置）
+     - data\\models\\             外置 AI 模型目录
+     - data\\fonts\\              自定义 .ttf / .otf 漫画字体
+     - data\\logs\\               运行日志
+   - 想改用系统目录（%APPDATA%\\NewMangaV2）时，先退出程序，再把本目录的 portable.flag 移走。
+
+2. 运行环境要求
+   - Windows 10 / 11 x64，以及 Microsoft Edge WebView2 Runtime（Windows 11 自带）。
+   - NVIDIA 显卡驱动需支持 CUDA 13。
+   - 本包自带 ${dllCount} 个运行库 DLL（MSVC CRT、ONNX Runtime CUDA Provider、CUDA 13、cuDNN 9），目标电脑无需安装 CUDA Toolkit 或 cuDNN。
+
+3. 外置模型（放入 data\\models\\，目录结构与 model.json 见仓库里的 MODEL_PLUGIN_SPEC.md）
+   - data\\models\\detector\\rfdetr-seg-2xl\\   主力检测模型
+   - data\\models\\ocr\\hayai-v2.7-onnx\\       主力 OCR 模型
+   - data\\models\\inpaint\\lama-manga\\        主力擦除模型
+   - 备选检测器 RT-DETR-v2 目前是实验性的，对拍尚未达标，不建议日常使用。
+
+4. 升级与卸载
+   - 升级：用新版本的 exe、DLL、LICENSE 与本说明覆盖本目录里的同名文件即可，data\\ 不受影响；跨大版本建议换一个新目录，再把 data\\ 整体移过去。
+   - 卸载：退出程序后删除整个文件夹（data\\ 里是个人数据，删除前请自行备份）。
+
+5. 开源协议
+   - GNU General Public License v3.0 (GPL-3.0)，详见同目录 LICENSE。
+   - 项目主页：https://github.com/peakwheat-pixel/wheat-manga
+`;
+}
+
+function assemble({ version, distDir }, exe, dlls) {
+  fs.mkdirSync(distDir, { recursive: true });
+  // 不清空目标目录：它可能是正在使用中的便携目录，data\\、models\\、fonts\\ 里是用户数据
+  const kept = DATA_DIRS.filter((name) => fs.existsSync(path.join(distDir, name)));
+  if (kept.length > 0) say(`目标目录里已有 ${kept.join("、")}，组装只覆盖程序文件，这些目录原样保留`);
+  const stale = fs.readdirSync(distDir).filter((name) => /\.dll$/i.test(name) && !dlls.some((p) => path.basename(p) === name));
+  for (const [src, name] of [[exe, EXE_NAME], ...dlls.map((p) => [p, path.basename(p)]), [path.join(REPO_ROOT, "LICENSE"), "LICENSE"]]) {
+    fs.copyFileSync(src, path.join(distDir, name));
+  }
+  fs.writeFileSync(path.join(distDir, "portable.flag"), "portable\n");
+  fs.writeFileSync(path.join(distDir, README_NAME), readme(version, dlls.length), "utf8");
+  if (stale.length > 0) say(`目标目录里有 ${stale.length} 个本次构建不再携带的旧 DLL（${stale.join(", ")}），没有删除，确认不需要后可手动清理`);
+}
+
+function main() {
+  const info = readVersion();
+  const exe = path.join(RELEASE_DIR, EXE_NAME);
+  const license = path.join(REPO_ROOT, "LICENSE");
+  if (dryRun) say("dry-run：不构建、不写任何文件");
+  say(`版本 ${info.version}，目标目录 ${info.distDir}`);
+  const exeNow = fileSize(exe);
+  if (skipBuild || dryRun) {
+    say(skipBuild ? "跳过构建（--skip-build）" : "实际运行时将执行构建");
+    say(`exe：${describe(exe)}${exeNow === null ? "" : "，请确认它是 --features cuda 构建出来的"}`);
+  }
+  if (!skipBuild && !dryRun) build();
+  if (dryRun && exeNow === null) {
+    say("exe 尚未构建，无法预演组装；先运行一次不带 --dry-run 的打包");
+    return;
+  }
+  const dlls = collectDlls();
+  say(`运行库：${dlls.length} 个 DLL`);
+  say(`LICENSE：${describe(license)}`);
+  const exists = fs.existsSync(info.distDir);
+  say(`目标目录${exists ? "已存在" : "尚不存在"}；已有数据目录：${DATA_DIRS.filter((name) => fs.existsSync(path.join(info.distDir, name))).join("、") || "无"}`);
+  if (!fs.existsSync(exe)) fail(`找不到 ${exe}`);
+  if (!fs.existsSync(license)) fail(`找不到 ${license}`);
+  if (dryRun) {
+    say("dry-run 结束：以上文件齐全，可以组装");
+    return;
+  }
+  assemble(info, exe, dlls);
+  say(`已生成便携版：${info.distDir}`);
+  say(`内含 ${EXE_NAME}、portable.flag、${dlls.length} 个运行库 DLL、LICENSE、${README_NAME}`);
+}
+
+main();

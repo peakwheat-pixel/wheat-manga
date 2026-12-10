@@ -81,6 +81,9 @@ pub enum InpaintStrategy {
 
 pub trait DetectorEngine: Send + Sync {
     fn detect(&self, rgb: &ImageBuffer, lang: &str) -> Result<Vec<DetectedRegion>>;
+
+    /// 动态调整文本检测置信度阈值（None 表示沿用模型自身默认值）
+    fn set_conf_threshold(&self, _conf: Option<f32>) {}
 }
 
 pub trait OcrEngine: Send + Sync {
@@ -118,13 +121,19 @@ pub trait UpscaleEngine: Send + Sync {
 - **RT-DETR-v2**：`text_bubble` 映射为 `in_bubble = true`；`text_free` 映射为 `in_bubble = false`。
 - **掩膜持久化约定**：`mask_rle` 供单页内存流水线直传擦除以保留最高分割精度，落盘入库统一序列化为 `regions.polygon_json`（无多边形时由 `bbox` 按 `mask_dilate_px` 膨胀生成掩膜）。
 
+### 检测置信度阈值的来源
+两个检测器对应用全局阈值的响应不一致，以各自的实现为准：
+- **主力 RF-DETR-seg**：每次检测前，流水线都用应用全局设置 `detector.conf_threshold`（设置页「文字检测置信度阈值」，缺省 0.28）调用 `set_conf_threshold`，覆盖 `text` 类的置信度阈值；`model.json` 里的 `defaults.conf_threshold` 对主力模型不生效（读取设置失败时同样回退到 0.28）。其余类别（气泡、分镜框、拟声词）的阈值仍是内置值。
+- **备选 RT-DETR-v2**：没有覆写 `set_conf_threshold`，全局设置对它不起作用；它只认自己 `model.json` 里的 `defaults.conf_threshold`（缺省 0.35，与参考实现一致）。备选检测器目前是实验性的，黄金集对拍尚未达标（2026-12-09 最近一次：16 页中 5 页未通过；差距来自模型发布件——HF 仓库的 `detector.onnx` 与 `model.safetensors` 的输出本身不一致，Rust 侧实现与导出件一致，详见 `tools/model-bench/README.md`）。
+- 如果要让备选模型也服从全局阈值，需要改代码（让 `RtDetrDetector` 覆写 `set_conf_threshold`）；那会让它偏离参考实现使用的 0.35，与 `tools/model-bench` 的对拍达标冲突，做之前要先解决这一点。
+
 ### 局部重擦与 `inpaint_locked` 底图合成规则
 - 页面首次批处理擦除生成 `%APPDATA%\NewMangaV2\cache\clean\{book_id}\{page_id}.png`（便携模式位于 `data\cache\clean\...`）。
 - 当页面已存在 `clean_image_path` 且触发「整页重擦」或工作台「单框强制重擦 / 生成式重绘」时：以现有 `clean_image_path` 为画布基底，**严格跳过所有 `inpaint_locked = 1` 的框**；对目标未锁定框先从原图恢复膨胀掩膜及周边上下文像素，执行局部裁剪（crop + context pad）动态 LaMa 推理后，仅将目标掩膜内像素贴回 `clean_image_path` 并更新 `pages.updated_at`。
 
 ## 4. 16GB 显存协同规则（RTX 5070 Ti）
 - 视觉推理通过 `EngineHub` 在检测、OCR、LaMa 三个阶段分时互斥加载、用完即释放零常驻：依据开发机 16 GB 显卡观测参考，2.66 MP 长条漫整图 cuDNN LaMa 阶段稳态增量约 **3.5 GB**（瞬时脉冲 ~4.1 GB），可与 Ollama（`Qwen3.5-9B`）平滑共存 16 GB 显存；主力 `RF-DETR-seg 2XL (FP32)` 仅在检测瞬态阶段按 `7.2 GB` BFCArena 上限防止内存碎片，检测结束立即卸载归还显存（仓内未内置自动显存遥测脚本）。
-- 整卷批翻结束或进入纯精修空闲超过 60 秒后，主动释放 `ort` / `candle` 临时显存缓存。
+- 显存释放：视觉引擎闲置超过阈值后主动释放 `ort` / `candle` 占用的显存，阈值默认 300 秒（设置项 `vram.idle_auto_release_secs`，可配范围 60–3600 秒，0 表示关闭）。「翻译完成后立即卸载模型」卸载的是本机回环的大模型，由 `vram.auto_unload_llm_on_book_done` 控制，默认关闭。
 - 默认 `cargo check` 不启用 CUDA（纯 CPU 占位后端），开启 GPU 时统一使用 `cargo build --features cuda`（通过编译期 `cudnn` 守卫强制启用 `candle-core/cudnn`）。
 
 ## 5. 开发期质量对拍规范（`tools/model-bench/`，绝不打包）
@@ -133,5 +142,5 @@ pub trait UpscaleEngine: Send + Sync {
   - **检测（`ort`）**：同图框数一致率 >= 98%，匹配框平均 IoU >= 0.95。
   - **日/韩 OCR（`ort`）**：相对原版 PyTorch 的字符错误率（CER）差值 <= 0.5%；导出 FP16 时必须保留输入/输出与 LayerNorm 为 FP32。
   - **动态 LaMa 擦除（`candle`）**：相对原版 PyTorch 的 PSNR >= 35 dB、SSIM >= 0.97，并输出掩膜边缘 4x 放大并排对比图供人工肉眼抽查。
-- **对齐铁律**：Rust 侧图像 Resize 插值算法（双线性/双三次）与像素归一化公式必须与原版预处理逐像素一致。
+- **对齐铁律**：Rust 侧图像 Resize 插值算法（双线性/双三次）与像素归一化公式必须与原版预处理逐像素一致；对拍套件对整页作为一张输入的页逐元素比对两侧的输入张量并计入通过判定（门槛见 `tools/model-bench/README.md`）。
 - **独立参考铁律**：检测参考必须由独立 PyTorch 实现生成；ONNX Runtime 自比对、掩膜缺失或为空、尺寸不一致的用例一律判失败，不得降级放行（详见 `tools/model-bench/README.md`）。

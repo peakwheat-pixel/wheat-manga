@@ -8,8 +8,8 @@ use tokio::net::TcpListener;
 use zip::ZipArchive;
 
 use crate::ai::http_plugin::HttpInpaintPlugin;
-use crate::ai::registry::scan_models_dir;
-use crate::ai::traits::{ImageBuffer, InpaintEngine, MaskBuffer};
+use crate::ai::registry::scan_models_dir_with;
+use crate::ai::traits::{ImageBuffer, InpaintEngine, MaskBuffer, UpscaleEngine};
 use crate::ai::upscale_ort::{feather_weight_1d, tile_ranges, upscale_tiled_with};
 use crate::db::models_workbench::UpdateRegionInput;
 use crate::db::paths::AppPaths;
@@ -174,17 +174,33 @@ fn test_http_inpaint_mismatch_error_and_registry_guards() {
         .write_to(&mut Cursor::new(&mut wrong_png), ImageFormat::Png)
         .unwrap();
     let wrong_c = wrong_png.clone();
+    // 第 3 个请求是超分：记下请求头里的倍率，返回按 defaults.scale 放大的图
+    let mut big_png = Vec::new();
+    RgbImage::from_pixel(16, 16, image::Rgb([1, 2, 3]))
+        .write_to(&mut Cursor::new(&mut big_png), ImageFormat::Png)
+        .unwrap();
+    let scale_seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let scale_seen_in = scale_seen.clone();
     rt.spawn(async move {
-        for i in 0..2 {
+        for i in 0..3 {
             if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = sock.read(&mut buf).await;
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
                 if i == 0 {
                     let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", wrong_c.len());
                     let _ = sock.write_all(hdr.as_bytes()).await;
                     let _ = sock.write_all(&wrong_c).await;
-                } else {
+                } else if i == 1 {
                     let _ = sock.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nboom").await;
+                } else {
+                    let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    *scale_seen_in.lock().unwrap_or_else(|e| e.into_inner()) = head.lines()
+                        .find_map(|line| line.strip_prefix("x-nm-scale:"))
+                        .map(|value| value.trim().to_string())
+                        .unwrap_or_default();
+                    let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", big_png.len());
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&big_png).await;
                 }
             }
         }
@@ -204,25 +220,31 @@ fn test_http_inpaint_mismatch_error_and_registry_guards() {
         "arch": "http", "defaults": { "endpoint": ep }
     }).to_string()).unwrap();
 
-    let scanned = scan_models_dir(&models_dir).unwrap();
+    // 目录里有 http_plugin 插件：凭据探测注入「没有存过凭据」，不读真实的凭据管理器
+    let scanned = scan_models_dir_with(&models_dir, Some(&|_, _, _| false)).unwrap();
     assert!(!scanned.iter().find(|m| m.id == "bad").unwrap().weights_ready);
     assert!(!scanned.iter().find(|m| m.id == "det-http").unwrap().weights_ready);
     let ok = scanned.iter().find(|m| m.id == "http-gen").unwrap();
     assert_eq!(ok.has_secret, Some(false));
 
-    let plugin = HttpInpaintPlugin::from_plugin(ok).unwrap();
+    // 发请求时的凭据读取用注入的：注入「没有存过凭据」，不读真实的凭据管理器
+    let plugin = HttpInpaintPlugin::from_plugin_with(ok, crate::tests::no_record).unwrap();
     let img = ImageBuffer { width: 4, height: 4, rgb: vec![0; 48] };
     let mask = MaskBuffer { width: 4, height: 4, data: vec![255; 16] };
     assert!(plugin.inpaint(&img, &mask).unwrap_err().to_string().contains("尺寸"));
     assert!(plugin.inpaint(&img, &mask).unwrap_err().to_string().contains("500"));
 
-    // P1-02: HttpUpscalePlugin 导出路径使用 default_scale 而不硬编码 2
-    let _up = crate::ai::http_plugin::HttpUpscalePlugin::from_plugin(&crate::ai::registry::ModelPluginInfo {
+    // P1-02: HttpUpscalePlugin 导出路径使用 default_scale 而不硬编码 2：
+    // 调用方不指定倍率时，请求头带的是 defaults.scale，输出也是这个倍数
+    let up = crate::ai::http_plugin::HttpUpscalePlugin::from_plugin_with(&crate::ai::registry::ModelPluginInfo {
         id: "up".into(), name: "up".into(), task: "upscale".into(), backend: "http_plugin".into(),
         arch: "http".into(), languages: vec![], dir_path: ok_dir.to_string_lossy().into(),
         weights_ready: true, sha256_verified: None, total_bytes: 0, files: vec![],
         input: None, defaults: Some(serde_json::json!({"endpoint": ep, "scale": 4})), has_secret: Some(false), error: None,
-    }).unwrap();
+    }, crate::tests::no_record).unwrap();
+    let out = up.upscale(&img, 0).unwrap();
+    assert_eq!((out.width, out.height), (16, 16), "输出应是输入的 defaults.scale（4）倍，而不是写死的 2 倍");
+    assert_eq!(scale_seen.lock().unwrap_or_else(|e| e.into_inner()).as_str(), "4", "请求倍率应取 defaults.scale");
 }
 
 #[test]

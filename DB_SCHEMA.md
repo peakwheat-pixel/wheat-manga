@@ -3,7 +3,7 @@
 > 适用范围：阶段 1 建表即定型，避免重演旧版 [schema.py](https://drive.google.com/file/d/1lrD0SwqMCtUxQXua6qWWQAtoa8rz15Q8/view?usp=drivesdk) 14 层历史迁移与 [connection.py](https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk)（TASK-060）跨线程事务互锁故障。
 
 ## 1. 连接与并发红线（强制执行）
-- 数据文件位置：`%APPDATA%\NewMangaV2\library.sqlite`（便携模式为程序同级 `data\library.sqlite`）。标准子目录结构：`library.sqlite`、`backups\`、`cache\clean\`（擦除底图缓存）、`export-staging\`（导出暂存，成品提交后才出现在目标位置）、`models\`、`fonts\`。同一数据根只允许一个实例运行（`.instance.lock`）；`.restore-recovery\` 是恢复进行中的现场标记，存在时拒绝启动。
+- 数据文件位置：`%APPDATA%\NewMangaV2\library.sqlite`（便携模式为程序同级 `data\library.sqlite`）。标准子目录结构：`library.sqlite`、`backups\`、`cache\clean\`（擦除底图缓存）、`cache\thumb\`（页面缩略图缓存）、`export-staging\`（导出暂存，成品提交后才出现在目标位置）、`models\`、`fonts\`、`logs\`（运行日志）。同一数据根只允许一个实例运行（`.instance.lock`）；`.restore-recovery\` 是恢复进行中的现场标记，存在时拒绝启动。
 - 每次打开连接必须立即执行：
   ```sql
   PRAGMA busy_timeout = 15000;
@@ -13,21 +13,25 @@
   ```
   `busy_timeout` 必须排在 `journal_mode` 之前：新连接确认 WAL 模式要先取数据库文件的共享锁并打开 wal-index，没有超时保护时一旦撞上写连接的检查点窗口会立刻报 `database is locked`。
 - **禁止跨线程共享裸连接**：Rust 端必须使用**单写者通道（dedicated writer thread）**或**线程隔离连接池（如 `r2d2_sqlite` / `sqlx`）**，确保 UI 读操作与 7 阶段流水线逐页写盘永不互锁。
-- **凭据不入库**：`app_settings` 仅保存非敏感偏好与供应商元数据（`provider_id`、`name`、`base_url`、`model`、`vlm_enabled`）；所有 LLM/云端与外部 HTTP 插件 API Key 必须走 Rust `keyring` 存入 Windows 凭据管理器，统一键名契约为 `service = "NewMangaV2"`、`account = "provider:{provider_id}"`（外部 HTTP 模型插件为 `account = "http_plugin:{model_id}"`）。
+- **凭据不入库**：`app_settings` 仅保存非敏感偏好与供应商元数据（`provider_id`、`name`、`base_url`、`model`、`vlm_enabled`）；所有 LLM/云端与外部 HTTP 插件 API Key 必须走 Rust `keyring` 存入 Windows 凭据管理器，统一键名契约为 `service = "NewMangaV2"`、`account = "provider:{provider_id}"`（外部 HTTP 模型插件为 `account = "http_plugin:{task}:{model_id}"`；删除时连同早期的 `http_plugin:{model_id}` 一并清理）。
 
 ## 2. 核心表结构（SQLite v1 DDL）
+
+下面的 DDL 与 `src-tauri/src/db/schema.rs` 的 `SCHEMA_SQL` 逐列一致。早于章节 / 标签功能的旧库，由同目录的 `schema_migrate.rs` 在启动时幂等补齐 `books` 的两个新增列、`pages.chapter_id` 与 `chapters` / `tags` / `book_tags` 三张表。
 
 ```sql
 -- 1. 书架（严格只读引用本地原文件，不复制原图）
 CREATE TABLE IF NOT EXISTS books (
   id             TEXT PRIMARY KEY,
   title          TEXT NOT NULL,
-  source_type    TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images')),
-  source_path    TEXT NOT NULL UNIQUE,      -- folder/zip/cbz/pdf 存规范化绝对路径；images 存排序路径集合的指纹 URI `images://<sha256>`
+  source_type    TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images', 'collection', 'quick')),
+  source_path    TEXT NOT NULL UNIQUE,      -- folder/zip/cbz/pdf 存规范化绝对路径；images 存排序路径集合的指纹 URI `images://<sha256>`；collection（带章节的书）存 `collection://<book_id>`；quick（快速翻译工作区）存 `quick://<book_id>`
   language_hint  TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko')),
   page_count     INTEGER NOT NULL DEFAULT 0,
   cover_page_id  TEXT,
   sfx_policy     TEXT NOT NULL DEFAULT 'skip' CHECK (sfx_policy IN ('skip', 'translate')),
+  description    TEXT NOT NULL DEFAULT '',
+  is_quick_workspace INTEGER NOT NULL DEFAULT 0, -- 快速翻译工作区标记；工作区转存为书之后取消
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
@@ -36,6 +40,7 @@ CREATE TABLE IF NOT EXISTS books (
 CREATE TABLE IF NOT EXISTS pages (
   id                TEXT PRIMARY KEY,
   book_id           TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_id        TEXT REFERENCES chapters(id) ON DELETE CASCADE, -- 所属章节；在书架删除章节时连同页面一并删除
   page_index        INTEGER NOT NULL,
   rel_path          TEXT NOT NULL,          -- folder: 相对路径; zip/cbz: 条目名; pdf: `page:{index}`; images: 单图规范化绝对路径（仅受控 page_id 读取）
   width             INTEGER NOT NULL DEFAULT 0,
@@ -47,7 +52,7 @@ CREATE TABLE IF NOT EXISTS pages (
                     CHECK (translate_status IN ('pending', 'done', 'skipped', 'failed')),
   inpaint_status    TEXT NOT NULL DEFAULT 'pending'
                     CHECK (inpaint_status IN ('pending', 'done', 'skipped', 'failed')),
-  error_stage       TEXT,                   -- 失败所在阶段：detect|ocr|translate|inpaint|translate,inpaint
+  error_stage       TEXT,                   -- 失败所在阶段：detect|ocr|translate|inpaint|translate,inpaint；启动时把上次运行中途停下的页面标为失败，此前没有记录阶段的写作 interrupted
   error_message     TEXT,
   page_locked       INTEGER NOT NULL DEFAULT 0,
   is_trashed        INTEGER NOT NULL DEFAULT 0,
@@ -56,6 +61,7 @@ CREATE TABLE IF NOT EXISTS pages (
   UNIQUE(book_id, page_index)
 );
 CREATE INDEX IF NOT EXISTS idx_pages_book_status ON pages(book_id, status);
+CREATE INDEX IF NOT EXISTS idx_pages_chapter ON pages(chapter_id, page_index);
 
 -- 3. 文本区域（归一化 0..1 坐标 + 译文/擦除双独立锁 + 自动配色）
 CREATE TABLE IF NOT EXISTS regions (
@@ -149,6 +155,34 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- 9. 章节、标签与书籍-标签关联
+CREATE TABLE IF NOT EXISTS chapters (
+  id          TEXT PRIMARY KEY,
+  book_id     TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  source_type TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images')),
+  source_path TEXT NOT NULL,
+  page_count  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chapters_book_order ON chapters(book_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS tags (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  color      TEXT NOT NULL DEFAULT '#64748b',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS book_tags (
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  tag_id  TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY(book_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_book_tags_tag ON book_tags(tag_id);
 ```
 
 ### 2.1 并行分叉状态汇聚与失败重跑规则
@@ -178,6 +212,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 - **受控路由（禁止裸磁盘路径，防路径穿越）**：
   - 原图：`nm://localhost/page/{page_id}/raw`
   - 擦除底图：`nm://localhost/page/{page_id}/clean?v={updated_at}`（利用 `?v=` 版本戳刷新单框重擦后的 WebView2 图像缓存）
+  - 严格底图：`nm://localhost/page/{page_id}/clean?require_clean=1`（同一路由附带该参数时不回退原图，底图缺失返回 HTTP 409 且不缓存；导出成品时用它避免把带原文的图当成擦除底图）
+  - 页面缩略图：`nm://localhost/page/{page_id}/thumb`（读取或懒生成页面 JPEG 缩略图，长边不超过 280px，缓存在 `cache\thumb\{book_id}\{page_id}.jpg`；`Cache-Control: public, max-age=3600`）
   - 书籍封面：`nm://localhost/book/{book_id}/cover`
   - 外置字体：`nm://localhost/font/{filename}`（受控读取 `fonts/` 下的 `.ttf/.otf` 自定义字体，严防路径穿越，工作台实时排版预览专用）
 - **断链优雅自愈**：恢复轻量备份或本地缓存被清理后，若 `clean_image_path` 对应文件缺失，`nm://localhost/page/{page_id}/clean` 自动回退返回原图（绝不返回 404 白屏），并在进入工作台时提示可一键补跑擦除。

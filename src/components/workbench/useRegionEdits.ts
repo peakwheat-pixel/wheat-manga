@@ -2,6 +2,10 @@ import { useEffect, useRef } from 'react';
 import { estimateMaxCharsPerLine, smartBreakCjkText, stripManualLineBreaks } from '@/lib/cjkLineBreak';
 import { api } from '@/lib/tauri';
 import { currentActivity, setActivity } from '@/lib/workbenchActivity';
+import { isStaleHistoryError, stripStaleHistoryPrefix } from '@/components/workbench/historyErrors';
+import { drainQueue, regionLabel } from '@/components/workbench/regionUpdateQueue';
+import { selectionHasLockedRegion } from '@/components/workbench/regionLockCheck';
+import type { PageSnapshot } from '@/components/workbench/regionJob';
 import type { IssueMarkerItem, PageItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
 import type { Snapshot, usePageHistory } from './usePageHistory';
 
@@ -48,6 +52,24 @@ export function useRegionEdits({
     links: issues.filter((m) => m.page_id === page?.id).map(({ id, region_id }) => ({ id, region_id })),
   });
 
+  /** 外部变更（单框任务、应用排版、笔刷、流水线）开始前取当前页的快照 */
+  const capturePageSnapshot = (): PageSnapshot | null => {
+    const p = pageRef.current;
+    return p?.id ? { pageId: p.id, ...snapshotFrom(p, regionsRef.current) } : null;
+  };
+
+  /** 变更成功后调用：把变更前的快照作为一步入栈，不清空此前的历史。
+   *  这类操作会更新页面版本号，撤销时以最新版本为基线把旧内容写回 */
+  const pushExternalHistory = (before: PageSnapshot | null, kind: 'external' | 'pixels') => {
+    if (before && pageRef.current?.id === before.pageId) history.pushHistory(before.pageId, before, kind);
+  };
+
+  /** 流水线、整卷应用排版这类会改写全书页面版本号的变更结束：当前页把变更前的样子入栈，其余页的历史作废 */
+  const finishBookWideChange = (before: PageSnapshot | null) => {
+    pushExternalHistory(before, 'external');
+    history.clearExcept(pageRef.current?.id ?? null);
+  };
+
   async function edit(action: (p: PageItem, prev: Snapshot) => Promise<RegionItem[]>, structural = false, undo = false) {
     if (!page || !ready || page.page_locked) return;
     // 这些操作依赖当前页的框快照，不能排队到保存之后：被拦下时给出提示，避免看起来像没反应
@@ -60,11 +82,11 @@ export function useRegionEdits({
       publish(page.id, rows);
       if (structural) await refreshIssues();
     } catch (err) {
-      if (undo && /历史已失效|打点已变更/.test(String(err))) {
+      if (undo && isStaleHistoryError(err)) {
         history.clearHistory(page.id);
         await reload();
       }
-      notify('error', String(err));
+      notify('error', stripStaleHistoryPrefix(err));
     } finally {
       setActivity(null);
     }
@@ -78,17 +100,14 @@ export function useRegionEdits({
   const drainRegionUpdates = async () => {
     drainingRef.current = true;
     setActivity('saving');
+    let failures: Array<{ item: RegionItem; error: unknown }> = [];
     try {
-      while (pendingUpdatesRef.current.size > 0) {
-        const nextEntry = pendingUpdatesRef.current.entries().next();
-        if (nextEntry.done) break;
-        const [rid, draft] = nextEntry.value;
-        pendingUpdatesRef.current.delete(rid);
+      failures = await drainQueue(pendingUpdatesRef.current, async (draft) => {
         const curPage = pageRef.current;
-        if (!curPage || !readyRef.current || curPage.page_locked || curPage.id !== draft.page_id) continue;
         const curRows = regionsRef.current;
-        const latest = curRows.find((r) => r.id === rid);
-        if (!latest) continue;
+        const latest = curRows.find((r) => r.id === draft.id);
+        // 页面已锁定、已切到别的页、或气泡已被删掉：这一条无处可写
+        if (!curPage || !readyRef.current || curPage.page_locked || curPage.id !== draft.page_id || !latest) return 'skipped';
         const prev = snapshotFrom(curPage, curRows);
         const saved = await api.updateRegion({
           ...draft,
@@ -100,15 +119,18 @@ export function useRegionEdits({
         regionsRef.current = nextRows;
         history.pushHistory(curPage.id, prev);
         publish(curPage.id, nextRows);
-      }
-    } catch (err) {
-      pendingUpdatesRef.current.clear();
-      notify('error', String(err));
+        return 'saved';
+      });
     } finally {
       drainingRef.current = false;
       setActivity(null);
       const waiters = drainWaitersRef.current.splice(0);
       waiters.forEach((resolve) => resolve());
+    }
+    if (failures.length > 0) {
+      // 失败的草稿还在队列里，下次编辑时会重试；提示里指明是哪个气泡
+      const labels = failures.map(({ item }) => regionLabel(regionsRef.current, item.id, item.source_text ?? '')).join('、');
+      notify('error', `${labels}保存失败（${failures.map(({ error }) => stripStaleHistoryPrefix(error)).join('；')}）。未保存的修改已保留，下次编辑时会重试`);
     }
   };
 
@@ -129,7 +151,7 @@ export function useRegionEdits({
     return drainRegionUpdates();
   };
 
-  const handleApplyStyleToPage = (styleSource: RegionItem) => edit(async (p, prev) => {
+  const handleApplyStyleToPage = (styleSource: RegionItem, includeFontSize = false) => edit(async (p, prev) => {
     const targetCount = prev.regions.filter((r) => !r.region_locked).length;
     if (targetCount === 0) {
       notify('info', '本页没有可同步的未锁定气泡');
@@ -141,7 +163,7 @@ export function useRegionEdits({
         : {
             ...r,
             font_family: styleSource.font_family,
-            font_size: styleSource.font_size,
+            font_size: includeFontSize ? styleSource.font_size : r.font_size,
             writing_mode: styleSource.writing_mode,
             text_align: styleSource.text_align,
             line_height: styleSource.line_height,
@@ -153,7 +175,9 @@ export function useRegionEdits({
           }
     ));
     const rows = await api.syncPageRegionsSnapshot(p.id, p.updated_at, nextRegions, prev.regions, prev.links, prev.links);
-    notify('info', `已将当前气泡样式同步到本页 ${targetCount} 个未锁定气泡`);
+    notify('info', includeFontSize
+      ? `已将样式（含字号）同步到本页 ${targetCount} 个未锁定气泡`
+      : `已将字体与样式同步到本页 ${targetCount} 个未锁定气泡（保留各自字号）`);
     return rows;
   });
 
@@ -169,19 +193,32 @@ export function useRegionEdits({
     return [...regions, created];
   });
 
-  const handleDeleteRegions = (ids: string[]) => edit(async (p) => {
-    const rows = await api.deleteRegions(p.id, ids);
-    select(selected.filter((id) => !ids.includes(id)));
-    return rows;
-  }, true);
+  /** 删除与合并的统一前置检查：所选里只要有锁定项就拦下并说明原因（各入口与键盘路径共用） */
+  const rejectLockedSelection = (action: string): boolean => {
+    if (!selectionHasLockedRegion(regions, selected)) return false;
+    notify('error', `所选气泡包含已锁定项，请先解锁再${action}`);
+    return true;
+  };
 
-  const handleMergeSelected = () => edit(async (p) => {
-    const rows = await api.mergeRegions({ page_id: p.id, region_ids: selected });
-    const retained = rows.find((r) => selected.includes(r.id));
-    select(retained ? [retained.id] : []);
-    notify('info', '已合并所选气泡框');
-    return rows;
-  }, true);
+  const handleDeleteRegions = (ids: string[]) => {
+    if (rejectLockedSelection('删除')) return Promise.resolve();
+    return edit(async (p) => {
+      const rows = await api.deleteRegions(p.id, ids);
+      select(selected.filter((id) => !ids.includes(id)));
+      return rows;
+    }, true);
+  };
+
+  const handleMergeSelected = () => {
+    if (rejectLockedSelection('合并')) return Promise.resolve();
+    return edit(async (p) => {
+      const rows = await api.mergeRegions({ page_id: p.id, region_ids: selected });
+      const retained = rows.find((r) => selected.includes(r.id));
+      select(retained ? [retained.id] : []);
+      notify('info', '已合并所选气泡框');
+      return rows;
+    }, true);
+  };
 
   const handleSmartBreak = async (id: string, stripOnly = false) => {
     const target = regions.find((r) => r.id === id);
@@ -195,6 +232,12 @@ export function useRegionEdits({
     if (!page) return;
     const target = dir === 'undo' ? history.peekUndo(page.id) : history.peekRedo(page.id);
     if (!target) return;
+    // 底图像素操作（笔刷、重擦）改不回去：只出栈并提示，不写回（那一步的气泡内容与现在相同）
+    if (dir === 'undo' && history.peekUndoKind(page.id) === 'pixels') {
+      history.commitUndo(page.id, snapshot());
+      notify('info', '底图的修改不可撤销，已跳过这一步；可以继续撤销更早的文本与样式修改');
+      return;
+    }
     await edit(async (p, prev) => {
       const old = new Map(target.links.map((link) => [link.id, link.region_id]));
       const keep = new Set(target.regions.map((r) => r.id));
@@ -224,14 +267,6 @@ export function useRegionEdits({
       void handleUndoRedo(key === 'y' || ev.shiftKey ? 'redo' : 'undo');
     } else if (ev.key === 'Delete' && selected.length) {
       ev.preventDefault();
-      const hasLocked = selected.some((id) => {
-        const r = regions.find((item) => item.id === id);
-        return r && (r.translation_locked || r.inpaint_locked || r.region_locked);
-      });
-      if (hasLocked) {
-        notify('error', '所选气泡包含已锁定项，请先解锁再删除');
-        return;
-      }
       void handleDeleteRegions(selected);
     }
   };
@@ -250,5 +285,8 @@ export function useRegionEdits({
     handleMergeSelected,
     handleSmartBreak,
     handleUndoRedo,
+    capturePageSnapshot,
+    pushExternalHistory,
+    finishBookWideChange,
   };
 }

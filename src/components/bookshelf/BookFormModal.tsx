@@ -100,10 +100,20 @@ export function BookFormModal({ mode, tags, onClose, onSaved, onNotify }: BookFo
     setBusy(true);
     try {
       let saved: BookSummary;
+      let shelfRefreshed = false;
       if (mode.kind === 'create') {
         saved = await api.createBook(cleanTitle, lang, sfx, desc, tagIds);
+        // 书已经建好，先让书架看到它：后面导入首章失败时，不会出现「书架里没有、重试又建一本」的局面
+        await onSaved(saved);
+        shelfRefreshed = true;
         if (chPick) {
-          await api.importChapterToBook(saved.id, chTitle.trim() || '第 1 话', chPick.sourceType, chPick.paths);
+          try {
+            await api.importChapterToBook(saved.id, chTitle.trim() || '第 1 话', chPick.sourceType, chPick.paths);
+          } catch (importErr) {
+            onClose();
+            onNotify('error', `书籍《${cleanTitle}》已创建，但章节导入失败：${String(importErr)}`);
+            return;
+          }
         }
         onNotify('info', chPick ? `已创建书籍《${cleanTitle}》并导入第 1 话` : `已创建空书籍《${cleanTitle}》`);
       } else if (mode.kind === 'edit') {
@@ -113,7 +123,7 @@ export function BookFormModal({ mode, tags, onClose, onSaved, onNotify }: BookFo
         saved = await api.promoteQuickWorkspace(cleanTitle, lang, sfx, tagIds);
         onNotify('info', `已将快速工作区转存为书籍《${cleanTitle}》`);
       }
-      await onSaved(saved);
+      if (!shelfRefreshed) await onSaved(saved);
       onClose();
     } catch (err) {
       onNotify('error', String(err));

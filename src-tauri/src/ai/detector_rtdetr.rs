@@ -6,7 +6,8 @@ use ort::session::Session;
 use ort::value::TensorRef;
 
 use crate::ai::detector_post::{
-    compute_vertical_tiles, nms_candidates, sort_regions_reading_order, RawCandidate,
+    check_rtdetr_output_shapes, clamp_tile_overlap, compute_vertical_tiles, nms_candidates,
+    sort_regions_reading_order, RawCandidate,
 };
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::resolve_plugin_file;
@@ -15,6 +16,11 @@ use crate::ai::registry::ModelPluginInfo;
 use crate::error::{AppError, AppResult};
 
 const DEFAULT_SIZE: u32 = 640;
+
+/// `model.json` 的 `input.size` 钳制到 320..=2048：异常值（如 16384）会让显存暴涨
+pub fn resolve_input_size(inp: Option<&serde_json::Value>) -> u32 {
+    inp.and_then(|v| v.get("size")).and_then(|v| v.as_u64()).unwrap_or(DEFAULT_SIZE as u64).clamp(320, 2048) as u32
+}
 
 /// ogkalu RT-DETR-v2 可选检测适配器（classes: 0=bubble, 1=text_bubble, 2=text_free）
 pub struct RtDetrDetector {
@@ -36,10 +42,7 @@ impl RtDetrDetector {
         }
         let inp = info.input.as_ref();
         let def = info.defaults.as_ref();
-        let size = inp
-            .and_then(|v| v.get("size"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(DEFAULT_SIZE as u64) as u32;
+        let input_size = resolve_input_size(inp);
         let ratio = inp
             .and_then(|v| v.get("dynamic_tiling_ratio"))
             .and_then(|v| v.as_f64())
@@ -56,9 +59,9 @@ impl RtDetrDetector {
         let session = build_ort_session(&weights, 2_000_000_000)?;
         Ok(Self {
             session: Mutex::new(session),
-            input_size: size.max(320),
+            input_size,
             tiling_ratio: ratio.max(1.5),
-            tile_overlap: overlap,
+            tile_overlap: clamp_tile_overlap(Some(overlap as u64), input_size),
             conf_threshold: conf.clamp(0.1, 0.9),
         })
     }
@@ -70,19 +73,8 @@ impl RtDetrDetector {
         tile_y_scale: f32,
     ) -> AppResult<Vec<RawCandidate>> {
         let (tw, th) = tile_rgb.dimensions();
-        let sz = self.input_size as usize;
-        let resized_f32 = crate::ai::resize_util::resize_rgb_bilinear_aa_f32(tile_rgb, self.input_size, self.input_size);
+        let tensor = build_input_tensor(tile_rgb, self.input_size);
 
-        // preprocessor_config.json 明确 do_normalize=false, rescale_factor=1/255（与 resize_util 输出 [0,1] 一致）
-        let mut tensor = Array4::<f32>::zeros((1, 3, sz, sz));
-        for y in 0..sz {
-            for x in 0..sz {
-                let off = (y * sz + x) * 3;
-                for c in 0..3 {
-                    tensor[[0, c, y, x]] = resized_f32[off + c];
-                }
-            }
-        }
         let orig_sizes = Array2::from_shape_vec((1, 2), vec![tw as i64, th as i64])
             .map_err(|e| AppError::Validation(e.to_string()))?;
 
@@ -99,6 +91,9 @@ impl RtDetrDetector {
             .run(ort::inputs![img_in, sz_in])
             .map_err(|e| AppError::Validation(format!("RT-DETR 推理失败: {e}")))?;
 
+        if outputs.len() < 3 {
+            return Err(AppError::Validation(format!("RT-DETR 输出数量不足: 期望 3 个，实际 {}", outputs.len())));
+        }
         let labels = outputs[0]
             .try_extract_array::<i64>()
             .map_err(|e| AppError::Validation(format!("提取 RT-DETR labels 失败: {e}")))?;
@@ -109,7 +104,7 @@ impl RtDetrDetector {
             .try_extract_array::<f32>()
             .map_err(|e| AppError::Validation(format!("提取 RT-DETR scores 失败: {e}")))?;
 
-        let num_q = labels.shape().get(1).copied().unwrap_or(300);
+        let num_q = check_rtdetr_output_shapes(labels.shape(), scores.shape(), boxes.shape())?;
         let mut out = Vec::new();
         for q in 0..num_q {
             let cls = labels[[0, q]];
@@ -141,6 +136,24 @@ impl RtDetrDetector {
         }
         Ok(out)
     }
+}
+
+/// 把一块 RGB 图像变成模型输入张量：缩放到 `size × size`，取值 0..1。该模型的预处理器不做归一化
+/// （`preprocessor_config.json` 里 `do_normalize=false`、`rescale_factor=1/255`），形状 `(1, 3, size, size)`。
+/// 对拍导出工具用同一个函数导出输入张量，保证比对的正是推理时送进模型的数值
+pub fn build_input_tensor(tile_rgb: &RgbImage, size: u32) -> Array4<f32> {
+    let sz = size as usize;
+    let resized_f32 = crate::ai::resize_util::resize_rgb_bilinear_aa_f32(tile_rgb, size, size);
+    let mut tensor = Array4::<f32>::zeros((1, 3, sz, sz));
+    for y in 0..sz {
+        for x in 0..sz {
+            let off = (y * sz + x) * 3;
+            for c in 0..3 {
+                tensor[[0, c, y, x]] = resized_f32[off + c];
+            }
+        }
+    }
+    tensor
 }
 
 /// 将 RT-DETR 类别映射为统一区域语义（text_bubble -> in_bubble=true, text_free -> in_bubble=false）

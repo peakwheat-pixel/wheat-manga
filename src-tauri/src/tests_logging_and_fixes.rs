@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use candle_core::{Device, Tensor};
 use serde_json::{json, Value};
@@ -11,8 +10,7 @@ use crate::logging::{
     append_line_with_limit_for_test, clear_logs, log_error, read_recent_error_logs,
     set_logs_dir_for_test,
 };
-
-static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+use crate::tests::LOG_TEST_LOCK;
 
 fn temp_logs_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -59,13 +57,14 @@ fn test_logging_redaction_truncation_rotation_and_clear() {
     let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let guard = LogDirGuard::new("main");
     let huge = "x".repeat(2500);
+    let fake_api_key = format!("sk-{}", uuid::Uuid::new_v4());
 
     log_error(
         "translate",
         "http_error",
         "请求异常",
         json!({
-            "api_key": "sk-secret-123",
+            "api_key": fake_api_key,
             "authorization": "Bearer abc",
             "token": "tok-xyz",
             "nested": { "secret_token": "hidden" },

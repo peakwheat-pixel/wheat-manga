@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { bookshelfApi } from './tauri_bookshelf';
 import type {
   AppInfo,
+  ApplyTypesetScopeInput,
   BackupEntry,
   BeginExportInput,
   BookSummary,
@@ -30,6 +31,7 @@ import type {
   SfxPolicy,
   UpdateIssueMarkerInput,
   UpdateRegionInput,
+  VramResidencyStatus,
 } from './types';
 
 /** 构造受控 nm:// 二进制图片 URL（Windows WebView2 使用 http://nm.localhost） */
@@ -48,8 +50,9 @@ export function nmPageCleanUrl(pageId: string, updatedAt: string): string {
   return nmUrl(`/page/${encodeURIComponent(pageId)}/clean?v=${encodeURIComponent(updatedAt)}`);
 }
 
-export function nmPageThumbUrl(pageId: string): string {
-  return nmUrl(`/page/${encodeURIComponent(pageId)}/thumb`);
+/** 缩略图 URL 带版本参数（与 `clean?v=` 一致），缩略图缓存被重新生成后 WebView 不会继续用旧副本 */
+export function nmPageThumbUrl(pageId: string, updatedAt: string): string {
+  return nmUrl(`/page/${encodeURIComponent(pageId)}/thumb?v=${encodeURIComponent(updatedAt)}`);
 }
 
 export function nmBookCoverUrl(bookId: string): string {
@@ -58,6 +61,14 @@ export function nmBookCoverUrl(bookId: string): string {
 
 export function nmCustomFontUrl(filename: string): string {
   return nmUrl(`/font/${encodeURIComponent(filename)}`);
+}
+
+/** 原生文件对话框的外观参数。路径由 Rust 侧持有，前端只拿到一次性令牌 */
+export interface FileDialogSpec {
+  title: string;
+  defaultFileName: string;
+  filterName: string;
+  filterExts: string[];
 }
 
 export const api = {
@@ -176,6 +187,12 @@ export const api = {
       templateId: templateId ?? null,
       providerId: providerId ?? null,
     }),
+  getVramStatus: () => invoke<VramResidencyStatus>('get_vram_status'),
+  applyTypesetSettings: (input: ApplyTypesetScopeInput) =>
+    invoke<number>('apply_typeset_settings', { input }),
+  /** 只读预估一次重排版会改写的页数与气泡数，供整卷确认框显示 */
+  countTypesetTargets: (input: ApplyTypesetScopeInput) =>
+    invoke<{ pages: number; regions: number }>('count_typeset_targets', { input }),
   releaseVram: (providerId?: string) =>
     invoke<string>('release_vram', { providerId: providerId ?? null }),
   restoreCleanBrush: (pageId: string, strokes: BrushStrokePoint[], radiusNorm: number) =>
@@ -263,14 +280,18 @@ export const api = {
     invoke<void>('save_http_plugin_secret', { modelId, apiKey, task: task ?? null }),
   deleteHttpPluginSecret: (modelId: string, task?: string) =>
     invoke<void>('delete_http_plugin_secret', { modelId, task: task ?? null }),
-  writeExportedFileBytes: (outputPath: string, bytes: Uint8Array) =>
+  /** Rust 侧弹出保存对话框。选定的路径只登记在后端，这里拿回一次性令牌与文件名；取消返回 null */
+  pickExportTarget: (spec: FileDialogSpec) =>
+    invoke<{ token: string; fileName: string } | null>('pick_export_target', { spec }),
+  writeExportedFileBytes: (token: string, bytes: Uint8Array) =>
     invoke<number>('write_exported_file_bytes', bytes, {
       headers: {
-        'x-output-path': encodeURIComponent(outputPath),
+        'x-export-token': token,
       },
     }),
-  writeExportedTextFile: (outputPath: string, content: string) =>
-    invoke<number>('write_exported_text_file', { outputPath, content }),
-  readImportTextFile: (inputPath: string) =>
-    invoke<string>('read_import_text_file', { inputPath }),
+  writeExportedTextFile: (token: string, content: string) =>
+    invoke<number>('write_exported_text_file', { token, content }),
+  /** Rust 侧弹出打开对话框并读入校对文本；路径不经过前端。取消返回 null */
+  pickImportTextFile: (spec: FileDialogSpec) =>
+    invoke<{ fileName: string; content: string } | null>('pick_import_text_file', { spec }),
 };

@@ -11,6 +11,7 @@ use crate::error::{AppError, AppResult};
 use crate::security::credentials::{
     http_plugin_account_scoped, safe_http_error_summary, sanitize_remote_error,
 };
+use crate::security::endpoint::RecordReader;
 
 pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HTTP_ERROR_BYTES: usize = 8 * 1024;
@@ -60,10 +61,22 @@ struct HttpPluginEndpoint {
     timeout_secs: u64,
     default_scale: u8,
     client: Client,
+    /// 凭据记录的读取函数：生产环境读系统凭据管理器，测试注入不触碰它的实现
+    read_record: RecordReader,
 }
 
 impl HttpPluginEndpoint {
     fn from_plugin(info: &ModelPluginInfo) -> AppResult<Self> {
+        Self::build(info, crate::security::endpoint::default_record_reader())
+    }
+
+    /// 测试用：指定凭据记录的读取函数，避免触碰真实的凭据管理器
+    #[cfg(test)]
+    pub(crate) fn from_plugin_with(info: &ModelPluginInfo, read_record: RecordReader) -> AppResult<Self> {
+        Self::build(info, read_record)
+    }
+
+    fn build(info: &ModelPluginInfo, read_record: RecordReader) -> AppResult<Self> {
         let endpoint = info
             .defaults
             .as_ref()
@@ -100,11 +113,16 @@ impl HttpPluginEndpoint {
             timeout_secs,
             default_scale,
             client,
+            read_record,
         })
     }
 
     fn post_binary(&self, body: Vec<u8>, extra_headers: &[(&str, &str)]) -> AppResult<Vec<u8>> {
-        let token = crate::security::endpoint::plugin(&http_plugin_account_scoped(&self.task, &self.id), &self.endpoint)?;
+        let token = crate::security::endpoint::plugin_with(
+            self.read_record,
+            &http_plugin_account_scoped(&self.task, &self.id),
+            &self.endpoint,
+        )?;
         let client = self.client.clone();
         let url = self.endpoint.clone();
         let headers: Vec<(String, String)> = extra_headers
@@ -204,6 +222,12 @@ impl HttpInpaintPlugin {
     pub fn from_plugin(info: &ModelPluginInfo) -> AppResult<Self> {
         Ok(Self(HttpPluginEndpoint::from_plugin(info)?))
     }
+
+    /// 测试用：见 `HttpPluginEndpoint::from_plugin_with`
+    #[cfg(test)]
+    pub(crate) fn from_plugin_with(info: &ModelPluginInfo, read_record: RecordReader) -> AppResult<Self> {
+        Ok(Self(HttpPluginEndpoint::from_plugin_with(info, read_record)?))
+    }
 }
 
 impl InpaintEngine for HttpInpaintPlugin {
@@ -233,6 +257,12 @@ pub struct HttpUpscalePlugin(HttpPluginEndpoint);
 impl HttpUpscalePlugin {
     pub fn from_plugin(info: &ModelPluginInfo) -> AppResult<Self> {
         Ok(Self(HttpPluginEndpoint::from_plugin(info)?))
+    }
+
+    /// 测试用：见 `HttpPluginEndpoint::from_plugin_with`
+    #[cfg(test)]
+    pub(crate) fn from_plugin_with(info: &ModelPluginInfo, read_record: RecordReader) -> AppResult<Self> {
+        Ok(Self(HttpPluginEndpoint::from_plugin_with(info, read_record)?))
     }
 }
 

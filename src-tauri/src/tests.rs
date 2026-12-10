@@ -1,7 +1,7 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -15,6 +15,19 @@ use crate::db::repo_settings::list_prompt_templates;
 use crate::db::DbManager;
 use crate::media::importer::{import_archive, import_folder, import_images};
 use crate::media::reader::{pdf_placeholder_svg, read_clean_or_raw};
+
+/// 进程级全局日志目录的测试互斥锁：切换日志目录或断言日志内容的测试都要持有它
+pub(crate) static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// 「一读就 panic」的凭据读取替身：用在「这段代码不该读凭据」的断言里，被调用即测试失败
+pub(crate) fn refuse_keyring(_: &str) -> crate::error::AppResult<Option<String>> {
+    panic!("这段代码不该读取凭据：被调用即说明它绕过了预期路径")
+}
+
+/// 「没有存过凭据」的读取替身：代码必须读凭据的路径（如 http 插件发请求）用它，不触碰真实的凭据管理器
+pub(crate) fn no_record(_: &str) -> crate::error::AppResult<Option<String>> {
+    Ok(None)
+}
 
 pub(crate) struct TempDirGuard(pub PathBuf);
 
@@ -35,10 +48,24 @@ impl std::ops::Deref for TempDirGuard {
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        if fs::remove_dir_all(&self.0).is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            let _ = fs::remove_dir_all(&self.0);
+        remove_dir_with_retry(&self.0);
+    }
+}
+
+/// 删除测试临时目录。Windows 上文件句柄常常晚一步才释放（SQLite、内存映射、杀毒软件扫描）：
+/// 逐次拉长间隔重试，仍删不掉就把路径报出来，不悄悄留下测试残留
+pub(crate) fn remove_dir_with_retry(dir: &std::path::Path) {
+    let mut delay = std::time::Duration::from_millis(20);
+    loop {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => break,
+            Err(_) if delay <= std::time::Duration::from_millis(320) => std::thread::sleep(delay),
+            Err(err) => {
+                eprintln!("[tests] 临时目录清理失败，残留在 {}: {err}", dir.display());
+                break;
+            }
         }
+        delay *= 2;
     }
 }
 

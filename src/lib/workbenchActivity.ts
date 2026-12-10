@@ -1,7 +1,12 @@
 import { useSyncExternalStore } from 'react';
 
 type Activity = 'pipeline' | 'saving' | 'region' | null;
+/** 界面上可见的活动：整卷导出不占用 `activity` 槽位，单独计数后合并进来 */
+type VisibleActivity = Activity | 'exporting';
 let activity: Activity = null;
+// 整卷导出弹窗可能同时开着多个（书架 / 工作台 / 阅读器各一个），所以用计数；
+// 也不占用 activity 槽位，免得被同时进行的保存结束时清掉
+let exporting = 0;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -9,14 +14,24 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-export function useActivity() {
-  return useSyncExternalStore(subscribe, () => activity);
+function snapshot(): VisibleActivity {
+  return activity ?? (exporting > 0 ? 'exporting' : null);
 }
 
-export function currentActivity() { return activity; }
+export function useActivity() {
+  return useSyncExternalStore(subscribe, snapshot);
+}
+
+export function currentActivity() { return snapshot(); }
 
 export function setActivity(next: Activity) {
   activity = next;
+  listeners.forEach((notify) => notify());
+}
+
+/** 标记整卷导出进行中。后端的导出会话持有全局锁，弹窗被切走后没人收尾，所以切页要被拦住 */
+export function setExporting(active: boolean) {
+  exporting = Math.max(0, exporting + (active ? 1 : -1));
   listeners.forEach((notify) => notify());
 }
 

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,8 +21,18 @@ fn log_dir_slot() -> &'static Mutex<Option<PathBuf>> {
     LOG_DIR.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试线程自己的日志目录。只影响本线程写出的日志：并行运行的其他测试线程照旧不落盘，
+    /// 不会把日志写进这里，这里读到的也只有自己的
+    static TEST_LOG_DIR: RefCell<Option<PathBuf>> = RefCell::new(None);
+}
+
 fn current_logs_dir() -> Option<PathBuf> {
-    log_dir_slot().lock().unwrap_or_else(|e| e.into_inner()).clone()
+    #[cfg(test)]
+    { TEST_LOG_DIR.with(|dir| dir.borrow().clone()) }
+    #[cfg(not(test))]
+    { log_dir_slot().lock().unwrap_or_else(|e| e.into_inner()).clone() }
 }
 
 /// 初始化日志目录并挂载全局 panic 捕获钩子
@@ -198,10 +210,12 @@ pub fn clear_logs(logs_dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// 把当前线程的日志目录切到 `dir`，返回本线程原先的目录（调用方负责恢复）。
+/// 只作用于当前线程：进程级的全局目录不动，并行运行的其他测试线程不会把日志写进这个临时目录，
+/// 它收尾删除目录之后也不会被迟到的写入重建出来
 #[cfg(test)]
 pub(crate) fn set_logs_dir_for_test(dir: Option<PathBuf>) -> Option<PathBuf> {
-    let mut guard = log_dir_slot().lock().unwrap_or_else(|e| e.into_inner());
-    std::mem::replace(&mut *guard, dir)
+    TEST_LOG_DIR.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), dir))
 }
 
 #[cfg(test)]

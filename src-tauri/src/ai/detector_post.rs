@@ -1,6 +1,7 @@
 pub use crate::ai::detector_rle::*;
 
 use crate::ai::traits::DetectedRegion;
+use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone)]
 pub struct RawCandidate {
@@ -45,35 +46,30 @@ pub fn nms_candidates(mut items: Vec<RawCandidate>, iou_thresh: f32) -> Vec<RawC
     kept
 }
 
-/// 计算 text 框落入任一 bubble 框的面积占比（默认 >= 0.80 判定为 in_bubble = true）
-pub fn overlap_ratio_in_bubble(text_box: &[f32; 4], bubbles: &[RawCandidate], contain_ratio: f32) -> bool {
-    let t_area = (text_box[2] * text_box[3]).max(1e-9);
-    let tx2 = text_box[0] + text_box[2];
-    let ty2 = text_box[1] + text_box[3];
-
-    for b in bubbles {
-        let bx2 = b.bbox[0] + b.bbox[2];
-        let by2 = b.bbox[1] + b.bbox[3];
-        let ix1 = text_box[0].max(b.bbox[0]);
-        let iy1 = text_box[1].max(b.bbox[1]);
-        let ix2 = tx2.min(bx2);
-        let iy2 = ty2.min(by2);
-        let inter = (ix2 - ix1).max(0.0) * (iy2 - iy1).max(0.0);
-        if inter / t_area >= contain_ratio {
-            return true;
-        }
+/// 读取 RF-DETR 输出张量前校验维度（dets `[1,Q,4]`、labels `[1,Q,C]`、masks `[1,Q,H,W]`）：
+/// 权重与代码预期不一致时返回可读错误，而不是索引越界 panic。返回 query 数 Q
+pub fn check_rfdetr_output_shapes(dets: &[usize], labels: &[usize], masks: &[usize], num_classes: usize) -> AppResult<usize> {
+    let n = dets.get(1).copied().unwrap_or(300);
+    let labels_ok = labels.len() == 3 && labels[0] == 1 && labels[1] == n && labels[2] == num_classes;
+    if dets.len() != 3 || dets[0] != 1 || dets[2] != 4 || !labels_ok || masks.len() != 4 || masks[0] != 1 || masks[1] != n {
+        return Err(AppError::Validation(format!("RF-DETR 输出维度与预期不符: dets={dets:?} labels={labels:?} masks={masks:?}")));
     }
-    false
+    Ok(n)
 }
 
-/// 基于切片局部 288x288 掩膜 logits 提取外接多边形并映射回整页坐标系（归一化 0..1）
-pub fn mask_to_polygon(
-    mask_288: &[f32],
-    local_bbox: &[f32; 4],
-    tile_y_offset: f32,
-    tile_y_scale: f32,
-) -> Option<Vec<[f32; 2]>> {
-    mask_to_polygon_sized(mask_288, 288, 288, local_bbox, tile_y_offset, tile_y_scale)
+/// 读取 RT-DETR-v2 输出张量前校验维度（labels / scores `[1,Q]`、boxes `[1,Q,4]`）。返回 query 数 Q
+pub fn check_rtdetr_output_shapes(labels: &[usize], scores: &[usize], boxes: &[usize]) -> AppResult<usize> {
+    let n = labels.get(1).copied().unwrap_or(300);
+    let same_q = |s: &[usize]| s.len() == 2 && s[0] == 1 && s[1] == n;
+    if labels.len() != 2 || labels[0] != 1 || !same_q(scores) || boxes.len() != 3 || boxes[0] != 1 || boxes[1] != n || boxes[2] != 4 {
+        return Err(AppError::Validation(format!("RT-DETR 输出维度与预期不符: labels={labels:?} scores={scores:?} boxes={boxes:?}")));
+    }
+    Ok(n)
+}
+
+/// `model.json` 的 `tile_overlap` 钳制到 16..=512，且不超过输入边长的一半：0 会让切片没有重叠、NMS 失效
+pub fn clamp_tile_overlap(raw: Option<u64>, input_size: u32) -> u32 {
+    (raw.unwrap_or(128).clamp(16, 512) as u32).min(input_size / 2)
 }
 
 /// 基于任意 (mask_w, mask_h) 掩膜 logits 提取外接多边形并映射回整页坐标系

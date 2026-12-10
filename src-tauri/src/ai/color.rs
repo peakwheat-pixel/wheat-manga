@@ -94,7 +94,9 @@ pub fn analyze_region_style(page: &ImageBuffer, bbox: [f32; 4], lang_hint: &str)
         "vertical"
     };
     let short_side = bw.min(bh) as f64;
-    let font_size = (short_side * 0.28).clamp(13.0, 34.0).round();
+    let page_short = page.width.min(page.height).max(400) as f64;
+    let max_fs = (page_short * 0.06).clamp(36.0, 96.0);
+    let font_size = (short_side * 0.28).clamp(13.0, max_fs).round();
 
     RegionColorSample {
         text_color: to_hex(text_rgb),

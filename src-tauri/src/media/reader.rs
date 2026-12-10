@@ -10,6 +10,7 @@ use zip::ZipArchive;
 
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
+use crate::media::pdf_budget::load_pdf_document;
 use crate::media::pdf_raster::extract_pdf_page_raster;
 
 const MAX_PAGE_BYTES: u64 = 128 * 1024 * 1024;
@@ -42,7 +43,7 @@ fn load_cached_pdf(pdf_path: &str) -> Option<Arc<Document>> {
             }
         }
     }
-    let doc = Arc::new(Document::load(pdf_path).ok()?);
+    let doc = Arc::new(load_pdf_document(Path::new(pdf_path)).ok()?);
     let mut g = PDF_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *g = Some((pdf_path.to_string(), mtime, doc.clone()));
     Some(doc)
@@ -126,8 +127,9 @@ pub fn read_page_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayload> {
         }
         "images" => read_image(File::open(&row.rel_path)?),
         "zip" | "cbz" => {
+            // rel_path 存的是解码后的条目名，可能与 zip 库内部的 CP437 名字不同，所以统一经 find_archive_entry 取
             let mut archive = ZipArchive::new(File::open(&row.source_path)?)?;
-            let entry = archive.by_name(&row.rel_path)?;
+            let entry = crate::media::import_collect::find_archive_entry(&mut archive, &row.rel_path)?;
             read_image(entry)
         }
         "pdf" => read_pdf_page_image(&row.source_path, &row.rel_path),
@@ -154,11 +156,16 @@ pub fn read_clean_or_raw(db: &DbManager, page_id: &str) -> AppResult<MediaPayloa
     }
 }
 
-fn read_pdf_page_image(pdf_path: &str, rel_path: &str) -> AppResult<MediaPayload> {
+/// PDF 页读取。`rel_path` 形如 `page:NN`；解析不了时明确报错，不再退回第 1 页
+pub(crate) fn read_pdf_page_image(pdf_path: &str, rel_path: &str) -> AppResult<MediaPayload> {
     let page_num: u32 = rel_path
         .strip_prefix("page:")
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
+        .ok_or_else(|| {
+            let shown: String = rel_path.chars().take(64).collect();
+            AppError::Validation(format!("PDF 页面的页号标识无效（应为 page:NN）: {shown}"))
+        })?;
 
     if let Some(doc) = load_cached_pdf(pdf_path) {
         if let Some(&obj_id) = doc.get_pages().get(&page_num) {

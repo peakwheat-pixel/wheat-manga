@@ -111,13 +111,16 @@ impl SnapshotGuard {
             || links != checked_links(&self.expected_links)?
             || links.keys().ne(checked_links(&self.links)?.keys())
         {
-            return Err(AppError::Validation(
-                "气泡或问题打点已变更，请刷新后重新编辑".into(),
-            ));
+            return Err(AppError::Validation(format!(
+                "{STALE_HISTORY_PREFIX}气泡或问题打点已变更，请刷新后重新编辑"
+            )));
         }
         Ok(())
     }
 }
+
+/// 撤销基线已过期这类错误的固定标记：前端按它判断是否放弃撤销并重新加载，不依赖中文文案
+pub const STALE_HISTORY_PREFIX: &str = "history_stale: ";
 
 pub fn sync_checked(
     db: &DbManager,
@@ -143,9 +146,9 @@ pub fn sync_checked(
             return Err(AppError::NotFound(format!("页面不存在: {page_id}")));
         };
         if cur_ts != expected_page_updated_at {
-            return Err(AppError::Validation(
-                "该页已由流水线更新，撤销历史已失效，请基于当前最新内容继续编辑".to_string(),
-            ));
+            return Err(AppError::Validation(format!(
+                "{STALE_HISTORY_PREFIX}该页已由流水线更新，撤销历史已失效，请基于当前最新内容继续编辑"
+            )));
         }
 
         if let Some(g)=&guard {g.verify(&tx,&page_id)?;}

@@ -1,4 +1,5 @@
 pub mod color;
+pub mod detector_bbox;
 pub mod detector_post;
 pub mod detector_rfdetr;
 pub mod detector_rle;
@@ -24,5 +25,7 @@ pub mod traits;
 pub mod translate;
 pub mod translate_parse;
 mod translate_repair;
+pub(crate) mod translate_retry;
 pub mod upscale_ort;
 pub mod vram_reclaim;
+pub mod vram_residency;

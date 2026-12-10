@@ -36,14 +36,15 @@ export function useWorkbenchIssues(
     setFocusPoint(null);
   }, []);
 
+  /** 返回是否创建成功：调用方据此决定要不要清空刚输入的备注 */
   const handleCreateIssue = async (input: {
     kind: IssueKind;
     note: string;
     posX: number | null;
     posY: number | null;
     regionId?: string | null;
-  }) => {
-    if (!selectedBookId || !activePage) return;
+  }): Promise<boolean> => {
+    if (!selectedBookId || !activePage) return false;
     try {
       const created = await api.createIssueMarker({
         book_id: selectedBookId,
@@ -58,7 +59,8 @@ export function useWorkbenchIssues(
       setPendingIssuePin(null);
       setFocusedIssueId(created.id);
       setToolMode('select');
-    } catch (err) { onNotify('error', String(err)); }
+      return true;
+    } catch (err) { onNotify('error', String(err)); return false; }
   };
 
   const handleUpdateIssue = async (id: string, kind: IssueKind, note: string, state: 'open' | 'resolved') => {

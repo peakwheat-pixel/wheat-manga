@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { ReaderPageSurface } from '@/components/reader/ReaderPageSurface';
 import { getDoubleSpreadIndices } from '@/lib/readerLayout';
+import type { TypesetPolicy } from '@/lib/typesetPolicy';
 import type { FontItem, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
 
 interface ReaderPageViewProps {
@@ -13,6 +14,7 @@ interface ReaderPageViewProps {
   regionsMap: Record<string, RegionItem[]>;
   issues: IssueMarkerItem[];
   fonts: FontItem[];
+  typesetPolicy: TypesetPolicy;
   showTranslated: boolean;
   pinMode: boolean;
   onEnsureRegions: (pageId: string) => void;
@@ -32,7 +34,7 @@ const STRIP_SCROLL_KEYS = new Set([
 
 export function ReaderPageView(props: ReaderPageViewProps) {
   const {
-    pages, pageIdx, state, coverSingle, jumpTarget, regionsMap, issues, fonts, showTranslated,
+    pages, pageIdx, state, coverSingle, jumpTarget, regionsMap, issues, fonts, typesetPolicy, showTranslated,
     pinMode, onEnsureRegions, onPinAt, onScrollMemory,
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -61,18 +63,31 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     pendingScrollRef.current = null;
   }, []);
 
+  /** 立即把待保存的滚动位置落盘（清掉防抖计时器） */
+  const flushPendingScrollSave = useCallback(() => {
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    const cur = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    if (cur) onScrollMemory(cur.y, cur.idx);
+  }, [onScrollMemory]);
+
   useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        window.clearTimeout(debounceRef.current);
-        debounceRef.current = null;
-        if (pendingScrollRef.current) {
-          onScrollMemory(pendingScrollRef.current.y, pendingScrollRef.current.idx);
-          pendingScrollRef.current = null;
-        }
-      }
+    // 直接关闭窗口（而不是切换页面）时不会触发 effect cleanup：
+    // 靠 pagehide / visibilitychange 把最后一段滚动位置落盘
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingScrollSave();
     };
-  }, [state.book_id, state.layout_mode, onScrollMemory]);
+    window.addEventListener('pagehide', flushPendingScrollSave);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingScrollSave);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushPendingScrollSave();
+    };
+  }, [state.book_id, state.layout_mode, flushPendingScrollSave]);
 
   // 书签锚点只在用户尚未接管时有效。接管与否只认真实滚动输入，不能靠 scroll 事件推断：
   // 慢图加载后的校准同样会触发 scroll 事件，据此判定会把正在阅读的用户拉回书签位置
@@ -221,6 +236,7 @@ export function ReaderPageView(props: ReaderPageViewProps) {
               regions={regionsMap[p.id] ?? EMPTY_REGIONS}
               issues={issuesByPage.get(p.id) ?? EMPTY_ISSUES}
               fonts={fonts}
+              typesetPolicy={typesetPolicy}
               showTranslated={showTranslated}
               pinMode={pinMode}
               lazyRegions
@@ -250,6 +266,7 @@ export function ReaderPageView(props: ReaderPageViewProps) {
             regions={regionsMap[p.id] ?? EMPTY_REGIONS}
             issues={issuesByPage.get(p.id) ?? EMPTY_ISSUES}
             fonts={fonts}
+            typesetPolicy={typesetPolicy}
             showTranslated={showTranslated}
             pinMode={pinMode}
             className={ordered.length === 2 ? 'w-1/2' : 'w-full'}

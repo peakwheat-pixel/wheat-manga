@@ -50,13 +50,13 @@ fn stage_pdf(job: &FinalizeJob) -> AppResult<StagedExport> {
         })
         .collect();
     // 先建暂存句柄再写文件：写出失败时由 Drop 清理半成品
-    let staged = StagedExport::new(tmp_sibling(&job.output_path, "pdf"), job.output_path.clone(), job.pages.len());
+    let staged = StagedExport::new(tmp_sibling(&job.output_path, "pdf"), job.output_path.clone(), job.target_snapshot.clone(), job.pages.len());
     build_searchable_pdf_to_file(&pdf_pages, staged.tmp_path(), job.include_text)?;
     Ok(staged)
 }
 
 fn stage_zip(job: &FinalizeJob) -> AppResult<StagedExport> {
-    let staged = StagedExport::new(tmp_sibling(&job.output_path, "zip"), job.output_path.clone(), job.pages.len());
+    let staged = StagedExport::new(tmp_sibling(&job.output_path, "zip"), job.output_path.clone(), job.target_snapshot.clone(), job.pages.len());
     let file = File::create(staged.tmp_path())?;
     let mut zip = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);

@@ -6,6 +6,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use crate::db::models::ChapterSummary;
 use crate::db::pool::DbManager;
 use crate::db::repo_books::NewPageInput;
+use crate::db::source_guard::remove_cache_file;
 use crate::error::{AppError, AppResult};
 
 pub struct NewChapterInput {
@@ -242,6 +243,13 @@ pub fn delete_chapter(db: &DbManager, chapter_id: String) -> AppResult<()> {
         Ok((book_id, rows.collect::<Result<Vec<_>, _>>()?))
     })?;
     let cid_del = chapter_id.clone();
+    // 与 delete_book / reset_quick_workspace 一致：删行与删文件之前先核对引用。
+    // 库里有来源解析到缓存目录时（历史导入或外部改动），被当作原件引用的底图不得删除
+    for rel in &clean_rels {
+        if let Some(abs) = db.paths().resolve_clean_image(rel) {
+            db.reject_referenced_cache(&abs)?;
+        }
+    }
     db.write(move |conn| {
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM chapters WHERE id = ?1", params![cid_del])?;
@@ -249,11 +257,9 @@ pub fn delete_chapter(db: &DbManager, chapter_id: String) -> AppResult<()> {
         tx.commit()?;
         Ok(())
     })?;
-    for rel in clean_rels {
-        if let Some(abs) = db.paths().resolve_clean_image(&rel) {
-            if abs.is_file() {
-                let _ = std::fs::remove_file(abs);
-            }
+    for rel in &clean_rels {
+        if let Some(abs) = db.paths().resolve_clean_image(rel) {
+            remove_cache_file(&abs);
         }
     }
     db.invalidate_source_overlap();

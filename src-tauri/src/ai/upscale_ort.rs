@@ -123,6 +123,25 @@ pub(crate) fn tile_ranges(total: u32, tile_size: u32, overlap: u32) -> Vec<(u32,
     out
 }
 
+/// 超分输出像素上限，沿用图片导入通道的 128MP：累加缓冲是 f32 × 3 通道加权重，128MP 时约 2GB
+const MAX_OUTPUT_PIXELS: u64 = 128_000_000;
+
+/// 输出画布超过上限时拒绝，避免一次性分配数 GB 的累加缓冲
+pub(crate) fn check_output_budget(out_w: u32, out_h: u32) -> AppResult<()> {
+    let pixels = out_w as u64 * out_h as u64;
+    if pixels > MAX_OUTPUT_PIXELS {
+        return Err(AppError::Validation(format!(
+            "超分输出 {out_w}×{out_h}（{pixels} 像素）超过上限 {MAX_OUTPUT_PIXELS} 像素，请降低倍率或关闭超分后再导出"
+        )));
+    }
+    Ok(())
+}
+
+/// 请求倍率有效时用请求值，否则回落到模型声明的默认倍率，使倍率一致性校验对未指定倍率的调用也生效
+pub(crate) fn resolve_upscale_scale(requested: u8, default_scale: u8) -> u8 {
+    if requested >= 2 { requested } else { default_scale.clamp(2, 4) }
+}
+
 /// 1D 线性羽化权重（修复 u32 下溢，边缘到中央从 1/margin 单调增至 1.0）
 pub(crate) fn feather_weight_1d(pos: u32, len: u32, margin: f32) -> f32 {
     if len <= 1 {
@@ -194,6 +213,7 @@ where
 
     let out_w = (rgb.width as f32 * actual_sx).round().max(1.0) as u32;
     let out_h = (rgb.height as f32 * actual_sy).round().max(1.0) as u32;
+    check_output_budget(out_w, out_h)?;
     let mut acc = vec![0.0_f32; (out_w as usize) * (out_h as usize) * 3];
     let mut wsum = vec![0.0_f32; (out_w as usize) * (out_h as usize)];
     let mut first_out = Some((fow, foh, first_f));
@@ -260,8 +280,7 @@ where
 
 impl UpscaleEngine for OrtUpscaler {
     fn upscale(&self, rgb: &ImageBuffer, scale: u8) -> AppResult<ImageBuffer> {
-        let req = if scale >= 2 { scale } else { 0 };
-        let _ = self.default_scale;
+        let req = resolve_upscale_scale(scale, self.default_scale);
         upscale_tiled_with(rgb, req, TILE_SIZE, OVERLAP, |tile| self.run_tile(tile))
     }
 }

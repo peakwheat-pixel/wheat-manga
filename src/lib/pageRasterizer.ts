@@ -3,6 +3,7 @@ import { loadExportPageBitmap, MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE,
 
 export { MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize };
 import { drawPageRegionsOnCanvas, preloadRegionFonts } from './textTypesetter';
+import { DEFAULT_TYPESET_POLICY, type TypesetPolicy } from './typesetPolicy';
 import type { ExportImageFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
 
 /** 复用工作台唯一 Canvas 排版引擎将单页光栅化并同步捕获精确文本布局快照 */
@@ -14,6 +15,7 @@ export async function rasterizePageToBytes(
   includeText: boolean,
   opaqueWhiteBg: boolean,
   confirmRaw: () => Promise<boolean>,
+  typesetPolicy: TypesetPolicy = DEFAULT_TYPESET_POLICY,
 ): Promise<{ bytes: Uint8Array; width: number; height: number; textRuns: PdfTextRun[] }> {
   const bitmap = await loadExportPageBitmap({
     cleanUrl: `${nmPageCleanUrl(page.id, page.updated_at)}&require_clean=1`,
@@ -24,7 +26,7 @@ export async function rasterizePageToBytes(
 
   try {
     if (includeText) {
-      await preloadRegionFonts(regions, fonts, true);
+      await preloadRegionFonts(regions, fonts, true, typesetPolicy);
     }
 
     validateExportCanvasSize(bitmap.width, bitmap.height, page.page_index + 1);
@@ -41,7 +43,7 @@ export async function rasterizePageToBytes(
 
     const textRuns: PdfTextRun[] = [];
     if (includeText) {
-      drawPageRegionsOnCanvas(ctx, regions, bitmap.width, bitmap.height, fonts, textRuns);
+      drawPageRegionsOnCanvas(ctx, regions, bitmap.width, bitmap.height, fonts, textRuns, typesetPolicy);
     }
 
     const mime =

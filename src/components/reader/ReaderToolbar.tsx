@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   Eye,
+  HelpCircle,
   MapPin,
   Maximize2,
   Minimize2,
@@ -37,13 +38,15 @@ interface ReaderToolbarProps {
   onToggleImmersive: () => void;
   onOpenWorkbenchPage: () => void;
   onOpenExport: () => void;
+  onOpenShortcuts: () => void;
 }
 
 export function ReaderToolbar(props: ReaderToolbarProps) {
   const {
     title, chapters, activeChapterId, pageCount, pageIdx, state, bookmarks, showTranslated, coverSingle, pinMode,
     immersive, openIssueCount, onSaveState, onJumpToPage, onStepPage, onToggleBookmark,
-    onToggleTranslated, onToggleCoverSingle, onTogglePinMode, onToggleImmersive, onOpenWorkbenchPage, onOpenExport,
+    onToggleTranslated, onToggleCoverSingle, onTogglePinMode, onToggleImmersive,
+    onOpenWorkbenchPage, onOpenExport, onOpenShortcuts,
   } = props;
   const isBookmarked = bookmarks.includes(pageIdx);
   const rtl = state.read_direction === 'rtl';
@@ -51,18 +54,18 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
   const rightDelta = rtl ? -1 : 1;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h1 className="text-lg font-bold text-[var(--ink)]">阅读器 · {title}</h1>
-        <p className="text-xs text-[var(--ink-muted)]">
-          方向/布局/滚动进度按书记忆 · 快捷键：←→ 翻页 · B 书签 · F 沉浸 · 待修问题 {openIssueCount} 项
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+      <div className="min-w-0">
+        <h1 className="truncate text-base font-bold text-[var(--ink)]" title={title}>阅读器 · {title}</h1>
+        <p className="text-[11px] text-[var(--ink-muted)]">
+          方向/布局/滚动进度按书记忆 · ←→ 翻页 · B 书签 · F 沉浸 · 待修问题 {openIssueCount} 项
         </p>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {chapters.length > 0 && (
+        {chapters.length > 1 && (
           <Select
-            className="h-8 max-w-44 text-xs"
+            className="h-7 max-w-44 text-xs"
             value={activeChapterId ?? ''}
             onChange={(e) => {
               const ch = chapters.find((c) => c.id === e.target.value);
@@ -80,7 +83,7 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
         )}
 
         <Select
-          className="h-8 text-xs"
+          className="h-7 text-xs"
           value={state.read_direction}
           onChange={(e) => {
             const dir = e.target.value as ReadingStateItem['read_direction'];
@@ -93,9 +96,15 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
         </Select>
 
         <Select
-          className="h-8 text-xs"
+          className="h-7 text-xs"
           value={state.layout_mode}
-          onChange={(e) => onSaveState({ layout_mode: e.target.value as ReadingStateItem['layout_mode'] })}
+          onChange={(e) => {
+            const layout = e.target.value as ReadingStateItem['layout_mode'];
+            // 条漫只配 webtoon 方向；改回单页 / 双页时方向不能停留在 webtoon，否则翻页方向与界面显示对不上
+            const patch: Partial<ReadingStateItem> = { layout_mode: layout };
+            if (layout !== 'strip' && state.read_direction === 'webtoon') patch.read_direction = 'rtl';
+            onSaveState(patch);
+          }}
         >
           <option value="single">单页模式</option>
           <option value="double">双页对开</option>
@@ -103,37 +112,37 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
         </Select>
 
         {state.layout_mode === 'double' && (
-          <Button size="sm" variant={coverSingle ? 'secondary' : 'outline'} onClick={onToggleCoverSingle} title="封面第 1 页单独展示，从第 2 页开始左右对开">
+          <Button size="sm" className="h-7 px-2 text-xs" variant={coverSingle ? 'secondary' : 'outline'} onClick={onToggleCoverSingle} title="封面第 1 页单独展示，从第 2 页开始左右对开">
             封面单页
           </Button>
         )}
 
         {state.layout_mode !== 'strip' && (
           <div className="flex items-center gap-1">
-            <Button size="sm" variant="outline" disabled={!canStepSpread(pageIdx, leftDelta, pageCount, state.layout_mode, coverSingle)} onClick={() => onStepPage(leftDelta)} title={rtl ? '下一页 (RTL)' : '上一页'}>
+            <Button size="sm" className="h-7 px-1.5" variant="outline" disabled={!canStepSpread(pageIdx, leftDelta, pageCount, state.layout_mode, coverSingle)} onClick={() => onStepPage(leftDelta)} title={rtl ? '下一页 (RTL)' : '上一页'}>
               <ChevronLeft className="h-3.5 w-3.5" />
             </Button>
-            <span className="min-w-14 text-center text-xs font-medium text-[var(--ink-secondary)]">
+            <span className="min-w-14 text-center font-mono text-xs text-[var(--ink-secondary)]">
               {pageCount > 0 ? `${pageIdx + 1} / ${pageCount}` : '0 / 0'}
             </span>
-            <Button size="sm" variant="outline" disabled={!canStepSpread(pageIdx, rightDelta, pageCount, state.layout_mode, coverSingle)} onClick={() => onStepPage(rightDelta)} title={rtl ? '上一页 (RTL)' : '下一页'}>
+            <Button size="sm" className="h-7 px-1.5" variant="outline" disabled={!canStepSpread(pageIdx, rightDelta, pageCount, state.layout_mode, coverSingle)} onClick={() => onStepPage(rightDelta)} title={rtl ? '上一页 (RTL)' : '下一页'}>
               <ChevronRight className="h-3.5 w-3.5" />
             </Button>
           </div>
         )}
 
-        <Button size="sm" variant={showTranslated ? 'secondary' : 'outline'} onClick={onToggleTranslated}>
+        <Button size="sm" className="h-7 px-2 text-xs" variant={showTranslated ? 'secondary' : 'outline'} onClick={onToggleTranslated}>
           <Eye className="h-3.5 w-3.5" />
           {showTranslated ? '译文版' : '对比原图'}
         </Button>
 
-        <Button size="sm" variant={isBookmarked ? 'primary' : 'outline'} onClick={onToggleBookmark} title="添加/移除书签 (B)">
+        <Button size="sm" className="h-7 px-2 text-xs" variant={isBookmarked ? 'primary' : 'outline'} onClick={onToggleBookmark} title="添加/移除书签 (B)">
           <Bookmark className="h-3.5 w-3.5" />
           书签
         </Button>
 
         {bookmarks.length > 0 && (
-          <Select className="h-8 text-xs" value="" onChange={(e) => e.target.value && onJumpToPage(Number(e.target.value))}>
+          <Select className="h-7 text-xs" value="" onChange={(e) => e.target.value && onJumpToPage(Number(e.target.value))}>
             <option value="">跳转书签 ({bookmarks.length})</option>
             {bookmarks.map((bIdx) => (
               <option key={bIdx} value={String(bIdx)}>第 {bIdx + 1} 页</option>
@@ -141,23 +150,27 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
           </Select>
         )}
 
-        <Button size="sm" variant={pinMode ? 'danger' : 'outline'} onClick={onTogglePinMode}>
+        <Button size="sm" className="h-7 px-2 text-xs" variant={pinMode ? 'danger' : 'outline'} onClick={onTogglePinMode}>
           <MapPin className="h-3.5 w-3.5" />
           {pinMode ? '点击画面打点...' : '顺手打点'}
         </Button>
 
-        <Button size="sm" variant="outline" onClick={onOpenWorkbenchPage} title="携带当前页直达工作台精修">
+        <Button size="sm" className="h-7 px-2 text-xs" variant="outline" onClick={onOpenWorkbenchPage} title="携带当前页直达工作台精修">
           <Sparkles className="h-3.5 w-3.5" />
           去精修此页
         </Button>
 
-        <Button size="sm" variant="outline" onClick={onOpenExport}>
+        <Button size="sm" className="h-7 px-2 text-xs" variant="outline" onClick={onOpenExport}>
           <Download className="h-3.5 w-3.5" />
           导出
         </Button>
 
-        <Button size="sm" variant="ghost" onClick={onToggleImmersive} title="切换沉浸模式 (F)">
+        <Button size="icon" className="h-7 w-7" variant="ghost" onClick={onToggleImmersive} title="切换沉浸模式 (F)">
           {immersive ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </Button>
+
+        <Button size="icon" className="h-7 w-7" variant="ghost" onClick={onOpenShortcuts} title="查看快捷键" aria-label="快捷键帮助">
+          <HelpCircle className="h-3.5 w-3.5" />
         </Button>
       </div>
     </div>

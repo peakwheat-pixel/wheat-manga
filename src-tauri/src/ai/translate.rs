@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use image::{imageops::FilterType, RgbImage};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
+use crate::ai::translate_retry::send_chat_with_retry;
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_pipeline::GlossaryTermItem;
 use crate::error::{AppError, AppResult};
@@ -132,10 +133,7 @@ pub async fn translate_page_bubbles(
 }
 
 pub(crate) fn is_local_loopback_endpoint(base_url: &str) -> bool {
-    Url::parse(base_url.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(|h| matches!(h.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]")))
-        .unwrap_or(false)
+    crate::security::endpoint::is_loopback_url(base_url)
 }
 
 pub(crate) fn resolve_disable_thinking(flag: Option<bool>, base_url: &str) -> bool {
@@ -150,23 +148,65 @@ fn with_reasoning_effort(body: &serde_json::Value, effort: &str) -> serde_json::
     cloned
 }
 
-async fn send_chat_once(
+pub(crate) async fn send_chat_once(
     client: &Client,
     endpoint: &str,
     cfg: &LlmEndpointConfig,
     body: &serde_json::Value,
     secrets: &[&str],
-) -> AppResult<(StatusCode, String)> {
-    let mut req = client.post(endpoint).timeout(Duration::from_secs(cfg.timeout_secs.clamp(15, 600))).json(body);
-    if let Some(key) = cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-        req = req.bearer_auth(key);
+) -> AppResult<(StatusCode, Option<u64>, String)> {
+    let timeout = Duration::from_secs(cfg.timeout_secs.clamp(15, 600));
+    let mut last_err: Option<reqwest::Error> = None;
+    let mut resp_opt = None;
+    for attempt in 0..2 {
+        let mut req = client.post(endpoint).timeout(timeout).json(body);
+        if let Some(key) = cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            req = req.bearer_auth(key);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                resp_opt = Some(resp);
+                break;
+            }
+            Err(e) => {
+                let can_retry = attempt == 0 && (e.is_connect() || e.is_request()) && !e.is_timeout();
+                last_err = Some(e);
+                if can_retry {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    continue;
+                }
+                break;
+            }
+        }
     }
-    let resp = req.send().await.map_err(|e| {
-        AppError::Channel(format!("翻译请求连接失败: {}", sanitize_remote_error(&e.without_url().to_string(), secrets)))
-    })?;
+    let resp = match resp_opt {
+        Some(r) => r,
+        None => {
+            let e = last_err.expect("send_chat_once missing error");
+            let cause_chain = crate::security::endpoint::reqwest_error_cause_chain(&e, secrets);
+            let msg = crate::security::endpoint::describe_reqwest_error(&e, &cfg.base_url, secrets);
+            crate::logging::log_error(
+                "translate",
+                "connect_error",
+                &msg,
+                serde_json::json!({
+                    "model": cfg.model,
+                    "base_url": cfg.base_url,
+                    "vlm_enabled": cfg.vlm_enabled,
+                    "cause_chain": cause_chain,
+                }),
+            );
+            return Err(AppError::Channel(format!("翻译请求连接失败: {msg}")));
+        }
+    };
     let status = resp.status();
+    let retry_after_secs = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let bytes = crate::ai::http_plugin::read_bounded_bytes(resp, if status.is_success() { 8 * 1024 * 1024 } else { 8192 }).await?;
-    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    Ok((status, retry_after_secs, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 pub(crate) async fn post_chat_completion(
@@ -179,16 +219,16 @@ pub(crate) async fn post_chat_completion(
     let should_inject = cfg.disable_thinking
         && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
     let (status, text) = if should_inject {
-        let mut res = send_chat_once(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
+        let mut res = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
         if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            res = send_chat_once(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
+            res = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
         }
         if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            res = send_chat_once(client, &endpoint, cfg, body, &secrets).await?;
+            res = send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?;
         }
         res
     } else {
-        send_chat_once(client, &endpoint, cfg, body, &secrets).await?
+        send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?
     };
     crate::ai::vram_reclaim::record_local_llm_activity(&cfg.base_url, &cfg.model);
     if !status.is_success() {

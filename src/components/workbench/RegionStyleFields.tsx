@@ -1,6 +1,7 @@
-import { RotateCcw, X } from 'lucide-react';
+import { Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { STYLE_NUMBER_RANGES } from '@/components/workbench/numericInput';
 
 export interface StyleDraft {
   fs: string;
@@ -21,10 +22,19 @@ interface RegionStyleFieldsProps {
 }
 
 export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: RegionStyleFieldsProps) {
+  const stepFontSize = (delta: number) => {
+    onChange((s) => {
+      const { min, max } = STYLE_NUMBER_RANGES.fontSize;
+      const base = s.fs.trim() ? Number(s.fs) : 24;
+      const next = Math.min(max, Math.max(min, (Number.isFinite(base) ? base : 24) + delta));
+      return { ...s, fs: String(Math.round(next)) };
+    });
+  };
+
   return (
     <div className="space-y-2.5">
       <div className="grid grid-cols-2 gap-2">
-        <label className="space-y-1">
+        <div className="space-y-1">
           <div className="flex items-center justify-between">
             <span className="text-[var(--ink-muted)]">字号(px)</span>
             <button
@@ -38,25 +48,34 @@ export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: 
               自动
             </button>
           </div>
-          <Input
-            type="number"
-            min={8}
-            max={180}
-            disabled={disabled}
-            value={draftStyle.fs}
-            placeholder="自动"
-            onChange={(e) => onChange((s) => ({ ...s, fs: e.target.value }))}
-            onBlur={onCommit}
-          />
-        </label>
+          <div className="flex items-center gap-1">
+            <Button size="icon" variant="outline" className="h-8 w-7 shrink-0" disabled={disabled} onClick={() => stepFontSize(-2)} title="字号 -2px">
+              <Minus className="h-3 w-3" />
+            </Button>
+            <Input
+              type="number"
+              min={STYLE_NUMBER_RANGES.fontSize.min}
+              max={STYLE_NUMBER_RANGES.fontSize.max}
+              disabled={disabled}
+              value={draftStyle.fs}
+              placeholder="自动"
+              onChange={(e) => onChange((s) => ({ ...s, fs: e.target.value }))}
+              onBlur={onCommit}
+              className="text-center"
+            />
+            <Button size="icon" variant="outline" className="h-8 w-7 shrink-0" disabled={disabled} onClick={() => stepFontSize(2)} title="字号 +2px">
+              <Plus className="h-3 w-3" />
+            </Button>
+          </div>
+        </div>
 
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">行高</span>
           <Input
             type="number"
             step={0.05}
-            min={0.8}
-            max={2.5}
+            min={STYLE_NUMBER_RANGES.lineHeight.min}
+            max={STYLE_NUMBER_RANGES.lineHeight.max}
             disabled={disabled}
             value={draftStyle.lh}
             onChange={(e) => onChange((s) => ({ ...s, lh: e.target.value }))}
@@ -68,9 +87,9 @@ export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: 
           <span className="text-[var(--ink-muted)]">字距(em)</span>
           <Input
             type="number"
-            step={0.5}
-            min={-0.2}
-            max={1}
+            step={0.05}
+            min={STYLE_NUMBER_RANGES.letterSpacing.min}
+            max={STYLE_NUMBER_RANGES.letterSpacing.max}
             disabled={disabled}
             value={draftStyle.ls}
             onChange={(e) => onChange((s) => ({ ...s, ls: e.target.value }))}
@@ -94,8 +113,8 @@ export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: 
           </div>
           <Input
             type="number"
-            min={-180}
-            max={180}
+            min={STYLE_NUMBER_RANGES.rotation.min}
+            max={STYLE_NUMBER_RANGES.rotation.max}
             disabled={disabled}
             value={draftStyle.rot}
             onChange={(e) => onChange((s) => ({ ...s, rot: e.target.value }))}
@@ -122,8 +141,8 @@ export function RegionStyleFields({ draftStyle, disabled, onChange, onCommit }: 
           <Input
             type="number"
             step={0.5}
-            min={0}
-            max={10}
+            min={STYLE_NUMBER_RANGES.strokeWidth.min}
+            max={STYLE_NUMBER_RANGES.strokeWidth.max}
             disabled={disabled}
             value={draftStyle.sw}
             onChange={(e) => onChange((s) => ({ ...s, sw: e.target.value }))}
