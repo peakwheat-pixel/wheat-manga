@@ -25,7 +25,19 @@
 ```powershell
 cargo run --manifest-path src-tauri/Cargo.toml --features cuda --example model_bench_export -- tools/model-bench/golden_raw tools/model-bench/rust_out ja
 ```
-2. 用同一批输入生成独立 PyTorch 参考结果。仓内已提供标准加载器入口 `rfdetr_pt_loader:load`（通过 `NM_RFDETR_PT_WEIGHTS` 指定本地 PyTorch RF-DETR `.safetensors` 权重，或改用 `--detector rtdetr-v2`）。备选检测器 RT-DETR-v2 目前是**实验性**的：最近一次对拍（2026-12-09，报告 `tools/model-bench/output_rtdetr/bench_report.json`）为 `all_passed: false`，16 页中 5 页未通过（框数差 1 的 3 页、匹配框平均 IoU 低于 0.95 的 2 页），全测试集 `dataset_cer_diff` 为 3.6%；擦除 16 页、预处理 13 页全部达标。差距不在 Rust 实现：把同一份输入分别交给 HF 仓库的 `detector.onnx`（onnxruntime）与 `model.safetensors`（PyTorch），Rust 侧结果与前者一致（置信度差不超过 `4e-5`），而导出件与 PyTorch 权重的输出本身就有平均 0.3–1px 的位置差和最高 0.37 的置信度差，阈值 0.35 附近的框因此只在其中一侧出现（如 `kr_strip_01` 的 0.367 框、`manga_bw_01` 的 0.380 框只有 PyTorch 一侧检出，`manga_bw_04` 的 0.393 框只有导出件一侧检出）；OCR 的差异是检测框差异的下游（改用 Rust 的框裁剪后交给 PyTorch OCR，与 Rust 文本的字符错误率为 0.15%）。要让这项对拍达标，需要一份与 PyTorch 权重输出一致的 ONNX 导出件（由模型作者重新导出，或自行导出后替换 `models/detector/rtdetr-v2/detector.onnx` 并更新 `model.json` 里的 SHA-256）；达标之前不建议作为默认检测器。对拍它时两侧都指定 `--detector rtdetr-v2`，评估的输出目录用 `output_rtdetr`：
+2. 用同一批输入生成独立 PyTorch 参考结果。仓内已提供标准加载器入口 `rfdetr_pt_loader:load`（通过 `NM_RFDETR_PT_WEIGHTS` 指定本地 PyTorch RF-DETR `.safetensors` 权重，或改用 `--detector rtdetr-v2`）。备选检测器 RT-DETR-v2 目前是**实验性**的。
+
+   **2026-12-10 更新（V60）：已用 `export_rtdetr_onnx.py` 从 `model.safetensors` 重新导出，对拍从 9/16 提升到 15/16。** 旧发布件与 PyTorch 权重的输出本身不一致（平均 0.3–1px 位置差、最高 0.37 置信度差），换用重新导出的 ONNX 后：`dataset_cer_diff` 从 3.6% 降到 **0.34%**（门槛 0.5%），匹配框的 IoU 全部为 **1.0000**，16 页里 15 页通过、擦除与预处理全部达标。唯一未通过的 `kr_strip_02` 已查清不是实现差异：该页顶部有两处文字被模型同时判成 `text_free`（0.593）与 `text_bubble`（0.569）两个类别，参考侧 NMS 按类别隔离所以保留了两对完全重合（IoU=1.0）的框，Rust 侧在同一坐标上统一去重后只留一个——**Rust 的行为更合理**（同一条文字不该输出两次）。旧发布件下该页之所以「通过」，是因为当时这两对的类别恰好都能映射成一真一假、未被去重。
+
+   重新导出的用法：
+
+   ```powershell
+   python tools/model-bench/export_rtdetr_onnx.py --out tools/model-bench/output_rtdetr_export/rtdetr-v2-reexport.onnx
+   ```
+
+   脚本会从本地 HF 缓存读 `model.safetensors`，导出成**单文件**（`external_data=False`，不产生 `.onnx.data` 旁文件）、输出顺序与上游发布件一致（`labels, boxes, scores`），并用方形输入复核 ONNX 与 PyTorch 的 labels/scores/boxes 是否逐项一致。换上后需同步 `model.json` 里的 SHA-256。
+
+   注意两个容易踩的坑：(a) `orig_target_sizes` 的约定是 `(width, height)`，照抄官方 HF 后处理的 `(h, w)` 会把宽高对调、非方形页整体错位；(b) 复核必须用**方形**输入——模型官方预处理会缩放并 pad 成 `size×size`，Rust 侧也是直接拉伸成方形，喂非方形图会让两侧都给出训练时不会出现的结果。
 
 ```powershell
 $env:NM_RFDETR_PT_WEIGHTS = "C:\path\to\rfdetr-seg-2xl.safetensors"
