@@ -25,6 +25,7 @@ pub mod traits;
 pub mod translate;
 pub mod translate_parse;
 mod translate_repair;
+pub(crate) mod translate_retry;
 pub mod upscale_ort;
 pub mod vram_reclaim;
 pub mod vram_residency;

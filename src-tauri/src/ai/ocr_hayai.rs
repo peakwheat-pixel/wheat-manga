@@ -20,6 +20,11 @@ const BOS_TOKEN: i64 = 16001;
 const EOS_TOKEN: i64 = 16002;
 const DEFAULT_MAX_DECODE_STEPS: usize = 256;
 
+/// `defaults.max_new_tokens` 钳制到 64..=1024：异常值会让 OCR 阶段长时间不返回
+pub(crate) fn clamp_max_new_tokens(raw: Option<u64>) -> usize {
+    raw.unwrap_or(DEFAULT_MAX_DECODE_STEPS as u64).clamp(64, 1024) as usize
+}
+
 pub struct HayaiOcr {
     vision: Mutex<Session>,
     decoder: Mutex<Session>,
@@ -34,19 +39,14 @@ impl HayaiOcr {
         let vis_path = resolve_plugin_file(info, "vision", "", "hayai-ocr-vision.onnx");
         let dec_path = resolve_plugin_file(info, "decoder", "", "hayai-ocr-decoder.onnx");
         let tok_path = resolve_plugin_file(info, "tokenizer", "", "hayai-ocr-tokenizer.json");
-        let max_steps = info
-            .defaults
-            .as_ref()
-            .and_then(|v| v.get("max_new_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(DEFAULT_MAX_DECODE_STEPS as u64) as usize;
+        let max_steps = clamp_max_new_tokens(info.defaults.as_ref().and_then(|v| v.get("max_new_tokens")).and_then(|v| v.as_u64()));
         let offset = info
             .defaults
             .as_ref()
             .and_then(|v| v.get("text_rope_offset"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0) as f32;
-        Self::load_files(&vis_path, &dec_path, &tok_path, max_steps.max(16), offset)
+        Self::load_files(&vis_path, &dec_path, &tok_path, max_steps, offset)
     }
 
     fn load_files(
@@ -97,6 +97,9 @@ impl HayaiOcr {
             let outs = vs
                 .run(ort::inputs![g_in, p_in])
                 .map_err(|e| AppError::Validation(format!("OCR Vision 推理失败: {e}")))?;
+            if outs.len() < 1 {
+                return Err(AppError::Validation("OCR Vision 输出为空".to_string()));
+            }
             let arr = outs[0]
                 .try_extract_array::<f32>()
                 .map_err(|e| AppError::Validation(e.to_string()))?;
@@ -151,6 +154,9 @@ impl HayaiOcr {
                     TensorRef::from_array_view(past.view()).map_err(|e| AppError::Validation(e.to_string()))?,
                 ])
                 .map_err(|e| AppError::Validation(format!("OCR Decoder prefill 失败: {e}")))?;
+            if outs.len() < 2 {
+                return Err(AppError::Validation("OCR Decoder 输出数量不足，需要 logits 与 past".to_string()));
+            }
 
             let logits = outs[0]
                 .try_extract_array::<f32>()
@@ -191,6 +197,9 @@ impl HayaiOcr {
                     TensorRef::from_array_view(past.view()).map_err(|e| AppError::Validation(e.to_string()))?,
                 ])
                 .map_err(|e| AppError::Validation(format!("OCR Decoder step {step} 失败: {e}")))?;
+            if outs.len() < 2 {
+                return Err(AppError::Validation("OCR Decoder 输出数量不足，需要 logits 与 past".to_string()));
+            }
 
             let logits = outs[0]
                 .try_extract_array::<f32>()

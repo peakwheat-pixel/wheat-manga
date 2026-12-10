@@ -8,6 +8,9 @@ use crate::ai::translate_repair::{
 };
 use crate::error::{AppError, AppResult};
 
+/// 解析失败日志里保留的响应预览长度（字符）；完整长度另记为 `cleaned_len`
+const LOG_PREVIEW_CHARS: usize = 200;
+
 #[derive(Debug, Clone)]
 pub struct ParsedTranslation {
     pub translations: HashMap<String, String>,
@@ -21,7 +24,8 @@ fn value_to_trimmed_string(v: &Value) -> Option<String> {
             (!t.is_empty()).then(|| t.to_string())
         }
         Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
+        // 布尔只可能是模型答非所问（true / false 不是译文），按缺失处理，交给后续修复链
+        Value::Bool(_) => None,
         _ => None,
     }
 }
@@ -145,8 +149,8 @@ fn parse_with_fallbacks(
         json!({
             "expected_bubbles": bubbles.len(),
             "raw_len": raw.chars().count(),
-            "raw_preview": raw,
-            "cleaned_preview": cleaned,
+            "cleaned_preview": cleaned.chars().take(LOG_PREVIEW_CHARS).collect::<String>(),
+            "cleaned_len": cleaned.chars().count(),
         }),
     );
     Err(AppError::Validation("解析翻译 JSON 失败（响应非合法键值对象）".to_string()))
@@ -178,7 +182,8 @@ pub fn parse_translation_json_detailed(
             "translate_parse",
             "empty_translation_match",
             &msg,
-            json!({ "expected_bubbles": bubbles.len(), "raw_preview": raw }),
+            // 只记长度：响应里是该页漫画的原文与译文，不落日志
+        json!({ "expected_bubbles": bubbles.len(), "raw_len": raw.chars().count() }),
         );
         return Err(AppError::Validation(msg));
     }

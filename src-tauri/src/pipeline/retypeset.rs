@@ -119,7 +119,9 @@ pub async fn run_retypeset_page(db: &std::sync::Arc<DbManager>, page_id: &str) -
     report_step("typeset", "started", None, Some(page_id), "重新排版渲染");
     let db_c = db.clone();
     let pid = page_id.to_string();
-    tokio::task::spawn_blocking(move || apply_typeset_to_page(&db_c, &pid, true))
+    // 流水线入口不覆盖手动调过样式的气泡（manual_edited = 1），只对未手动编辑的框重新排版；
+    // 覆盖手动样式只能由工作台里用户勾选的「重新排版渲染」入口发起
+    tokio::task::spawn_blocking(move || apply_typeset_to_page(&db_c, &pid, false))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
     report_step("typeset", "done", Some(elapsed_ms_since(ts_started)), Some(page_id), "排版渲染完成");
@@ -134,28 +136,53 @@ pub async fn run_retypeset_page(db: &std::sync::Arc<DbManager>, page_id: &str) -
     Ok(regs.into_iter().map(|r| r.source_text).filter(|s| !s.is_empty()).collect())
 }
 
-/// 批量按「翻译设置」对整本书或指定页执行重新排版渲染
+/// 一次重排版涉及的页面：指定了单页就只取该页，否则取整本；整页锁定的页不在范围内
+fn typeset_scope_pages(db: &DbManager, book_id: &str, only_page_id: Option<&str>) -> AppResult<Vec<crate::db::models::PageItem>> {
+    let pages = repo_books::list_pages(db, book_id)?;
+    Ok(pages
+        .into_iter()
+        .filter(|p| only_page_id.is_none_or(|pid| p.id == pid) && !p.page_locked)
+        .collect())
+}
+
+/// 批量按「翻译设置」对整本书或指定页执行重新排版渲染，返回（处理的页数，改写的气泡数）
 pub fn apply_typeset_to_scope(
     db: &DbManager,
     book_id: &str,
     only_page_id: Option<&str>,
     override_manual: bool,
 ) -> AppResult<(usize, usize)> {
-    let pages = repo_books::list_pages(db, book_id)?;
-    let targets: Vec<_> = if let Some(pid) = only_page_id {
-        pages.into_iter().filter(|p| p.id == pid).collect()
-    } else {
-        pages
-    };
     let mut touched_pages = 0usize;
     let mut updated_regions = 0usize;
-    for p in targets {
-        if p.page_locked {
-            continue;
-        }
+    for p in typeset_scope_pages(db, book_id, only_page_id)? {
         let n = apply_typeset_to_page(db, &p.id, override_manual)?;
         touched_pages += 1;
         updated_regions += n;
     }
     Ok((touched_pages, updated_regions))
+}
+
+/// 只读统计一次重排版会改写的页数与气泡数，返回（页数，气泡数），供确认框显示。
+/// 范围与筛选口径同 `apply_typeset_to_scope`：整页锁定的页不计；框锁定的气泡始终不计；
+/// `override_manual` 为 false 时手动调过样式的气泡不计
+pub fn count_typeset_to_scope(
+    db: &DbManager,
+    book_id: &str,
+    only_page_id: Option<&str>,
+    override_manual: bool,
+) -> AppResult<(usize, usize)> {
+    let pages = typeset_scope_pages(db, book_id, only_page_id)?;
+    let page_ids: Vec<String> = pages.iter().map(|p| p.id.clone()).collect();
+    let regions = db.read(move |conn| {
+        let mut stmt = conn.prepare(
+            "SELECT COUNT(*) FROM regions
+             WHERE page_id = ?1 AND region_locked = 0 AND (?2 OR manual_edited = 0)",
+        )?;
+        let mut total = 0usize;
+        for pid in &page_ids {
+            total += stmt.query_row(params![pid, override_manual], |r| r.get::<_, i64>(0))? as usize;
+        }
+        Ok(total)
+    })?;
+    Ok((pages.len(), regions))
 }

@@ -2,11 +2,9 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use lopdf::content::Content;
-use uuid::Uuid;
 
 use crate::db::models_pipeline::RegionItem;
 use crate::error::{AppError, AppResult};
-use crate::export::export_fs::safe_replace_file;
 use crate::export::pdf_font::{
     build_cid_to_gid_map, build_minimal_ttf, build_tounicode_cmap, ensure_rgb_jpeg,
 };
@@ -159,13 +157,4 @@ pub fn build_searchable_pdf_to_file(pages: &[PdfPageSource], dest_file: &Path, i
     w.write_obj(pages_id, &format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", page_ids.len()))?;
     w.write_obj(catalog_id, &format!("<< /Type /Catalog /Pages {pages_id} 0 R >>"))?;
     w.finish(catalog_id)
-}
-
-pub fn build_searchable_pdf(pages: &[PdfPageSource], output_path: &Path, include_text: bool) -> AppResult<()> {
-    let tmp_path = output_path.with_extension(format!("pdf.tmp.{}", Uuid::new_v4()));
-    if let Err(e) = build_searchable_pdf_to_file(pages, &tmp_path, include_text) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(e);
-    }
-    safe_replace_file(&tmp_path, output_path)
 }

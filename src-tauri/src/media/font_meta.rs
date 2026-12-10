@@ -55,7 +55,28 @@ fn find_name_table_range(buf: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-fn parse_name_table(table: &[u8]) -> Option<String> {
+/// 字体的族名与子族名。同一族名的多个字重变体族名相同（nameID=16 / 1），靠子族名区分
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontNames {
+    pub family: String,
+    /// 字重 / 风格，如 Regular、Bold
+    pub subfamily: String,
+}
+
+impl FontNames {
+    /// 列表里的显示名（族名加子族名）；常规字重不带子族名
+    pub fn display_name(&self) -> String {
+        let sub = self.subfamily.trim();
+        if sub.is_empty() || sub.eq_ignore_ascii_case("regular") {
+            self.family.clone()
+        } else {
+            format!("{} {}", self.family, sub)
+        }
+    }
+}
+
+/// 在 name 表里取 `preferred` 这条名字，没有时退回 `fallback`；同有多条时按语言评分取最高
+fn pick_name(table: &[u8], preferred: u16, fallback: u16) -> Option<String> {
     let count = be_u16(table, 2)? as usize;
     let str_off = be_u16(table, 4)? as usize;
 
@@ -71,7 +92,7 @@ fn parse_name_table(table: &[u8]) -> Option<String> {
         let nid = be_u16(table, rec + 6)?;
         let len = be_u16(table, rec + 8)? as usize;
         let off = str_off + be_u16(table, rec + 10)? as usize;
-        if nid != 1 && nid != 16 {
+        if nid != preferred && nid != fallback {
             continue;
         }
         let Some(raw) = table.get(off..off.saturating_add(len)) else {
@@ -86,7 +107,7 @@ fn parse_name_table(table: &[u8]) -> Option<String> {
             None
         };
         let Some(name) = text else { continue };
-        let mut score = if nid == 16 { 20 } else { 10 };
+        let mut score = if nid == preferred { 20 } else { 10 };
         if pid == 3 {
             score += 30;
             if lid == 0x0804 {
@@ -105,15 +126,41 @@ fn parse_name_table(table: &[u8]) -> Option<String> {
     candidates.into_iter().next().map(|(_, s)| s)
 }
 
+/// 族名取 nameID=16（首选族名），没有时用 nameID=1；子族名取 nameID=2，没有时用 nameID=17
+fn parse_names(table: &[u8]) -> Option<FontNames> {
+    Some(FontNames {
+        family: pick_name(table, 16, 1)?,
+        subfamily: pick_name(table, 2, 17).unwrap_or_default(),
+    })
+}
+
 /// 从字节切片中读取 OpenType/TrueType `name` 表的字体家族名（优先 nameID=16，其次 nameID=1）
 pub fn parse_font_family_from_bytes(buf: &[u8]) -> Option<String> {
+    name_table(buf).and_then(|table| pick_name(table, 16, 1))
+}
+
+/// 从字节切片中读取字体族名与子族名
+pub fn parse_font_names_from_bytes(buf: &[u8]) -> Option<FontNames> {
+    name_table(buf).and_then(parse_names)
+}
+
+fn name_table(buf: &[u8]) -> Option<&[u8]> {
     let (table_off, name_len) = find_name_table_range(buf)?;
-    let table = buf.get(table_off..table_off.saturating_add(name_len).min(buf.len()))?;
-    parse_name_table(table)
+    buf.get(table_off..table_off.saturating_add(name_len).min(buf.len()))
 }
 
 /// 读取磁盘字体文件的真实字体家族名（先读头部表目录定位 `name` 表，再按偏移读取，兼容大字体文件）
 pub fn read_font_family_name(path: &Path) -> Option<String> {
+    read_name_table(path).and_then(|table| pick_name(&table, 16, 1))
+}
+
+/// 读取磁盘字体文件的字体族名与子族名
+pub fn read_font_names(path: &Path) -> Option<FontNames> {
+    read_name_table(path).and_then(|table| parse_names(&table))
+}
+
+/// 读取字体文件的 `name` 表（先读头部表目录定位，再按偏移读取，兼容大字体文件）
+fn read_name_table(path: &Path) -> Option<Vec<u8>> {
     let mut file = File::open(path).ok()?;
     let mut header = vec![0u8; INITIAL_HEADER_BYTES];
     let n = file.read(&mut header).ok()?;
@@ -138,12 +185,12 @@ pub fn read_font_family_name(path: &Path) -> Option<String> {
     }
     if let Some(end) = name_off.checked_add(name_len) {
         if end <= header.len() {
-            return parse_name_table(&header[name_off..end]);
+            return Some(header[name_off..end].to_vec());
         }
     }
 
     file.seek(SeekFrom::Start(name_off as u64)).ok()?;
     let mut table = Vec::with_capacity(name_len.min(64 * 1024));
     file.take(name_len as u64).read_to_end(&mut table).ok()?;
-    parse_name_table(&table)
+    Some(table)
 }

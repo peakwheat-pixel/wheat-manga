@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use candle_core::{Device, Tensor};
 use serde_json::{json, Value};
@@ -11,8 +10,7 @@ use crate::logging::{
     append_line_with_limit_for_test, clear_logs, log_error, read_recent_error_logs,
     set_logs_dir_for_test,
 };
-
-static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+use crate::tests::LOG_TEST_LOCK;
 
 fn temp_logs_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

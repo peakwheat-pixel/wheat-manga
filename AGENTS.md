@@ -10,7 +10,7 @@
 
 * SQLite 并发防互锁（吸取旧版 [connection.py](https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk) TASK-060 教训）：强制开启 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=15000`、`PRAGMA foreign_keys=ON`，并使用独立单写者通道或线程安全连接池（严禁 UI 线程与后台流水线共用裸连接），防止事务互锁导致页面卡死在 `running`。
 
-* 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。仅允许基于数据库主键的受控路由（`nm://localhost/page/{page_id}/raw`、`nm://localhost/page/{page_id}/clean?v={updated_at}`、`nm://localhost/book/{book_id}/cover`，以及阶段 3 精修工作台外置字体受控路由 `nm://localhost/font/{filename}`），禁止传递裸磁盘路径；`clean` 缓存缺失时自动回退返回原图。该红线仅约束应用内 Rust ↔ WebView 之间的 Tauri IPC 与导出通道；外接 OpenAI 兼容 VLM 接口按协议要求随翻译请求发送缩放后的页面预览缩略图（非原图），属于 §2「支持原生 VLM 看图纠错」的合规特性，不在此列——云端预设默认关闭 `vlm_enabled`，仅用户手动开启时才发送，本地回环预设（如 Ollama）保持开启。
+* 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。仅允许基于数据库主键的受控路由（`nm://localhost/page/{page_id}/raw`、`nm://localhost/page/{page_id}/clean?v={updated_at}`、`nm://localhost/page/{page_id}/thumb`（页面缩略图，读取或懒生成，`Cache-Control: public, max-age=3600`）、`nm://localhost/book/{book_id}/cover`，以及阶段 3 精修工作台外置字体受控路由 `nm://localhost/font/{filename}`），禁止传递裸磁盘路径；`clean` 缓存缺失时自动回退返回原图，只有请求带 `require_clean=1`（导出光栅化时使用）才不回退，此时底图缺失返回 HTTP 409。该红线仅约束应用内 Rust ↔ WebView 之间的 Tauri IPC 与导出通道；外接 OpenAI 兼容 VLM 接口按协议要求随翻译请求发送缩放后的页面预览缩略图（非原图），属于 §2「支持原生 VLM 看图纠错」的合规特性，不在此列——云端预设默认关闭 `vlm_enabled`，仅用户手动开启时才发送，本地回环预设（如 Ollama）保持开启。
 
 * 数据目录隔离与备份：新版默认数据根目录为 `%APPDATA%\NewMangaV2`（支持便携模式同级目录），内含 `library.sqlite`、`backups/`、`cache/clean/`、`models/`、`fonts/`，严禁读写旧版 `%APPDATA%\com.newmanga.desktop`；设置页提供轻量整库备份/恢复（SQLite Online Backup API 导出单文件 `.zip`，可选连同 `cache/clean/` 擦除底图缓存一起打包，恢复前自动备份当前库并跑 `PRAGMA integrity_check`）。
 
@@ -60,7 +60,7 @@
 
 * 阅读器记忆：按书独立保存阅读方向、单双页/条漫模式、书签与滚动进度（`scroll_offset_y`）。
 
-* 所见即所得导出：统一由前端复用工作台排版引擎光栅化出图，支持用户选择 `PNG / JPEG (q=92) / WebP (q=90)` 回传 Rust 打包 ZIP，或封装为带透明文本层的双层可检索 PDF，保证预览与成品 100% 一致。
+* 所见即所得导出：统一由前端复用工作台排版引擎光栅化出图，支持用户选择 `PNG / JPEG (q=92) / WebP (q=90)` 回传 Rust 打包 ZIP，或封装为带透明文本层的双层可检索 PDF，保证预览与成品 100% 一致。特例：启用超分时图像改由 Rust 侧编码，其中 WebP 是无损编码（`image` crate 的 WebP 编码器只支持无损），不属于 q=90 有损，体积明显更大，导出界面有提示。
 
 ## 4. 质量对拍与调优规范（开发期强制）
 
@@ -86,7 +86,7 @@
 
 * 每次修改完成后必须执行 `cargo check` 与 `npm run typecheck`，确保零编译错误后再交付。
 
-* 默认打包交付口径：除非用户明确要求「全部成果」或类似全量发布表述，否则打包时**默认仅输出 CUDA 免安装便携版文件夹**（`src-tauri/target/release-dist/<version>/New-Manga-v2_<version>_x64_cuda_portable/`，内含 `new-manga-v2.exe`、`portable.flag`、28 个运行库 DLL、`LICENSE` 与便携使用说明），不生成 CPU 包、NSIS/MSI 安装包或压缩包；仅当用户明确要求「全部成果」时，才完整输出 CPU + CUDA 的 NSIS/MSI 安装包、便携包与 `SHA256SUMS.txt`。
+* 默认打包交付口径：除非用户明确要求「全部成果」或类似全量发布表述，否则打包时**默认仅输出 CUDA 免安装便携版文件夹**（`src-tauri/target/release-dist/<version>/New-Manga-v2_<version>_x64_cuda_portable/`，内含 `new-manga-v2.exe`、`portable.flag`、28 个运行库 DLL、`LICENSE` 与便携使用说明），不生成 CPU 包、NSIS/MSI 安装包或压缩包；仅当用户明确要求「全部成果」时，才完整输出 CPU + CUDA 的 NSIS/MSI 安装包、便携包与 `SHA256SUMS.txt`。默认的便携版文件夹由 `npm run build:portable`（`tools/build_portable.mjs`）生成。
 
 ## 7. 四阶段执行路线图
 

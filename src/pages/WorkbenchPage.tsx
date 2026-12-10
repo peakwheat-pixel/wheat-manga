@@ -4,6 +4,8 @@ import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
 import { nudgeRegionBox } from '@/components/workbench/canvasGeometry';
 import { focusTranslationTextarea } from '@/components/workbench/focusTranslationInput';
+import { selectionHasLockedRegion } from '@/components/workbench/regionLockCheck';
+import { useRawExportConfirm } from '@/components/workbench/useRawExportConfirm';
 import { useWorkbenchShortcuts } from '@/components/workbench/useWorkbenchShortcuts';
 import { useWorkbenchSidePanels } from '@/components/workbench/useWorkbenchSidePanels';
 import { useWorkbenchState } from '@/components/workbench/useWorkbenchState';
@@ -16,7 +18,7 @@ import { exportSinglePagePng } from '@/lib/exportSinglePagePng';
 import { parsePageRange } from '@/lib/pageRange';
 import { api } from '@/lib/tauri';
 import type { BookSummary } from '@/lib/types';
-import { currentActivity, setActivity, whenIdle } from '@/lib/workbenchActivity';
+import { runRegionJob, type RegionJobKind } from '@/components/workbench/regionJob';
 
 interface WorkbenchPageProps {
   books: BookSummary[];
@@ -40,6 +42,7 @@ export function WorkbenchPage({
   const [hasHttpInpaint, setHasHttpInpaint] = useState(false);
   const { leftCollapsed, rightCollapsed, setRightCollapsed, toggleLeft, toggleRight } = useWorkbenchSidePanels();
   const st = useWorkbenchState(selectedBookId, onNotify);
+  const rawConfirm = useRawExportConfirm();
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
 
   useEffect(() => {
@@ -101,25 +104,20 @@ export function WorkbenchPage({
     if (m.state === 'open') openIssueCountByPage.set(m.page_id, (openIssueCountByPage.get(m.page_id) ?? 0) + 1);
   }
 
-  const regionJob = async (rid: string, run: () => Promise<unknown>, reload: () => Promise<void>, done: string) => {
-    await whenIdle();
-    if (st.blocked || currentActivity()) return;
-    setActivity('region'); st.setBusyRegionId(rid);
-    try {
-      await run();
-      if (st.activePage) st.clearPageHistory(st.activePage.id);
-      await reload();
-      onNotify('info', done);
-    } catch (err) { onNotify('error', String(err)); } finally { setActivity(null); st.setBusyRegionId(null); }
-  };
+  // 单框任务完成后把变更前的快照作为一步入栈，此前的精修仍可撤销
+  const regionJob = (rid: string, kind: RegionJobKind, run: () => Promise<unknown>, reload: () => Promise<void>, done: string) =>
+    runRegionJob(rid, kind, run, done, {
+      blocked: st.blocked, setBusy: st.setBusyRegionId, capture: st.capturePageSnapshot,
+      onDone: (before, jobKind) => st.pushExternalHistory(before, jobKind), reload, notify: onNotify,
+    });
   const handleReInpaint = (rid: string, engine: 'lama' | 'http_plugin' = 'lama') =>
-    regionJob(rid, () => api.reInpaintRegion(rid, engine), () => st.loadBookPages(activeBook.id),
+    regionJob(rid, 'pixels', () => api.reInpaintRegion(rid, engine), () => st.loadBookPages(activeBook.id),
       engine === 'http_plugin' ? '已完成单框 AI 重绘' : '已完成单框强制 LaMa 重擦');
   const handleOcr = (rid: string) =>
-    regionJob(rid, () => api.ocrSingleRegion(rid),
+    regionJob(rid, 'external', () => api.ocrSingleRegion(rid),
       async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框 OCR 识别');
   const handleRetranslate = (rid: string) =>
-    regionJob(rid, () => api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined),
+    regionJob(rid, 'external', () => api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined),
       async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框重译');
 
   const handleTestProvider = () => st.providerId && void api.testProviderConnection(st.providerId).then((m) => onNotify('info', m)).catch((e) => onNotify('error', String(e)));
@@ -130,7 +128,7 @@ export function WorkbenchPage({
     void (async () => {
       await st.flushInspector();
       const regs = st.activePage?.id === page.id ? st.displayRegions : await api.listPageRegions(page.id);
-      const saved = await exportSinglePagePng(activeBook.title, page, regs, st.fonts, st.typesetPolicy);
+      const saved = await exportSinglePagePng(activeBook.title, page, regs, st.fonts, st.typesetPolicy, () => rawConfirm.confirmRaw(page.page_index + 1));
       if (saved) onNotify('info', `已导出第 ${page.page_index + 1} 页 PNG：${saved}`);
     })().catch((err) => onNotify('error', String(err)));
   };
@@ -150,6 +148,7 @@ export function WorkbenchPage({
         regionCount={st.regions.length} pageLocked={st.activePage?.page_locked ?? false}
         running={st.running} toolMode={st.toolMode} brushRadiusNorm={st.brushRadiusNorm}
         canUndo={st.canUndo && !st.blocked} canRedo={st.canRedo && !st.blocked} selectedCount={st.selectedRegionIds.length}
+        selectionHasLock={selectionHasLockedRegion(st.regions, st.selectedRegionIds)}
         leftCollapsed={leftCollapsed} rightCollapsed={rightCollapsed}
         onToggleLeft={toggleLeft} onToggleRight={toggleRight}
         onToolModeChange={st.setToolMode} onBrushRadiusChange={st.setBrushRadiusNorm}
@@ -257,7 +256,7 @@ export function WorkbenchPage({
             onApplyTypesetToAll={(scope, overrideManual) => void st.handleApplyTypesetSettings(scope, overrideManual)}
             onUpdateBookOptions={(lh, sp) => void api.updateBookOptions(activeBook.id, lh, sp).then(() => onRefreshBooks()).then(() => onNotify('info', '已更新当前书籍语言/拟声词策略')).catch((e) => onNotify('error', String(e)))}
             onCancelPin={() => st.setPendingIssuePin(null)}
-            onCreateIssue={(input) => void st.handleCreateIssue(input)}
+            onCreateIssue={(input) => st.handleCreateIssue(input)} onNotify={onNotify}
             onUpdateIssue={(id, kind, note, state) => void st.handleUpdateIssue(id, kind, note, state)}
             onDeleteIssue={(id) => void st.handleDeleteIssue(id)} onJumpToIssue={st.handleJumpToIssue}
           />
@@ -284,6 +283,7 @@ export function WorkbenchPage({
         }}
         onRefreshBooks={onRefreshBooks} onSelectBook={onSelectBook} onNotify={onNotify}
       />
+      {rawConfirm.dialog}
     </div>
   );
 }

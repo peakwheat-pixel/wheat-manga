@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { resolveStepperInput } from '@/components/workbench/numericInput';
 import { cn } from '@/lib/utils';
 
 interface NumericStepperInputProps {
@@ -7,6 +8,8 @@ interface NumericStepperInputProps {
   min: number;
   max: number;
   step?: number;
+  /** 键入的值取整到整数；小数字段传 false */
+  integer?: boolean;
   showSign?: boolean;
   unit?: string;
   onChange: (next: number) => void;
@@ -21,6 +24,7 @@ export function NumericStepperInput({
   min,
   max,
   step = 1,
+  integer = true,
   showSign = true,
   unit = '',
   onChange,
@@ -38,14 +42,14 @@ export function NumericStepperInput({
 
   const commit = (raw: string) => {
     setEditing(false);
-    const parsed = Number(raw.trim());
-    if (!Number.isFinite(parsed)) {
+    const parsed = resolveStepperInput(raw, min, max, integer);
+    // 清空或输入的不是数字：保持原值
+    if (parsed === null) {
       setDraft(showSign && value > 0 ? `+${value}` : String(value));
       return;
     }
-    const clamped = Math.max(min, Math.min(max, Math.round(parsed)));
-    setDraft(showSign && clamped > 0 ? `+${clamped}` : String(clamped));
-    if (clamped !== value) onChange(clamped);
+    setDraft(showSign && parsed > 0 ? `+${parsed}` : String(parsed));
+    if (parsed !== value) onChange(parsed);
   };
 
   return (

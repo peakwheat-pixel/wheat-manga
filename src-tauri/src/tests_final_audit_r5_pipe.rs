@@ -237,26 +237,32 @@ fn test_r5_p2_01_inflight_append_p2_07_force_lama_and_p2_12_async_nonblocking() 
     let cur_rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     cur_rt.block_on(re_inpaint_single_region(&db, &hub, &reg, &r.id, None)).unwrap();
 
-    // P2-12: 单线程 Tokio 下向单写者线程注入 120ms 延迟，并行 ticker 仍可在等待写锁期间准时滴答 3 次以上
-    let db_delay = db.clone();
-    std::thread::spawn(move || {
-        let _ = db_delay.write(|_| { std::thread::sleep(Duration::from_millis(120)); Ok(()) });
+    // P2-12: 单线程 Tokio 下，一个操作在等单写者线程时，事件循环仍能推进别的任务。
+    // 写者线程何时腾出由测试显式放行，不靠 sleep 对时序：放行之前操作不可能完成，这期间另一个任务要能跑完
+    let (entered, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    let (writer, entered_in, release_in) = (db.clone(), entered.clone(), release.clone());
+    let holder = std::thread::spawn(move || {
+        let _ = writer.write(move |_| { entered_in.wait(); release_in.wait(); Ok(()) });
     });
-    std::thread::sleep(Duration::from_millis(15));
+    entered.wait();
     let ticks = cur_rt.block_on(async {
-        let db_op = db.clone();
-        let pid_op = page.id.clone();
+        let (db_op, pid_op) = (db.clone(), page.id.clone());
         let op = tokio::spawn(async move {
             tokio::task::spawn_blocking(move || update_page_inpaint_done(&db_op, pid_op, "c.png".into())).await.unwrap().unwrap();
         });
-        let mut cnt = 0usize;
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_millis(12)).await;
-            cnt += 1;
-            if op.is_finished() { break; }
-        }
-        let _ = op.await;
-        cnt
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<usize>();
+        tokio::spawn(async move {
+            let mut cnt = 0usize;
+            for _ in 0..8 { tokio::task::yield_now().await; cnt += 1; }
+            let _ = done_tx.send(cnt);
+        });
+        let ticks = done_rx.await.unwrap();
+        assert!(!op.is_finished(), "写者线程还被占着，操作不得完成");
+        let release_gate = release.clone();
+        tokio::task::spawn_blocking(move || release_gate.wait()).await.unwrap();
+        op.await.unwrap();
+        ticks
     });
-    assert!(ticks >= 3);
+    holder.join().unwrap();
+    assert_eq!(ticks, 8, "等写锁期间事件循环必须能推进其他任务");
 }

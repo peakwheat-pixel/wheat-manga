@@ -6,6 +6,7 @@ use crate::db::models::BookSummary;
 use crate::db::pool::DbManager;
 use crate::db::repo_books::{delete_book, get_book_summary};
 use crate::db::repo_tags::set_book_tags_tx;
+use crate::db::source_guard::remove_cache_dir;
 use crate::error::{AppError, AppResult};
 
 fn validate_opts(lang: &str, sfx: &str) -> AppResult<()> {
@@ -126,25 +127,19 @@ pub fn batch_delete_books(db: &DbManager, book_ids: Vec<String>) -> AppResult<us
 }
 
 pub fn get_or_create_quick_workspace(db: &DbManager) -> AppResult<BookSummary> {
-    let existing: Option<String> = db.read(|conn| {
-        conn.query_row(
+    // 查询与插入在同一个写者任务内完成：并发调用（启动时打开工作区与拖拽导入）不会各自读到「不存在」而插入两行
+    let id: String = db.write(move |conn| {
+        let existing: Option<String> = conn.query_row(
             "SELECT id FROM books WHERE is_quick_workspace = 1 ORDER BY created_at ASC LIMIT 1",
             [],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(AppError::from)
-    })?;
-    if let Some(id) = existing {
-        if let Some(b) = get_book_summary(db, &id)? {
-            return Ok(b);
+        .optional()?;
+        if let Some(id) = existing {
+            return Ok(id);
         }
-    }
-
-    let id = Uuid::new_v4().to_string();
-    let ret_id = id.clone();
-    let source_path = format!("quick://{id}");
-    db.write(move |conn| {
+        let id = Uuid::new_v4().to_string();
+        let source_path = format!("quick://{id}");
         let now = Utc::now().to_rfc3339();
         let tx = conn.transaction()?;
         tx.execute(
@@ -159,10 +154,10 @@ pub fn get_or_create_quick_workspace(db: &DbManager) -> AppResult<BookSummary> {
             params![id, now],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(id)
     })?;
 
-    get_book_summary(db, &ret_id)?.ok_or_else(|| AppError::NotFound("创建快速工作区失败".to_string()))
+    get_book_summary(db, &id)?.ok_or_else(|| AppError::NotFound("创建快速工作区失败".to_string()))
 }
 
 pub fn reset_quick_workspace(db: &DbManager) -> AppResult<BookSummary> {
@@ -185,12 +180,8 @@ pub fn reset_quick_workspace(db: &DbManager) -> AppResult<BookSummary> {
         tx.commit()?;
         Ok(())
     })?;
-    if cache_dir.exists() {
-        let _ = std::fs::remove_dir_all(cache_dir);
-    }
-    if thumb_dir.exists() {
-        let _ = std::fs::remove_dir_all(thumb_dir);
-    }
+    remove_cache_dir(&cache_dir);
+    remove_cache_dir(&thumb_dir);
     db.invalidate_source_overlap();
     get_book_summary(db, &ws.id)?.ok_or_else(|| AppError::NotFound("快速工作区不存在".to_string()))
 }

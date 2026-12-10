@@ -1,16 +1,17 @@
 use std::fs;
 
 use chrono::Utc;
+use image::RgbImage;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::ai::traits::ImageBuffer;
 use crate::db::models::PageItem;
+use crate::db::repo_regions::list_page_regions;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::media::reader::read_page_raw;
-use crate::pipeline::inpaint_crop::save_clean_png_atomic;
-use crate::pipeline::mask_utils::decode_rgb_image;
+use crate::pipeline::mask_utils::{build_region_mask, decode_rgb_image};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BrushStrokePoint {
@@ -95,20 +96,38 @@ pub(crate) fn load_brush_base_buffers(
     Ok((book_id, raw_rgb, clean_rgb))
 }
 
-/// 还原笔刷同步实现：若缺擦除底图先以原图初始化，再按点列胶囊轨迹把原图像素拷贝回底图
+/// 还原笔刷同步实现：若缺擦除底图先以原图初始化，再按点列胶囊轨迹把原图像素拷贝回底图；
+/// 与涂抹重擦笔刷一致，跳过 `inpaint_locked` 框（含 5px 保护外环）覆盖的像素
 pub fn restore_clean_brush_sync(
     db: &DbManager,
     page_id: &str,
     strokes: &[BrushStrokePoint],
     radius_norm: f32,
 ) -> AppResult<PageItem> {
-    let (book_id, raw_rgb, mut clean_rgb) = load_brush_base_buffers(db, page_id, strokes, radius_norm, "还原笔刷", false)?;
+    let all_regions = list_page_regions(db, page_id)?;
+    let has_locked = all_regions.iter().any(|r| r.inpaint_locked);
+    let (book_id, raw_rgb, mut clean_rgb) = load_brush_base_buffers(db, page_id, strokes, radius_norm, "还原笔刷", has_locked)?;
     let (w, h) = (raw_rgb.width, raw_rgb.height);
     let r_px = (radius_norm.clamp(0.001, 0.25) * w.max(h) as f32).max(1.0);
     let r_sq = r_px * r_px;
     let r_ceil = r_px.ceil() as i32 + 1;
     let (wf, hf) = (w as f32, h as f32);
 
+    let locked_bounds: Vec<_> = all_regions
+        .iter()
+        .filter(|r| r.inpaint_locked)
+        .map(|r| {
+            let mut s = r.clone();
+            s.polygon_json = None;
+            s
+        })
+        .collect();
+    let locked_mask = (!locked_bounds.is_empty()).then(|| {
+        let refs: Vec<_> = locked_bounds.iter().collect();
+        build_region_mask(w, h, &refs, None, 5)
+    });
+
+    let mut touched = false;
     let to_px = |p: &BrushStrokePoint| (p.x.clamp(0.0, 1.0) * wf, p.y.clamp(0.0, 1.0) * hf);
     let seg_count = if strokes.len() == 1 { 1 } else { strokes.len() - 1 };
     for idx in 0..seg_count {
@@ -123,11 +142,19 @@ pub fn restore_clean_brush_sync(
             for x in x0..=x1 {
                 let px = x as f32 + 0.5;
                 if dist_sq_to_segment(px, py, ax, ay, bx, by) <= r_sq {
-                    let off = ((y * w + x) * 3) as usize;
-                    clean_rgb.rgb[off..off + 3].copy_from_slice(&raw_rgb.rgb[off..off + 3]);
+                    let p_idx = (y * w + x) as usize;
+                    if locked_mask.as_ref().is_none_or(|lm| lm.data[p_idx] == 0) {
+                        clean_rgb.rgb[p_idx * 3..p_idx * 3 + 3].copy_from_slice(&raw_rgb.rgb[p_idx * 3..p_idx * 3 + 3]);
+                        touched = true;
+                    }
                 }
             }
         }
+    }
+    if !touched {
+        return Err(AppError::Validation(
+            "还原轨迹完全落在擦除锁定框的保护区内，未修改底图；如需还原请先解锁对应文本框".to_string(),
+        ));
     }
     commit_brush_clean_page(db, &book_id, page_id, &clean_rgb, "当前页面已整页锁定，已中止写入还原底图")
 }
@@ -160,6 +187,8 @@ pub(crate) fn query_page_item(db: &DbManager, page_id: &str) -> AppResult<PageIt
     db.read(|conn| query_page_item_conn(conn, &paths, page_id))
 }
 
+/// 笔刷底图提交：PNG 先写入同目录临时文件；替换正式底图文件的 rename 推迟到写者线程上的整页锁检查之后，
+/// 使「读 page_locked → 替换底图文件 → 更新数据库行」落在同一个写者任务内，期间无法插入整页锁定
 pub(crate) fn commit_brush_clean_page(
     db: &DbManager,
     book_id: &str,
@@ -167,12 +196,23 @@ pub(crate) fn commit_brush_clean_page(
     clean_rgb: &ImageBuffer,
     abort_msg: &str,
 ) -> AppResult<PageItem> {
-    save_clean_png_atomic(db, book_id, page_id, clean_rgb)?;
+    let _source = db.lock_source_commit();
+    let dest = db.checked_clean_target(book_id, page_id)?;
+    let img = RgbImage::from_raw(clean_rgb.width, clean_rgb.height, clean_rgb.rgb.clone())
+        .ok_or_else(|| AppError::Validation("保存擦除图像缓冲区尺寸无效".to_string()))?;
+    let parent = dest.parent().ok_or_else(|| AppError::Validation("缓存路径无父目录".into()))?;
+    let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("clean");
+    let tmp = parent.join(format!(".{stem}.{}.tmp.png", uuid::Uuid::new_v4()));
+    if let Err(e) = img.save(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::Validation(format!("保存擦除底图失败: {e}")));
+    }
     let clean_rel = format!("cache/clean/{book_id}/{page_id}.png");
     let pid_w = page_id.to_string();
     let abort_owned = abort_msg.to_string();
     let paths = db.paths().clone();
-    db.write(move |conn| {
+    let tmp_to_clean = tmp.clone();
+    let result = db.write(move |conn| {
         let tx = conn.transaction()?;
         let cur_locked: i64 = tx
             .query_row("SELECT page_locked FROM pages WHERE id = ?1", params![pid_w], |r| r.get(0))
@@ -181,10 +221,17 @@ pub(crate) fn commit_brush_clean_page(
         if cur_locked != 0 {
             return Err(AppError::Validation(abort_owned));
         }
+        if let Err(e) = fs::rename(&tmp, &dest) {
+            return Err(AppError::Validation(format!("原子替换擦除底图失败: {e}")));
+        }
         let now = Utc::now().to_rfc3339();
         tx.execute("UPDATE pages SET clean_image_path = ?1, updated_at = ?2 WHERE id = ?3", params![clean_rel, now, pid_w])?;
         let item = query_page_item_conn(&tx, &paths, &pid_w)?;
         tx.commit()?;
         Ok(item)
-    })
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_to_clean);
+    }
+    result
 }

@@ -26,6 +26,8 @@ export interface CanvasContextMenuHandle {
 interface CanvasContextMenuProps {
   payload: ContextMenuPayload | null;
   selectedCount: number;
+  /** 多选里含加锁框：合并按钮禁用。本组件拿不到气泡列表，由父组件判断后传入 */
+  selectionHasLock?: boolean;
   pageLocked: boolean;
   onClose: () => void;
   onRevealSource: () => void;
@@ -46,6 +48,7 @@ export const CanvasContextMenu = forwardRef<CanvasContextMenuHandle, CanvasConte
     const {
       payload,
       selectedCount,
+      selectionHasLock = false,
       pageLocked,
       onClose,
       onRevealSource,
@@ -148,7 +151,7 @@ export const CanvasContextMenu = forwardRef<CanvasContextMenuHandle, CanvasConte
               <button
                 type="button"
                 role="menuitem"
-                disabled={pageLocked}
+                disabled={pageLocked || selectionHasLock}
                 className={btnCls}
                 onClick={() => act(onMergeSelected)}
               >

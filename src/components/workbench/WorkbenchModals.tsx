@@ -62,7 +62,8 @@ export function WorkbenchModals({
 
   useEffect(() => {
     if (!promoteOpen) return;
-    void api.listTags().then(setTags).catch(() => undefined);
+    // 标签列表读不出来要说一声，否则用户分不清「没有标签」和「加载失败」
+    void api.listTags().then(setTags).catch((err) => onNotify('error', `标签列表加载失败：${String(err)}`));
   }, [promoteOpen]);
 
   return (

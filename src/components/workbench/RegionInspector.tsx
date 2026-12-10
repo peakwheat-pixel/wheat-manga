@@ -15,6 +15,7 @@ import { Select } from '@/components/ui/Input';
 import { FontPicker } from '@/components/workbench/FontPicker';
 import { RegionActionFooter } from '@/components/workbench/RegionActionFooter';
 import { RegionStyleFields } from '@/components/workbench/RegionStyleFields';
+import { selectionHasLockedRegion } from '@/components/workbench/regionLockCheck';
 import { useInspectorDraft } from '@/components/workbench/useInspectorDraft';
 import { WorkbenchTranslationSettings } from '@/components/workbench/WorkbenchTranslationSettings';
 import {
@@ -55,6 +56,8 @@ interface RegionInspectorProps {
   onResetBoxPaddingPx: () => void;
   onApplyTypesetToAll: (scope: 'page' | 'book', overrideManual: boolean) => void;
   onUpdateBookOptions?: (languageHint: LanguageHint, sfxPolicy: SfxPolicy) => void;
+  /** 透传给字体选择器：外置字体加载失败时提示 */
+  onNotify?: (kind: 'info' | 'error', text: string) => void;
 }
 
 export function RegionInspector(props: RegionInspectorProps) {
@@ -64,16 +67,18 @@ export function RegionInspector(props: RegionInspectorProps) {
     onApplyStyleToPage, onSmartBreak, onStripBreaks, onReInpaint, onOcrRegion, onRetranslate,
     hasHttpInpaint = false, onMergeSelected, onDeleteSelected, onUpdateSetting,
     onChangeFontSizeOffset, onResetFontSizeOffset, onChangeBoxPaddingPx, onResetBoxPaddingPx,
-    onApplyTypesetToAll, onUpdateBookOptions,
+    onApplyTypesetToAll, onUpdateBookOptions, onNotify,
   } = props;
 
   const selectedIndex = regions.findIndex((r) => r.id === selectedIds[0]);
   const region = selectedIds.length === 1 && selectedIndex >= 0 ? regions[selectedIndex] : null;
-  const { draftTr, draftSrc, draftStyle, updateTranslation, updateSource, updateStyle, flush } = useInspectorDraft({
-    region, typesetPolicy, onUpdateRegion, onLivePreviewChange, registerFlush,
-  });
+  const {
+    draftTr, draftSrc, draftStyle, updateTranslation, updateSource, updateStyle, flush, compositionStart, compositionEnd,
+  } = useInspectorDraft({ region, typesetPolicy, onUpdateRegion, onLivePreviewChange, registerFlush });
 
   const disabled = pageLocked || running;
+  // 所选里含加锁框：合并 / 删除按钮与键盘路径一样前置禁用
+  const selectionLocked = selectionHasLockedRegion(regions, selectedIds);
 
   if (selectedIds.length >= 2) {
     return (
@@ -82,11 +87,11 @@ export function RegionInspector(props: RegionInspectorProps) {
           已选中 <strong>{selectedIds.length}</strong> 个气泡框。可合并为单个气泡（自动合并外接矩形并拼接文本）。
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="primary" disabled={disabled} onClick={onMergeSelected}>
+          <Button size="sm" variant="primary" disabled={disabled || selectionLocked} onClick={onMergeSelected}>
             <Merge className="h-3.5 w-3.5" />
             合并所选气泡
           </Button>
-          <Button size="sm" variant="danger" disabled={disabled} onClick={onDeleteSelected}>
+          <Button size="sm" variant="danger" disabled={disabled || selectionLocked} onClick={onDeleteSelected}>
             <Trash2 className="h-3.5 w-3.5" />
             删除所选
           </Button>
@@ -111,6 +116,7 @@ export function RegionInspector(props: RegionInspectorProps) {
         onResetBoxPaddingPx={onResetBoxPaddingPx}
         onApplyToAll={onApplyTypesetToAll}
         onUpdateBookOptions={onUpdateBookOptions}
+        onNotify={onNotify}
       />
     );
   }
@@ -184,6 +190,8 @@ export function RegionInspector(props: RegionInspectorProps) {
           disabled={disabled}
           value={draftTr}
           onChange={(e) => updateTranslation(e.target.value)}
+          onCompositionStart={compositionStart}
+          onCompositionEnd={compositionEnd}
           onBlur={() => void flush()}
           className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] p-2 text-xs text-[var(--ink)] focus:outline-2 focus:outline-[var(--accent)]"
           placeholder="输入翻译文本（Ctrl+Enter 保存并跳下一个）..."
@@ -194,7 +202,10 @@ export function RegionInspector(props: RegionInspectorProps) {
         <summary className="cursor-pointer text-[var(--ink-muted)]">原文内容（点击查看/编辑）</summary>
         <textarea
           rows={2} disabled={disabled} value={draftSrc}
-          onChange={(e) => updateSource(e.target.value)} onBlur={() => void flush()}
+          onChange={(e) => updateSource(e.target.value)}
+          onCompositionStart={compositionStart}
+          onCompositionEnd={compositionEnd}
+          onBlur={() => void flush()}
           className="mt-1.5 w-full rounded border border-[var(--border)] bg-[var(--surface)] p-1.5 text-xs"
         />
       </details>
@@ -239,7 +250,7 @@ export function RegionInspector(props: RegionInspectorProps) {
       <div className="grid grid-cols-2 gap-2">
         <div className="space-y-1">
           <span className="text-[var(--ink-muted)]">字体选择</span>
-          <FontPicker value={region.font_family} fonts={fonts} disabled={disabled} onChange={(val) => patch({ font_family: val })} />
+          <FontPicker value={region.font_family} fonts={fonts} disabled={disabled} onChange={(val) => patch({ font_family: val })} onNotify={onNotify} />
         </div>
         <label className="space-y-1">
           <span className="text-[var(--ink-muted)]">擦除模式</span>

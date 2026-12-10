@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use image::RgbImage;
 
-use crate::ai::detector_post::{mask_to_polygon, mask_to_rle};
+use crate::ai::detector_post::{mask_to_polygon_sized, mask_to_rle};
 use crate::ai::inpaint_lama_ffc::{irfft2_ortho_plane, rfft2_ortho_plane};
 use crate::ai::ocr_rope::{pixel_unshuffle_2x2, prepare_naflex_patches, replicate_pad_features};
 use crate::ai::traits::{ImageBuffer, InpaintEngine, InpaintStrategy, MaskBuffer};
@@ -44,7 +44,7 @@ fn test_rfdetr_tile_mask_mapping_and_rle() {
         }
     }
     let local_bbox = [0.30, 0.25, 0.25, 0.25];
-    let poly = mask_to_polygon(&mask, &local_bbox, 0.50, 0.25).expect("应输出整页映射后的多边形");
+    let poly = mask_to_polygon_sized(&mask, 288, 288, &local_bbox, 0.50, 0.25).expect("应输出整页映射后的多边形");
     assert!(poly.iter().all(|pt| pt[1] >= 0.55 && pt[1] <= 0.65), "多边形未正确映射回长图整页 y 区间: {poly:?}");
     let rle = mask_to_rle(&mask, &local_bbox, 0.50, 0.25).expect("应产出有效 mask_rle");
     assert!(!rle.is_empty());

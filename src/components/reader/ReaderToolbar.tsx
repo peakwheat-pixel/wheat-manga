@@ -98,7 +98,13 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
         <Select
           className="h-7 text-xs"
           value={state.layout_mode}
-          onChange={(e) => onSaveState({ layout_mode: e.target.value as ReadingStateItem['layout_mode'] })}
+          onChange={(e) => {
+            const layout = e.target.value as ReadingStateItem['layout_mode'];
+            // 条漫只配 webtoon 方向；改回单页 / 双页时方向不能停留在 webtoon，否则翻页方向与界面显示对不上
+            const patch: Partial<ReadingStateItem> = { layout_mode: layout };
+            if (layout !== 'strip' && state.read_direction === 'webtoon') patch.read_direction = 'rtl';
+            onSaveState(patch);
+          }}
         >
           <option value="single">单页模式</option>
           <option value="double">双页对开</option>

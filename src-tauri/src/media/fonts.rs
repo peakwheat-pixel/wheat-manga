@@ -63,7 +63,7 @@ pub fn scan_all_fonts(custom_fonts_dir: &Path) -> AppResult<Vec<FontItem>> {
     Ok(custom)
 }
 
-fn collect_dir_fonts(
+pub(crate) fn collect_dir_fonts(
     dir: &Path,
     source: &str,
     allowed_exts: &[&str],
@@ -95,10 +95,14 @@ fn collect_dir_fonts(
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| filename.clone());
-        let name = if source == "system" {
-            crate::media::font_meta::read_font_family_name(&path).unwrap_or(stem)
+        // 系统字体用文件里的族名做 CSS family；同一族名的多个字重靠显示名（族名加子族名）区分
+        let (name, display_name) = if source == "system" {
+            match crate::media::font_meta::read_font_names(&path) {
+                Some(names) => (names.family.clone(), names.display_name()),
+                None => (stem.clone(), stem.clone()),
+            }
         } else {
-            stem
+            (stem.clone(), stem.clone())
         };
         let dedup_key = format!("{source}:{}", filename.to_ascii_lowercase());
         if !seen.insert(dedup_key) {
@@ -106,6 +110,7 @@ fn collect_dir_fonts(
         }
         fonts.push(FontItem {
             name,
+            display_name,
             filename,
             path: path.to_string_lossy().to_string(),
             format: ext,

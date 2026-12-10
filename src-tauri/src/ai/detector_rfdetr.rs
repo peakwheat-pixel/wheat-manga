@@ -10,8 +10,9 @@ use ort::value::TensorRef;
 
 use crate::ai::detector_bbox::expand_region_bbox;
 use crate::ai::detector_post::{
-    bundle_mask_rle, compute_vertical_tiles, mask_to_polygon_sized, mask_to_rle_sized,
-    mask_to_rle_threshold, nms_candidates, sigmoid, sort_regions_reading_order, RawCandidate,
+    bundle_mask_rle, check_rfdetr_output_shapes, clamp_tile_overlap, compute_vertical_tiles,
+    mask_to_polygon_sized, mask_to_rle_sized, mask_to_rle_threshold, nms_candidates, sigmoid,
+    sort_regions_reading_order, RawCandidate,
 };
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::{resolve_plugin_file, ModelPluginInfo};
@@ -42,7 +43,7 @@ impl RfDetrDetector {
         let def = info.defaults.as_ref();
         let size = (inp.and_then(|v| v.get("size")).and_then(|v| v.as_u64()).unwrap_or(DEFAULT_INPUT_SIZE as u64) as u32).clamp(256, 2048);
         let ratio = inp.and_then(|v| v.get("dynamic_tiling_ratio")).and_then(|v| v.as_f64()).unwrap_or(4.0) as f32;
-        let overlap = (inp.and_then(|v| v.get("tile_overlap")).and_then(|v| v.as_u64()).unwrap_or(128) as u32).min(size / 2);
+        let overlap = clamp_tile_overlap(inp.and_then(|v| v.get("tile_overlap")).and_then(|v| v.as_u64()), size);
         let mut thresholds = DEFAULT_THRESHOLDS;
         if let Some(conf) = def.and_then(|v| v.get("conf_threshold")).and_then(|v| v.as_f64()) {
             thresholds[0] = (conf as f32).clamp(0.15, 0.85);
@@ -76,17 +77,7 @@ impl RfDetrDetector {
     }
 
     fn infer_tile(&self, tile_rgb: &RgbImage, tile_y_offset: f32, tile_y_scale: f32) -> AppResult<(usize, usize, Vec<RawCandidate>)> {
-        let sz = self.input_size as usize;
-        let resized_f32 = crate::ai::resize_util::resize_rgb_bilinear_aa_f32(tile_rgb, self.input_size, self.input_size);
-        let mut tensor = Array4::<f32>::zeros((1, 3, sz, sz));
-        for y in 0..sz {
-            for x in 0..sz {
-                let off = (y * sz + x) * 3;
-                for c in 0..3 {
-                    tensor[[0, c, y, x]] = (resized_f32[off + c] - MEAN[c]) / STD[c];
-                }
-            }
-        }
+        let tensor = build_input_tensor(tile_rgb, self.input_size);
 
         let input_val = TensorRef::from_array_view(tensor.view())
             .map_err(|e| AppError::Validation(format!("构建检测输入张量失败: {e}")))?;
@@ -118,7 +109,7 @@ impl RfDetrDetector {
         if bits != u32::MAX {
             thresholds[0] = f32::from_bits(bits);
         }
-        let num_queries = dets.shape().get(1).copied().unwrap_or(300);
+        let num_queries = check_rfdetr_output_shapes(dets.shape(), labels.shape(), masks.shape(), thresholds.len())?;
         let mut out = Vec::new();
         for q in 0..num_queries {
             let mut best_cls = None;
@@ -271,7 +262,24 @@ impl DetectorEngine for RfDetrDetector {
     }
 }
 
-fn best_containing_bubble<'a>(
+/// 把一块 RGB 图像变成模型输入张量：缩放到 `size × size`，再做 ImageNet 归一化，形状 `(1, 3, size, size)`。
+/// 对拍导出工具用同一个函数导出输入张量，保证比对的正是推理时送进模型的数值
+pub fn build_input_tensor(tile_rgb: &RgbImage, size: u32) -> Array4<f32> {
+    let sz = size as usize;
+    let resized_f32 = crate::ai::resize_util::resize_rgb_bilinear_aa_f32(tile_rgb, size, size);
+    let mut tensor = Array4::<f32>::zeros((1, 3, sz, sz));
+    for y in 0..sz {
+        for x in 0..sz {
+            let off = (y * sz + x) * 3;
+            for c in 0..3 {
+                tensor[[0, c, y, x]] = (resized_f32[off + c] - MEAN[c]) / STD[c];
+            }
+        }
+    }
+    tensor
+}
+
+pub(crate) fn best_containing_bubble<'a>(
     text_box: &[f32; 4],
     bubbles: &'a [RawCandidate],
     contain_ratio: f32,

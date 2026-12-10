@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ai::color::analyze_region_style;
-use crate::ai::detector_post::{nms_candidates, overlap_ratio_in_bubble, RawCandidate};
+use crate::ai::detector_post::{nms_candidates, RawCandidate};
+use crate::ai::detector_rfdetr::best_containing_bubble;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::ocr_rope::{build_mrope_pair, build_prefill_mask, pixel_unshuffle_2x2};
 use crate::ai::registry::scan_models_dir;
@@ -32,8 +33,10 @@ fn test_detector_post_in_bubble_and_nms() {
         tile_y_scale: 1.0,
         mask_288: None,
     }];
-    assert!(overlap_ratio_in_bubble(&[0.12, 0.12, 0.3, 0.3], &bubbles, 0.80));
-    assert!(!overlap_ratio_in_bubble(&[0.45, 0.45, 0.4, 0.4], &bubbles, 0.80));
+    // 生产路径的 in_bubble 判定（RfDetrDetector::detect 使用的 best_containing_bubble）：text 框面积 >= 80% 落入 bubble
+    let inside = best_containing_bubble(&[0.12, 0.12, 0.3, 0.3], &bubbles, 0.80);
+    assert_eq!(inside.map(|(idx, _)| idx), Some(0));
+    assert!(best_containing_bubble(&[0.45, 0.45, 0.4, 0.4], &bubbles, 0.80).is_none());
 
     let dup = vec![
         RawCandidate { class_id: 0, confidence: 0.9, bbox: [0.1, 0.1, 0.2, 0.2], local_bbox: [0.1, 0.1, 0.2, 0.2], tile_y_offset: 0.0, tile_y_scale: 1.0, mask_288: None },
@@ -164,9 +167,11 @@ fn test_locks_glossary_and_branch_status() {
 
 }
 
-/// 真机 GPU 集成测试：使用本机 %APPDATA%\NewMangaV2\models\ 真实 3 套模型在 RTX 5070 Ti 上执行一次推理
+/// 真机 GPU 集成测试：使用本机 %APPDATA%\NewMangaV2\models\ 真实 3 套模型在 RTX 5070 Ti 上执行一次推理。
+/// 默认不运行：需要本机装有模型与 GPU 环境。手动运行：
+/// `cargo test --manifest-path src-tauri/Cargo.toml --lib test_real_gpu_models_smoke -- --ignored`
 #[test]
-#[ignore]
+#[ignore = "需要本机真实模型与 GPU 环境，不进入常规测试；手动运行方式见函数注释"]
 fn test_real_gpu_models_smoke() {
     let paths = AppPaths::resolve_default().unwrap();
     let registry = scan_models_dir(&paths.models_dir).unwrap();
@@ -188,19 +193,22 @@ fn test_real_gpu_models_smoke() {
 
     let t0 = Instant::now();
     let det_rf = hub.get_detector_with_pref(&registry, Some("rfdetr-seg-2xl")).unwrap();
-    let _det_res = det_rf.detect(&img, "ja").unwrap();
-    println!("REAL_RFDETR_MS={}", t0.elapsed().as_millis());
+    let det_res = det_rf.detect(&img, "ja").unwrap();
+    assert!(!det_res.is_empty(), "主力检测器在含文字的测试图上应至少检出一个框");
+    println!("REAL_RFDETR_MS={} BOXES={}", t0.elapsed().as_millis(), det_res.len());
     hub.release_detector();
 
     let t0_rt = Instant::now();
     let det_rt = hub.get_detector_with_pref(&registry, Some("rtdetr-v2")).unwrap();
-    let _rt_res = det_rt.detect(&img, "ja").unwrap();
-    println!("REAL_RTDETR_MS={}", t0_rt.elapsed().as_millis());
+    let rt_res = det_rt.detect(&img, "ja").unwrap();
+    assert!(!rt_res.is_empty(), "备选检测器在含文字的测试图上应至少检出一个框");
+    println!("REAL_RTDETR_MS={} BOXES={}", t0_rt.elapsed().as_millis(), rt_res.len());
     hub.release_detector();
 
     let t1 = Instant::now();
     let ocr = hub.get_ocr_with_pref(&registry, Some("hayai-v2.7-onnx")).unwrap();
-    let _ocr_res = ocr.recognize_batch(&[img.clone()], "ja").unwrap();
+    let ocr_res = ocr.recognize_batch(&[img.clone()], "ja").unwrap();
+    assert_eq!(ocr_res.len(), 1, "OCR 应对每张输入图返回一条识别结果");
     println!("REAL_OCR_V27_MS={}", t1.elapsed().as_millis());
 
     let mut mask = vec![0u8; 256 * 256];

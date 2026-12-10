@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use lopdf::Document;
 use uuid::Uuid;
 
 use crate::db::models::BookSummary;
@@ -8,6 +7,7 @@ use crate::db::pool::DbManager;
 use crate::db::repo_books::{insert_scanned_book, NewBookInput, NewPageInput};
 use crate::error::{AppError, AppResult};
 use crate::media::importer::{normalize_path_str, webtoon_flag};
+use crate::media::pdf_budget::load_pdf_document;
 use crate::media::pdf_raster::extract_pdf_page_raster;
 
 pub(crate) fn scan_pdf_source(db: &DbManager, pdf_path: &Path) -> AppResult<(String, String, Vec<NewPageInput>)> {
@@ -15,7 +15,7 @@ pub(crate) fn scan_pdf_source(db: &DbManager, pdf_path: &Path) -> AppResult<(Str
     if !pdf_path.is_file() {
         return Err(AppError::Validation("所选 PDF 文件不存在".to_string()));
     }
-    let doc = Document::load(pdf_path).map_err(|e| AppError::Pdf(e.to_string()))?;
+    let doc = load_pdf_document(pdf_path)?;
     let page_map = doc.get_pages();
     if page_map.is_empty() {
         return Err(AppError::Validation("PDF 文档不包含任何页面".to_string()));
@@ -66,7 +66,7 @@ pub fn import_pdf(
 }
 
 #[cfg(test)]
-pub(crate) fn pdf_page_dimensions(doc: &Document, page_id: lopdf::ObjectId) -> Option<(i64, i64)> {
+pub(crate) fn pdf_page_dimensions(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> Option<(i64, i64)> {
     let mut cur_id = Some(page_id);
     let mut media_box = None;
     let mut rotate = None;

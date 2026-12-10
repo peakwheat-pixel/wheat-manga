@@ -1,6 +1,7 @@
 import { Eraser, Languages, Lock, Merge, ScanText, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { selectionHasLockedRegion } from '@/components/workbench/regionLockCheck';
 import type { RegionItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -29,6 +30,9 @@ export function RegionListPanel({
   onOcrRegion,
   onRetranslate,
 }: RegionListPanelProps) {
+  // 所选里含加锁框：合并 / 删除按钮与键盘路径一样前置禁用
+  const selectionLocked = selectionHasLockedRegion(regions, selectedIds);
+
   if (regions.length === 0) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-center text-xs text-[var(--ink-muted)]">
@@ -43,11 +47,11 @@ export function RegionListPanel({
         <div className="flex items-center justify-between border-b border-[var(--border)] bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
           <span>已多选 {selectedIds.length} 项</span>
           <div className="flex gap-1">
-            <Button size="sm" variant="primary" disabled={pageLocked} onClick={onMergeSelected}>
+            <Button size="sm" variant="primary" disabled={pageLocked || selectionLocked} onClick={onMergeSelected}>
               <Merge className="h-3 w-3" />
               合并
             </Button>
-            <Button size="sm" variant="danger" disabled={pageLocked} onClick={onDeleteSelected}>
+            <Button size="sm" variant="danger" disabled={pageLocked || selectionLocked} onClick={onDeleteSelected}>
               <Trash2 className="h-3 w-3" />
             </Button>
           </div>

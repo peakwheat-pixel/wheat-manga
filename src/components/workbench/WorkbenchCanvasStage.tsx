@@ -1,10 +1,11 @@
 import { Lock } from 'lucide-react';
 import { BrushOverlaySvg } from '@/components/workbench/BrushOverlaySvg';
 import { RESIZE_HANDLES } from '@/components/workbench/canvasGeometry';
+import { hitRegionAt, regionHitBoxNorm } from '@/components/workbench/canvasHitTest';
 import { PageTextCanvasLayer } from '@/components/workbench/PageTextCanvasLayer';
 import { useCanvasStageDrag } from '@/components/workbench/useCanvasStageDrag';
 import type { BrushStrokePoint, FontItem, IssueMarkerItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
-import { resolveEffectiveBoxPx, type TypesetPolicy } from '@/lib/typesetPolicy';
+import type { TypesetPolicy } from '@/lib/typesetPolicy';
 import { currentActivity } from '@/lib/workbenchActivity';
 import { cn } from '@/lib/utils';
 
@@ -88,7 +89,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
       onContextMenu={(ev) => {
         ev.preventDefault();
         const [nx, ny] = toNorm(ev.clientX, ev.clientY);
-        const hit = regions.find((r) => nx >= r.bbox_x && nx <= r.bbox_x + r.bbox_w && ny >= r.bbox_y && ny <= r.bbox_y + r.bbox_h) ?? null;
+        const hit = hitRegionAt(regions, nx, ny, natW, natH, typesetPolicy);
         if (hit && !selectedRegionIds.includes(hit.id)) onSelectRegions([hit.id]);
         onContextMenuAt(ev.clientX, ev.clientY, nx, ny, hit);
       }}
@@ -113,14 +114,7 @@ export function WorkbenchCanvasStage(props: WorkbenchCanvasStageProps) {
         <PageTextCanvasLayer regions={drag.effectiveRegions} pageW={natW} pageH={natH} fonts={fonts} visible={showText} typesetPolicy={typesetPolicy} />
         {showBoxes && regions.map((r, idx) => {
           const isDragging = drag.draftBox?.id === r.id;
-          const eff = !isDragging && !r.region_locked && typesetPolicy.boxPaddingPx
-            ? resolveEffectiveBoxPx(r, natW, natH, typesetPolicy)
-            : null;
-          const box = isDragging
-            ? drag.draftBox!.box
-            : eff
-              ? [eff.bx / natW, eff.by / natH, eff.bw / natW, eff.bh / natH]
-              : [r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h];
+          const box = isDragging ? drag.draftBox!.box : regionHitBoxNorm(r, natW, natH, typesetPolicy);
           const sel = selectedRegionIds.includes(r.id);
           return (
             <div

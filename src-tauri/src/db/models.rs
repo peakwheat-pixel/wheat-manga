@@ -144,6 +144,8 @@ pub struct AppInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FontItem {
     pub name: String,
+    /// 列表显示名（族名加子族名，如「Microsoft YaHei Bold」）；外置字体与 name 相同
+    pub display_name: String,
     pub filename: String,
     pub path: String,
     pub format: String,

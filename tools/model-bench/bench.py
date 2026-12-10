@@ -10,6 +10,9 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageFilter
 
+from detector_preprocess import MAX_ABS_DIFF, PREPROCESS_FILES, compare_preprocess
+from edge_compare import masks_union_bbox, save_edge_compare
+
 
 def box_iou(a: list[float], b: list[float]) -> float:
     ax1, ay1, aw, ah = a
@@ -95,18 +98,6 @@ def compute_inpaint_metrics(
     }
 
 
-def save_edge_compare(ref_img: Image.Image, rust_img: Image.Image, bbox: list[float], out_path: pathlib.Path) -> None:
-    w, h = ref_img.size
-    x0, y0 = max(0, int(bbox[0] * w) - 16), max(0, int(bbox[1] * h) - 16)
-    x1, y1 = min(w, int((bbox[0] + bbox[2]) * w) + 16), min(h, int((bbox[1] + bbox[3]) * h) + 16)
-    c1 = ref_img.crop((x0, y0, x1, y1)).resize(((x1 - x0) * 4, (y1 - y0) * 4), Image.Resampling.NEAREST)
-    c2 = rust_img.crop((x0, y0, x1, y1)).resize(((x1 - x0) * 4, (y1 - y0) * 4), Image.Resampling.NEAREST)
-    canvas = Image.new("RGB", (c1.width * 2 + 8, c1.height), (240, 240, 240))
-    canvas.paste(c1, (0, 0))
-    canvas.paste(c2, (c1.width + 8, 0))
-    canvas.save(out_path)
-
-
 def _load_timing(case_dir: pathlib.Path) -> dict[str, Any]:
     tp = case_dir / "timing.json"
     return json.loads(tp.read_text(encoding="utf-8")) if tp.is_file() else {}
@@ -122,6 +113,7 @@ def evaluate_case(
     ref_reg = json.loads((ref_case / "ref_regions.json").read_text(encoding="utf-8"))
     rust_reg = json.loads((rust_case / "regions.json").read_text(encoding="utf-8"))
     ious, box_cers, total_edits, total_chars = [], [], 0, 0
+    exact_hits = 0  # 整框文本与参考一字不差的框数
     # 同一个预测框只能命中一个参考框，按重叠率从高到低分配。
     edges = sorted(((box_iou(rr["bbox"], ru["bbox"]), i, j)
                     for i, rr in enumerate(ref_reg) for j, ru in enumerate(rust_reg)), reverse=True)
@@ -139,6 +131,7 @@ def evaluate_case(
             total_edits += edits
             total_chars += len(gt)
             box_cers.append(edits / max(len(gt), 1))
+            exact_hits += best_txt == gt
 
     ref_n, rust_n = len(ref_reg), len(rust_reg)
     count_match_rate = 1.0 if (ref_n == 0 and rust_n == 0) else max(0.0, 1.0 - abs(ref_n - rust_n) / max(ref_n, rust_n, 1))
@@ -158,10 +151,21 @@ def evaluate_case(
             inpaint_ok = inp["psnr_mask"] >= 35.0 and inp["ssim_mask"] >= 0.97 and inp["outside_changed_px"] == 0
             if not inpaint_ok:
                 inpaint_note = f"掩膜区指标未达标 (psnr_mask={inp['psnr_mask']}, ssim_mask={inp['ssim_mask']}, outside_changed_px={inp['outside_changed_px']})"
-            if ref_reg:
-                save_edge_compare(img_ref, img_rust, ref_reg[0]["bbox"], out_dir / f"edge_compare_{ref_case.name}.png")
+            # 对比图按该页两侧全部掩膜的外接框裁剪：多框页也能看到每一处被擦除的文字，
+            # Rust 侧多检出来的框同样被擦掉，也算在内
+            whole = masks_union_bbox([r["bbox"] for r in ref_reg], [r["bbox"] for r in rust_reg])
+            if whole:
+                save_edge_compare(img_ref, img_rust, whole, out_dir / f"edge_compare_{ref_case.name}.png")
     elif require_clean and not has_clean:
         inpaint_note = "Rust 侧缺少擦除结果 clean.png" if ref_has_clean else "参考数据缺少 ref_clean.png"
+
+    pre_diff, pre_note = compare_preprocess(ref_case, rust_case)
+    # 只要有一侧导出了输入张量，就必须比对成功且不超过该检测器的门槛；长图页两侧都不导出，不受此项约束
+    pre_limit = next((MAX_ABS_DIFF[kind] for kind, name in PREPROCESS_FILES.items()
+                      if (ref_case / name).is_file() or (rust_case / name).is_file()), None)
+    preprocess_ok = pre_limit is None or (pre_diff is not None and pre_diff <= pre_limit)
+    if not preprocess_ok and not pre_note:
+        pre_note = f"检测输入张量最大绝对差 {pre_diff} 超过门槛 {pre_limit}"
 
     # 检测参考必须是独立的 PyTorch 实现；ONNX Runtime 跑同一份 ONNX 只能算自比对，缺省不予验收
     t_rust, t_ref = _load_timing(rust_case), _load_timing(ref_case)
@@ -189,12 +193,16 @@ def evaluate_case(
         and (not require_clean or (ref_has_clean and rust_has_clean))
         and ((not ref_has_clean) or rust_has_clean)
         and ((not has_clean) or inpaint_ok)
+        and preprocess_ok
     )
     return {
         "case": ref_case.name, "complete": complete, "ref_count": ref_n, "rust_count": rust_n,
         "count_match_rate": round(count_match_rate, 4), "mean_iou": round(mean_iou, 4),
         "cer_diff": round(char_cer, 4), "cer_box_mean": round(box_cer_mean, 4),
         "ocr_edits": total_edits, "ocr_chars": total_chars,
+        "ocr_exact": exact_hits, "ocr_boxes": len(box_cers),
+        "exact_match_ratio": round(exact_hits / len(box_cers), 4) if box_cers else None,
+        "preprocess_max_abs_diff": pre_diff, "preprocess_note": pre_note, "preprocess_ok": preprocess_ok,
         **inp, "rust_ms": t_rust.get("total_ms"), "ref_ms": t_ref.get("total_ms"),
         "detector_reference_backend": ref_backend, "independent_detector_reference": ref_backend == "pytorch",
         "inpaint_ok": inpaint_ok, "inpaint_note": inpaint_note, "reference_note": reference_note, "passed": passed,
@@ -221,7 +229,9 @@ def main() -> None:
             cases.append({
                 "case": rc.name, "ref_count": 0, "rust_count": 0, "count_match_rate": 0.0,
                 "mean_iou": 0.0, "cer_diff": 1.0, "cer_box_mean": 1.0, "ocr_edits": 0,
-                "ocr_chars": 0, "psnr": 0.0, "ssim": 0.0, "psnr_mask": 0.0, "ssim_mask": 0.0,
+                "ocr_chars": 0, "ocr_exact": 0, "ocr_boxes": 0, "exact_match_ratio": 0.0,
+                "psnr": 0.0, "ssim": 0.0, "psnr_mask": 0.0, "ssim_mask": 0.0,
+                "preprocess_max_abs_diff": None, "preprocess_note": "Rust 侧没有输出", "preprocess_ok": False,
                 "outside_changed_px": 0, "rust_ms": None, "ref_ms": None, "passed": False,
                 "missing_rust_output": True,
             })
@@ -234,6 +244,11 @@ def main() -> None:
     tot_edits = sum(c["ocr_edits"] for c in cases)
     tot_chars = sum(c["ocr_chars"] for c in cases)
     dataset_cer = tot_edits / tot_chars if tot_chars else None
+    tot_exact, tot_boxes = sum(c["ocr_exact"] for c in cases), sum(c["ocr_boxes"] for c in cases)
+    exact_match_ratio = tot_exact / tot_boxes if tot_boxes else None
+    # 两侧都导出了检测输入张量的用例才参与比较；差值超过该检测器门槛的页已在 evaluate_case 里判为不通过
+    pre_diffs = [c["preprocess_max_abs_diff"] for c in cases if c["preprocess_max_abs_diff"] is not None]
+    preprocess_max_abs_diff = max(pre_diffs) if pre_diffs else None
     min_psnr_m = min((c["psnr_mask"] for c in cases if c["psnr_mask"] > 0), default=0.0)
     min_ssim_m = min((c["ssim_mask"] for c in cases if c["ssim_mask"] > 0), default=0.0)
     languages = {}
@@ -253,6 +268,13 @@ def main() -> None:
         "dataset_cer_diff": dataset_cer,
         "total_ocr_edits": tot_edits,
         "total_ref_chars": tot_chars,
+        "total_ocr_exact": tot_exact,
+        "total_ocr_boxes": tot_boxes,
+        "exact_match_ratio": exact_match_ratio,
+        "preprocess_max_abs_diff": preprocess_max_abs_diff,
+        "preprocess_compared_cases": len(pre_diffs),
+        "preprocess_notes": [f"{c['case']}: {c['preprocess_note']}" for c in cases if c["preprocess_note"]],
+        "preprocess_max_abs_diff_limits": MAX_ABS_DIFF,
         "min_psnr_mask": min_psnr_m,
         "min_ssim_mask": min_ssim_m,
         "missing_clean_allowed": args.allow_missing_clean,

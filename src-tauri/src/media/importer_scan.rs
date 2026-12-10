@@ -1,9 +1,6 @@
-use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zip::ZipArchive;
 
@@ -12,10 +9,11 @@ use crate::db::pool::DbManager;
 use crate::db::repo_books::{get_book_summary, NewPageInput};
 use crate::db::repo_chapters::{insert_scanned_chapter, NewChapterInput};
 use crate::error::{AppError, AppResult};
-use crate::media::importer::{
-    collect_images_recursive, import_archive, import_folder, import_images, import_pdf,
-    is_ignored_archive_entry, is_supported_image, normalize_path_str, webtoon_flag,
+use crate::media::import_collect::{
+    archive_pages, collect_folder_images, folder_pages, image_list_pages, image_list_source_uri,
+    list_archive_images, normalize_image_list,
 };
+use crate::media::importer::{import_archive, import_folder, import_images, import_pdf, is_supported_image, normalize_path_str};
 use crate::media::importer_pdf::scan_pdf_source;
 
 fn scan_folder_source(db: &DbManager, folder_path: &Path) -> AppResult<(String, String, Vec<NewPageInput>)> {
@@ -23,38 +21,13 @@ fn scan_folder_source(db: &DbManager, folder_path: &Path) -> AppResult<(String, 
     if !folder_path.is_dir() {
         return Err(AppError::Validation("所选路径不是有效文件夹".to_string()));
     }
-    let norm_root = normalize_path_str(folder_path);
-    let mut files = Vec::new();
-    let mut visited = HashSet::new();
-    if let Ok(canon) = fs::canonicalize(folder_path) {
-        visited.insert(canon);
-    }
-    collect_images_recursive(folder_path, 0, &mut visited, &mut files)?;
+    let files = collect_folder_images(folder_path)?;
     if files.is_empty() {
         return Err(AppError::Validation("文件夹内未找到支持的图片文件".to_string()));
     }
-    files.sort_by(|a, b| natord::compare(&a.to_string_lossy(), &b.to_string_lossy()));
-
-    let canon_root = fs::canonicalize(folder_path)?;
-    let mut pages = Vec::with_capacity(files.len());
-    for (idx, fp) in files.iter().enumerate() {
-        db.paths().check_import_source(fp)?;
-        if !fs::canonicalize(fp)?.starts_with(&canon_root) {
-            return Err(AppError::Validation("图片链接越出导入目录".into()));
-        }
-        let rel = fp.strip_prefix(folder_path).unwrap_or(fp).to_string_lossy().replace('\\', "/");
-        let (w, h) = imagesize::size(fp).map(|d| (d.width as i64, d.height as i64)).unwrap_or((0, 0));
-        pages.push(NewPageInput {
-            id: Uuid::new_v4().to_string(),
-            page_index: idx as i64,
-            rel_path: rel,
-            width: w,
-            height: h,
-            is_webtoon_strip: webtoon_flag(w, h),
-        });
-    }
+    let pages = folder_pages(db, folder_path, &files)?;
     let title = folder_path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "未命名章节".to_string());
-    Ok((title, norm_root, pages))
+    Ok((title, normalize_path_str(folder_path), pages))
 }
 
 fn scan_archive_source(db: &DbManager, archive_path: &Path) -> AppResult<(String, String, String, Vec<NewPageInput>)> {
@@ -66,74 +39,19 @@ fn scan_archive_source(db: &DbManager, archive_path: &Path) -> AppResult<(String
     let stype = if ext == "cbz" { "cbz" } else { "zip" };
 
     let mut archive = ZipArchive::new(File::open(archive_path)?)?;
-    let mut names = Vec::new();
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i)?;
-        if entry.is_dir() { continue; }
-        let name = entry.name().to_string();
-        if !is_ignored_archive_entry(&name) && is_supported_image(Path::new(&name)) {
-            names.push(name);
-        }
-    }
-    if names.is_empty() {
+    let entries = list_archive_images(&mut archive)?;
+    if entries.is_empty() {
         return Err(AppError::Validation("压缩包内未找到支持的图片条目".to_string()));
     }
-    names.sort_by(|a, b| natord::compare(a, b));
-
-    let mut pages = Vec::with_capacity(names.len());
-    for (idx, name) in names.iter().enumerate() {
-        let mut entry = archive.by_name(name)?;
-        let mut head = Vec::with_capacity(entry.size().min(1024 * 64) as usize);
-        let _ = (&mut entry).take(1024 * 64).read_to_end(&mut head);
-        let (w, h) = imagesize::blob_size(&head).map(|d| (d.width as i64, d.height as i64)).unwrap_or((0, 0));
-        pages.push(NewPageInput {
-            id: Uuid::new_v4().to_string(),
-            page_index: idx as i64,
-            rel_path: name.clone(),
-            width: w,
-            height: h,
-            is_webtoon_strip: webtoon_flag(w, h),
-        });
-    }
+    let pages = archive_pages(&mut archive, &entries)?;
     let title = archive_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "未命名压缩包".to_string());
     Ok((stype.to_string(), title, normalize_path_str(archive_path), pages))
 }
 
 fn scan_images_source(db: &DbManager, image_paths: &[PathBuf]) -> AppResult<(String, String, Vec<NewPageInput>)> {
-    let mut valid: Vec<String> = image_paths
-        .iter()
-        .filter(|p| p.is_file() && is_supported_image(p))
-        .map(|p| normalize_path_str(p))
-        .collect();
-    if valid.is_empty() {
-        return Err(AppError::Validation("未选择有效的图片文件".to_string()));
-    }
-    valid.sort_by(|a, b| natord::compare(a, b));
-    valid.dedup();
-
-    let mut hasher = Sha256::new();
-    for p in &valid {
-        hasher.update(p.as_bytes());
-        hasher.update(b"\n");
-    }
-    let digest = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let source_uri = format!("images://{digest}");
-
-    let mut pages = Vec::with_capacity(valid.len());
-    for (idx, abs) in valid.iter().enumerate() {
-        db.paths().check_import_source(Path::new(abs))?;
-        let (w, h) = imagesize::size(abs).map(|d| (d.width as i64, d.height as i64)).unwrap_or((0, 0));
-        pages.push(NewPageInput {
-            id: Uuid::new_v4().to_string(),
-            page_index: idx as i64,
-            rel_path: abs.clone(),
-            width: w,
-            height: h,
-            is_webtoon_strip: webtoon_flag(w, h),
-        });
-    }
-    let title = format!("散图导入 ({} 图)", valid.len());
-    Ok((title, source_uri, pages))
+    let valid = normalize_image_list(image_paths)?;
+    let pages = image_list_pages(db, &valid)?;
+    Ok((format!("散图导入 ({} 图)", valid.len()), image_list_source_uri(&valid), pages))
 }
 
 pub fn import_chapter_to_book(

@@ -1,88 +1,28 @@
-import { useCallback, useRef, useState } from 'react';
-import type { RegionItem } from '@/lib/types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PageHistoryStore, type HistoryKind, type Snapshot } from '@/components/workbench/pageHistoryStore';
 
-export interface Snapshot {
-  regions: RegionItem[];
-  links: { id: string; region_id: string | null }[];
-}
+export type { Snapshot } from '@/components/workbench/pageHistoryStore';
 
-interface PageHistoryEntry {
-  past: Snapshot[];
-  future: Snapshot[];
-}
-
-const MAX_HISTORY_STEPS = 50;
-
-function cloneRegions(list: Snapshot): Snapshot {
-  return typeof structuredClone === 'function'
-    ? structuredClone(list)
-    : (JSON.parse(JSON.stringify(list)) as Snapshot);
-}
-
-/** 按 pageId 隔离的页面级 Undo / Redo 历史栈：支持 peek/commit 两阶段防止写入失败丢历史 */
+/** 按 pageId 隔离的页面级 Undo / Redo 历史栈：支持 peek/commit 两阶段防止写入失败丢历史。
+ *  栈本身在 `PageHistoryStore` 里，与界面框架无关 */
 export function usePageHistory() {
-  const mapRef = useRef<Map<string, PageHistoryEntry>>(new Map());
+  const storeRef = useRef<PageHistoryStore | null>(null);
+  if (storeRef.current === null) storeRef.current = new PageHistoryStore();
+  const store = storeRef.current;
   const [, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
-
-  const pushHistory = useCallback((pageId: string, prevRegions: Snapshot) => {
-    const entry = mapRef.current.get(pageId) ?? { past: [], future: [] };
-    entry.past.push(cloneRegions(prevRegions));
-    if (entry.past.length > MAX_HISTORY_STEPS) entry.past.shift();
-    entry.future = [];
-    mapRef.current.set(pageId, entry);
-    bump();
-  }, [bump]);
-
-  const peekUndo = useCallback((pageId: string): Snapshot | null => {
-    const entry = mapRef.current.get(pageId);
-    if (!entry || entry.past.length === 0) return null;
-    return cloneRegions(entry.past[entry.past.length - 1]);
-  }, []);
-
-  const commitUndo = useCallback((pageId: string, currentRegions: Snapshot) => {
-    const entry = mapRef.current.get(pageId);
-    if (!entry || entry.past.length === 0) return;
-    entry.past.pop();
-    entry.future.push(cloneRegions(currentRegions));
-    bump();
-  }, [bump]);
-
-  const peekRedo = useCallback((pageId: string): Snapshot | null => {
-    const entry = mapRef.current.get(pageId);
-    if (!entry || entry.future.length === 0) return null;
-    return cloneRegions(entry.future[entry.future.length - 1]);
-  }, []);
-
-  const commitRedo = useCallback((pageId: string, currentRegions: Snapshot) => {
-    const entry = mapRef.current.get(pageId);
-    if (!entry || entry.future.length === 0) return;
-    entry.future.pop();
-    entry.past.push(cloneRegions(currentRegions));
-    bump();
-  }, [bump]);
-
-  const canUndo = useCallback((pageId: string | null): boolean => {
-    return Boolean(pageId && (mapRef.current.get(pageId)?.past.length ?? 0) > 0);
-  }, []);
-
-  const canRedo = useCallback((pageId: string | null): boolean => {
-    return Boolean(pageId && (mapRef.current.get(pageId)?.future.length ?? 0) > 0);
-  }, []);
-
-  const clearHistory = useCallback((pageId: string) => {
-    if (mapRef.current.delete(pageId)) bump();
-  }, [bump]);
-
-  const clearAll = useCallback(() => {
-    if (mapRef.current.size > 0) {
-      mapRef.current.clear();
-      bump();
-    }
-  }, [bump]);
-
-  return {
-    pushHistory, peekUndo, commitUndo, peekRedo, commitRedo,
-    canUndo, canRedo, clearHistory, clearAll,
-  };
+  useEffect(() => store.subscribe(bump), [store, bump]);
+  return useMemo(() => ({
+    pushHistory: (pageId: string, prevRegions: Snapshot, kind: HistoryKind = 'edit') => store.push(pageId, prevRegions, kind),
+    peekUndo: (pageId: string) => store.peekUndo(pageId),
+    peekUndoKind: (pageId: string) => store.peekUndoKind(pageId),
+    commitUndo: (pageId: string, currentRegions: Snapshot) => store.commitUndo(pageId, currentRegions),
+    peekRedo: (pageId: string) => store.peekRedo(pageId),
+    commitRedo: (pageId: string, currentRegions: Snapshot) => store.commitRedo(pageId, currentRegions),
+    canUndo: (pageId: string | null) => store.canUndo(pageId),
+    canRedo: (pageId: string | null) => store.canRedo(pageId),
+    clearHistory: (pageId: string) => store.clear(pageId),
+    clearExcept: (keepPageId: string | null) => store.clearExcept(keepPageId),
+    clearAll: () => store.clearAll(),
+  }), [store]);
 }

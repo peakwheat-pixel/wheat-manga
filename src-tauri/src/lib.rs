@@ -78,6 +78,8 @@ mod tests_vram_reclaim;
 mod tests_p0_typeset_auto;
 #[cfg(test)]
 mod tests_workbench_enhancements;
+#[cfg(test)]
+mod tests_audit_fixes;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -155,6 +157,7 @@ pub fn run() {
         pipeline_lock_holder: Arc::new(RwLock::new(None)),
         export_manager: Arc::new(export::ExportManager::new()),
     };
+    let export_manager_bg = app_state.export_manager.clone();
 
     let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -168,8 +171,8 @@ pub fn run() {
                     }
                 }
             });
-            // 每 30 秒检查一次视觉推理空闲时长，按设置自动释放显存并通知本机回环服务卸载
-            ai::idle_reaper::spawn_idle_reaper(db_bg, engine_hub, pipeline_lock);
+            // 每 30 秒巡检一次：回收被遗弃的导出会话；按视觉推理闲置时长自动释放显存并通知本机回环服务卸载
+            ai::idle_reaper::spawn_idle_reaper(db_bg, engine_hub, pipeline_lock, export_manager_bg);
             Ok(())
         })
         .register_uri_scheme_protocol("nm", media::protocol::handle_nm_protocol)
@@ -229,6 +232,7 @@ pub fn run() {
             commands::pipeline::retranslate_region,
             commands::pipeline::get_vram_status,
             commands::pipeline::apply_typeset_settings,
+            commands::pipeline::count_typeset_targets,
             commands::pipeline::release_vram,
             commands::pipeline::restore_clean_brush,
             commands::pipeline::inpaint_clean_brush,
@@ -257,9 +261,10 @@ pub fn run() {
             commands::export::cancel_export_session,
             commands::export::save_http_plugin_secret,
             commands::export::delete_http_plugin_secret,
+            commands::export::pick_export_target,
             commands::export::write_exported_file_bytes,
             commands::export::write_exported_text_file,
-            commands::export::read_import_text_file,
+            commands::export::pick_import_text_file,
         ])
         .build(tauri::generate_context!())
     {

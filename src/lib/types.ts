@@ -156,6 +156,8 @@ export interface AppInfo {
 
 export interface FontItem {
   name: string;
+  /** 列表显示名（族名加子族名，同一族名的多个字重靠它区分）；旧版本后端没有这个字段 */
+  display_name?: string;
   filename: string;
   path: string;
   format: string;

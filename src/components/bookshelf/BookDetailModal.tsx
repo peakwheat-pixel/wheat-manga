@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   ArrowDown, ArrowUp, BookOpen, Check, Download, FileArchive, FileText,
@@ -6,7 +6,9 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input } from '@/components/ui/Input';
+import { createLatestRunner } from '@/lib/latestRequest';
 import { api, nmBookCoverUrl } from '@/lib/tauri';
 import type { BookSummary, ChapterSummary } from '@/lib/types';
 
@@ -31,6 +33,9 @@ export function BookDetailModal({
   const [newTitle, setNewTitle] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<ChapterSummary | null>(null);
+  const [coverFailed, setCoverFailed] = useState(false);
+  const runLatestChapters = useMemo(() => createLatestRunner(), []);
 
   useEffect(() => {
     const el = ref.current;
@@ -39,17 +44,19 @@ export function BookDetailModal({
     if (!book && el.open) el.close();
   }, [book]);
 
+  // 只认最新一次请求的结果：快速切换书籍时，先发后至的旧书章节列表不会覆盖当前书
   const loadChapters = async (bid: string) => {
-    try {
-      setChapters(await api.listBookChapters(bid));
-    } catch (err) {
-      onNotify('error', String(err));
-    }
+    const result = await runLatestChapters(() => api.listBookChapters(bid));
+    if (!result) return;
+    if (result.ok) setChapters(result.value);
+    else onNotify('error', String(result.error));
   };
 
   useEffect(() => {
     setAdding(false);
     setRenamingId(null);
+    setCoverFailed(false);
+    setPendingDelete(null);
     if (book) void loadChapters(book.id);
     else setChapters([]);
   }, [book?.id, book?.page_count, book?.chapter_count]);
@@ -123,14 +130,16 @@ export function BookDetailModal({
     }
   };
 
-  const handleDeleteChapter = async (ch: ChapterSummary) => {
-    if (!book) return;
+  const handleDeleteChapter = async () => {
+    const ch = pendingDelete;
+    setPendingDelete(null);
+    if (!book || !ch) return;
     setBusy(true);
     try {
       await api.deleteChapter(ch.id);
       await loadChapters(book.id);
       await onRefreshBooks();
-      onNotify('info', `已移除章节「${ch.title}」（磁盘原文件未受影响）`);
+      onNotify('info', `已删除章节「${ch.title}」（磁盘原文件未受影响）`);
     } catch (err) {
       onNotify('error', String(err));
     } finally {
@@ -158,10 +167,12 @@ export function BookDetailModal({
       <div className="max-h-[78vh] space-y-5 overflow-y-auto p-5 text-xs">
         <div className="flex flex-col gap-4 sm:flex-row">
           <div className="h-40 w-28 shrink-0 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]">
-            {book.cover_page_id ? (
-              <img src={nmBookCoverUrl(book.id)} alt={book.title} className="h-full w-full object-cover" />
+            {book.cover_page_id && !coverFailed ? (
+              <img src={nmBookCoverUrl(book.id)} alt={book.title} className="h-full w-full object-cover" onError={() => setCoverFailed(true)} />
             ) : (
-              <div className="flex h-full items-center justify-center text-[var(--ink-muted)]">暂无封面</div>
+              <div className="flex h-full flex-col items-center justify-center gap-1 text-[var(--ink-muted)]">
+                {book.cover_page_id ? <><Layers className="h-6 w-6 opacity-60" /><span>封面加载失败</span></> : '暂无封面'}
+              </div>
             )}
           </div>
           <div className="flex flex-1 flex-col justify-between gap-2">
@@ -250,7 +261,7 @@ export function BookDetailModal({
                     <Button size="icon" variant="ghost" disabled={busy} onClick={() => { setRenamingId(ch.id); setRenameText(ch.title); }} title="重命名"><Pencil className="h-3.5 w-3.5" /></Button>
                     <Button size="icon" variant="ghost" disabled={busy || idx === 0} onClick={() => void handleMove(idx, -1)} title="上移"><ArrowUp className="h-3.5 w-3.5" /></Button>
                     <Button size="icon" variant="ghost" disabled={busy || idx === chapters.length - 1} onClick={() => void handleMove(idx, 1)} title="下移"><ArrowDown className="h-3.5 w-3.5" /></Button>
-                    <Button size="icon" variant="ghost" disabled={busy} onClick={() => void handleDeleteChapter(ch)} title="移除章节"><Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" /></Button>
+                    <Button size="icon" variant="ghost" disabled={busy} onClick={() => setPendingDelete(ch)} title="删除章节"><Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" /></Button>
                   </div>
                 </div>
               ))}
@@ -258,6 +269,15 @@ export function BookDetailModal({
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="删除章节"
+        description={pendingDelete ? `将删除章节「${pendingDelete.title}」共 ${pendingDelete.page_count} 页的译文、排版与擦除底图，磁盘原文件不受影响，此操作不可撤销。` : ''}
+        confirmLabel="删除"
+        destructive
+        onConfirm={() => void handleDeleteChapter()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </dialog>
   );
 }

@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
+use crate::export::replace::safe_replace_file;
 
 fn norm_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
@@ -243,34 +244,6 @@ pub fn commit_export_file(db: &DbManager, tmp_path: &Path, dest: &Path) -> AppRe
         return Err(err);
     }
     safe_replace_file(tmp_path, dest)
-}
-
-/// 安全替换目标文件：若目标已存在则先备份原文件，重命名失败时自动回滚并清理临时文件
-pub fn safe_replace_file(tmp_path: &Path, dest: &Path) -> AppResult<()> {
-    let backup_path = if dest.exists() {
-        let fname = dest.file_name().and_then(|s| s.to_str()).unwrap_or("export");
-        let bak = dest.with_file_name(format!(".{fname}.nmv2-bak-{}", Uuid::new_v4()));
-        if let Err(err) = fs::rename(dest, &bak) {
-            let _ = fs::remove_file(tmp_path);
-            return Err(AppError::Io(err));
-        }
-        Some(bak)
-    } else {
-        None
-    };
-
-    if let Err(err) = fs::rename(tmp_path, dest) {
-        if let Some(bak) = backup_path {
-            let _ = fs::rename(&bak, dest);
-        }
-        let _ = fs::remove_file(tmp_path);
-        return Err(AppError::Io(err));
-    }
-
-    if let Some(bak) = backup_path {
-        let _ = fs::remove_file(bak);
-    }
-    Ok(())
 }
 
 /// 仅在持有数据目录独占锁的启动阶段调用。绝不扫描系统临时目录。

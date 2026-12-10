@@ -7,9 +7,7 @@ use reqwest::Client;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::registry::ModelPluginInfo;
 use crate::ai::traits::InpaintStrategy;
-use crate::ai::translate::{
-    translate_page_bubbles, LlmEndpointConfig, TranslateBubbleInput, TranslatePageContext,
-};
+use crate::ai::translate::{LlmEndpointConfig, TranslateBubbleInput, TranslatePageContext};
 use crate::db::models::{BookSummary, PageItem, PromptTemplateItem};
 use crate::db::models_pipeline::{GlossaryTermItem, RegionItem};
 use crate::db::repo_regions::{
@@ -19,12 +17,13 @@ use crate::db::repo_regions::{
 use crate::db::{repo_regions, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::media::reader::read_page_raw;
+use crate::pipeline::cancel_scope;
 use crate::pipeline::mask_utils::{decode_rgb_image, run_page_inpaint_filtered, PageInpaintJob};
 use crate::pipeline::page_stages::{run_detect_and_ocr, run_detect_only, run_ocr_stage};
 pub use crate::pipeline::page_stages::OnlyBranch;
+use crate::pipeline::page_translate::request_page_translation;
 use super::retry;
 use super::step_progress::{elapsed_ms_since, report_step};
-use crate::pipeline::vlm_overlay::{render_numbered_boxes, VlmBoxLabel};
 
 #[derive(Clone, Copy)]
 pub enum TranslationSource<'a> {
@@ -60,6 +59,9 @@ pub async fn run_single_page(
     if page.page_locked {
         let existing = retry::load(db, &page.id).await?;
         return Ok(existing.into_iter().map(|r| r.source_text).filter(|s| !s.is_empty()).collect());
+    }
+    if let Some(e) = cancel_scope::check_canceled() {
+        return Err(e);
     }
 
     if cfg.only_branch == Some(OnlyBranch::Retypeset) {
@@ -183,25 +185,7 @@ pub async fn run_single_page(
             return res;
         }
         retry::set_flags(db, to_trans.iter().map(|b| b.id.clone()).collect(), &["translation_pending"], true).await?;
-        let result = async {
-            let loaded;
-            let (llm, template) = match cfg.translation {
-                TranslationSource::Resolved(llm, template) => (llm, template),
-                TranslationSource::Stored { provider_id, template_id } => {
-                    let (db, provider, template) = (db.clone(), provider_id.map(str::to_owned), template_id.map(str::to_owned));
-                    loaded = tokio::task::spawn_blocking(move || -> AppResult<_> {
-                        Ok((super::region_ops::resolve_llm_config(&db, provider.as_deref())?, super::region_ops::resolve_template(&db, template.as_deref())?))
-                    }).await.map_err(|e| AppError::Channel(e.to_string()))??;
-                    (&loaded.0, &loaded.1)
-                }
-            };
-            let vlm_img = llm.vlm_enabled.then(|| {
-                let labels: Vec<VlmBoxLabel> = target_regions.iter().enumerate()
-                    .map(|(index, r)| VlmBoxLabel { index, bbox: [r.bbox_x as f32, r.bbox_y as f32, r.bbox_w as f32, r.bbox_h as f32] }).collect();
-                render_numbered_boxes(&raw_rgb, &labels)
-            }).flatten();
-            translate_page_bubbles(cfg.client, llm, template, cfg.glossary, context_window, &to_trans, vlm_img.as_ref()).await
-        }.await;
+        let result = request_page_translation(db, cfg, &raw_rgb, &target_regions, &to_trans, context_window).await;
         match result {
             Ok(parsed) => {
                 let (pairs, missing_cnt) = (parsed.translations.into_iter().collect::<Vec<(String, String)>>(), parsed.missing_indices.len());
@@ -221,6 +205,11 @@ pub async fn run_single_page(
                 res
             }
             Err(e) => {
+                if cancel_scope::is_cancel_error(&e) {
+                    // 用户点了停止：在途请求已被丢弃，译文状态保持原样，不算失败
+                    report_step("translate", "canceled", Some(elapsed_ms_since(tr_started)), Some(&page.id), "已取消");
+                    return Err(e);
+                }
                 let (msg, db_c, pid) = (format!("翻译失败: {e}"), db.clone(), page.id.clone());
                 crate::logging::log_error("pipeline", "translate", &msg, serde_json::json!({ "book_id": cfg.book.id, "page_id": page.id, "page_index": page.page_index + 1 }));
                 report_step("translate", "failed", Some(elapsed_ms_since(tr_started)), Some(&page.id), &msg);
@@ -233,6 +222,9 @@ pub async fn run_single_page(
     let inpaint_fut = async {
         if !run_inpaint {
             return Ok::<(), AppError>(());
+        }
+        if let Some(e) = cancel_scope::check_canceled() {
+            return Err(e);
         }
         let inp_started = Instant::now();
         report_step("inpaint", "started", None, Some(&page.id), "文字修复");

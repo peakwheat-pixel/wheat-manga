@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/Input';
 import { rasterizePageToBytes } from '@/lib/pageRasterizer';
 import { api } from '@/lib/tauri';
 import { parseTypesetPolicy } from '@/lib/typesetPolicy';
+import { setExporting as markExporting } from '@/lib/workbenchActivity';
 import type { BookSummary, ExportFormat, ExportImageFormat, FontItem } from '@/lib/types';
 
 interface ExportBookModalProps {
@@ -63,6 +64,13 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     }
   }, [open]);
 
+  // 弹窗被卸载（页面重载、被切走）时取消还没结束的会话：后端的导出锁随会话释放，不会一直占着
+  useEffect(() => () => {
+    cancelFlagRef.current = true;
+    const sid = sessionIdRef.current;
+    if (sid) void api.cancelExportSession(sid).catch(() => undefined);
+  }, []);
+
   const handleClose = () => {
     const dlg = dialogRef.current;
     if (dlg) dlg.returnValue = '';
@@ -96,6 +104,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     if (!picked || !dialogRef.current?.open) return;
 
     setExporting(true);
+    markExporting(true);
     cancelFlagRef.current = false;
     let sessionId: string | null = null;
     try {
@@ -166,6 +175,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     } finally {
       sessionIdRef.current = null;
       setExporting(false);
+      markExporting(false);
       setProgress(null);
     }
   };

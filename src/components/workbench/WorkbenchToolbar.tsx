@@ -44,6 +44,8 @@ interface WorkbenchToolbarProps {
   canUndo: boolean;
   canRedo: boolean;
   selectedCount: number;
+  /** 多选里含加锁框：透传给编辑栏的合并按钮做禁用 */
+  selectionHasLock?: boolean;
   onToolModeChange: (mode: WorkbenchToolMode) => void;
   onBrushRadiusChange: (radius: number) => void;
   onUndo: () => void;
@@ -92,7 +94,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
     title, isQuickWorkspace = false, progressText, progressBoard, pages, vramStatus, templates, providers,
     templateId, providerId, pipelineMode, pageRangeText, pageRangeError,
     hasActivePage, pageIndex, pageCount, regionCount, pageLocked, running, toolMode,
-    brushRadiusNorm, canUndo, canRedo, selectedCount, onToolModeChange, onBrushRadiusChange,
+    brushRadiusNorm, canUndo, canRedo, selectedCount, selectionHasLock, onToolModeChange, onBrushRadiusChange,
     onUndo, onRedo, onMergeSelected, onTogglePageLock, onPrevPage, onNextPage,
     onPrevRegion, onNextRegion, onOpenShortcuts, onTemplateChange, onProviderChange,
     onPipelineModeChange, onPageRangeChange, onRunBook, onRunPage, onRetryFailed,
@@ -231,6 +233,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           canUndo={canUndo}
           canRedo={canRedo}
           selectedCount={selectedCount}
+          selectionHasLock={selectionHasLock}
           onToolModeChange={onToolModeChange}
           onBrushRadiusChange={onBrushRadiusChange}
           onUndo={onUndo}

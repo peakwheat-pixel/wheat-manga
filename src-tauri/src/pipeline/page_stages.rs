@@ -61,14 +61,27 @@ async fn fail_stage(
     let st = stage.to_string();
     let msg = err.to_string();
     crate::logging::log_error("pipeline", stage, &msg, serde_json::json!({ "page_id": page_id, "preserve_inpaint": preserve_inpaint }));
-    let _ = tokio::task::spawn_blocking(move || {
+    let write_error = match tokio::task::spawn_blocking(move || {
         if preserve_inpaint && st == "ocr" {
             mark_partial_ocr_failure(&db_c, pid, msg)
         } else {
             mark_page_failed(&db_c, pid, st, msg)
         }
     })
-    .await;
+    .await
+    {
+        Ok(Ok(_)) => None,
+        Ok(Err(e)) => Some(e.to_string()),
+        Err(je) => Some(format!("任务异常退出: {je}")),
+    };
+    if let Some(write_error) = write_error {
+        crate::logging::log_error(
+            "pipeline",
+            "fail_state_write",
+            "页面失败状态未能写入，页面可能停留在中间状态",
+            serde_json::json!({ "page_id": page_id, "stage": stage, "error": write_error }),
+        );
+    }
     err
 }
 

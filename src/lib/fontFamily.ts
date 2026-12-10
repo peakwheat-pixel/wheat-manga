@@ -55,6 +55,11 @@ export function systemFontCssFamily(font: Pick<FontItem, 'name'>): string {
   return WINDOWS_FONT_FILE_TO_FAMILY[key] ?? font.name;
 }
 
+/** 字体在列表里的显示名：带子族名（字重），同一族名的多个字重才分得开；后端没给显示名时退回族名 */
+export function fontDisplayName(font: Pick<FontItem, 'name'> & Partial<Pick<FontItem, 'display_name'>>): string {
+  return font.display_name?.trim() || font.name;
+}
+
 export function findMatchingCustomFont(target: string | null | undefined, fonts: FontItem[]): FontItem | undefined {
   const raw = target?.trim();
   if (!raw) return undefined;

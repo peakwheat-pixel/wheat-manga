@@ -18,20 +18,25 @@ interface WorkbenchTranslationAdvancedProps {
   onChangeBoxPaddingPx: (val: number) => void;
   onResetBoxPaddingPx: () => void;
   onUpdateBookOptions?: (languageHint: LanguageHint, sfxPolicy: SfxPolicy) => void;
+  /** 透传给字体选择器：外置字体加载失败时提示 */
+  onNotify?: (kind: 'info' | 'error', text: string) => void;
 }
 
 export function WorkbenchTranslationAdvanced(props: WorkbenchTranslationAdvancedProps) {
   const {
     activeBook, fonts, typesetPolicy, settingsMap, disabled,
     onUpdateSetting, onChangeFontSizeOffset, onResetFontSizeOffset,
-    onChangeBoxPaddingPx, onResetBoxPaddingPx, onUpdateBookOptions,
+    onChangeBoxPaddingPx, onResetBoxPaddingPx, onUpdateBookOptions, onNotify,
   } = props;
 
   const [advFontsOpen, setAdvFontsOpen] = useState(false);
   const [pipeOpen, setPipeOpen] = useState(false);
 
-  const detectorConf = Number(settingsMap['detector.conf_threshold'] ?? 0.28);
-  const dilateOffset = Number(settingsMap['inpaint.mask_dilate_offset'] ?? 0);
+  // 库里存了非数值时回退默认值，否则滑块显示 NaN
+  const confRaw = Number(settingsMap['detector.conf_threshold'] ?? 0.28);
+  const detectorConf = Number.isFinite(confRaw) ? confRaw : 0.28;
+  const dilateRaw = Number(settingsMap['inpaint.mask_dilate_offset'] ?? 0);
+  const dilateOffset = Number.isFinite(dilateRaw) ? dilateRaw : 0;
   const autoExtractGlossary = settingsMap['glossary.auto_extract_on_book_run'] === undefined
     ? true
     : Boolean(settingsMap['glossary.auto_extract_on_book_run']);
@@ -76,6 +81,7 @@ export function WorkbenchTranslationAdvanced(props: WorkbenchTranslationAdvanced
                 alignRight
                 emptyLabel="跟随对白主字体（或自动宋/楷）"
                 onChange={(v) => onUpdateSetting('typeset.narration_font_family', v ?? '')}
+                onNotify={onNotify}
               />
             </div>
 
@@ -87,6 +93,7 @@ export function WorkbenchTranslationAdvanced(props: WorkbenchTranslationAdvanced
                 alignRight
                 emptyLabel="跟随对白主字体（或自动粗/手写）"
                 onChange={(v) => onUpdateSetting('typeset.sfx_font_family', v ?? '')}
+                onNotify={onNotify}
               />
             </div>
 
@@ -176,6 +183,7 @@ export function WorkbenchTranslationAdvanced(props: WorkbenchTranslationAdvanced
                 onChange={(e) => onUpdateSetting('detector.conf_threshold', Number(Number(e.target.value).toFixed(2)))}
                 className="mt-1 h-1.5 w-full cursor-pointer accent-[var(--accent)]"
               />
+              <p className="mt-1 text-[11px] text-[var(--ink-muted)]">仅对主力模型生效；备选检测器以它自己 model.json 里的阈值为准。</p>
             </div>
 
             <div>

@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 use zip::ZipArchive;
 
 use crate::ai::http_plugin::{HttpInpaintPlugin, HttpUpscalePlugin};
-use crate::ai::registry::scan_models_dir;
+use crate::ai::registry::scan_models_dir_with;
 use crate::ai::traits::{ImageBuffer, InpaintEngine, MaskBuffer, UpscaleEngine};
 use crate::db::models::ReadingStateItem;
 use crate::db::models_workbench::CreateRegionInput;
@@ -174,12 +174,14 @@ fn test_phase4_http_plugin_manifest_and_mock_e2e() {
         "arch": "http_generative", "defaults": { "endpoint": ep }
     }).to_string()).unwrap();
 
-    let scanned = scan_models_dir(&models_dir).unwrap();
+    // 目录里有 http_plugin 插件：凭据探测注入「没有存过凭据」，不读真实的凭据管理器
+    let scanned = scan_models_dir_with(&models_dir, Some(&|_, _, _| false)).unwrap();
     assert_eq!(scanned.len(), 2);
     assert!(scanned.iter().all(|m| m.weights_ready));
 
-    let up_plugin = HttpUpscalePlugin::from_plugin(scanned.iter().find(|m| m.id == "http-up").unwrap()).unwrap();
-    let inp_plugin = HttpInpaintPlugin::from_plugin(scanned.iter().find(|m| m.id == "http-gen").unwrap()).unwrap();
+    // 发请求时的凭据读取同样用注入的：注入「没有存过凭据」，不读真实的凭据管理器
+    let up_plugin = HttpUpscalePlugin::from_plugin_with(scanned.iter().find(|m| m.id == "http-up").unwrap(), crate::tests::no_record).unwrap();
+    let inp_plugin = HttpInpaintPlugin::from_plugin_with(scanned.iter().find(|m| m.id == "http-gen").unwrap(), crate::tests::no_record).unwrap();
     let src_img = ImageBuffer { width: 4, height: 4, rgb: vec![0; 4 * 4 * 3] };
     let up_res = up_plugin.upscale(&src_img, 2).unwrap();
     assert_eq!((up_res.width, up_res.height, &up_res.rgb[0..3]), (8, 8, &[12_u8, 34, 56][..]));

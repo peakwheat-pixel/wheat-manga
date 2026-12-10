@@ -152,6 +152,11 @@ fn test_shrink_host_memory_trim_mempool_and_resolve_loopback_target() {
     assert_eq!(local, Some(("http://127.0.0.1:8080".to_string(), Some("Qwen4-35B-A3B".to_string()))));
     assert_eq!(resolve_loopback_target(&db, Some("cloud")), None);
 
+    // 回收函数不返回结果，能观测的是回收之后库照常可用：读连接与单写者线程都没有被回收动作弄坏
     shrink_host_memory(Some(&db));
     trim_cuda_mempool();
+    let one: i64 = db.read(|c| Ok(c.query_row("SELECT 1", [], |r| r.get(0))?)).unwrap();
+    assert_eq!(one, 1, "回收之后读连接照常可用");
+    repo_settings::set_setting(&db, "vram.reclaim.probe".into(), serde_json::json!(1)).unwrap();
+    assert_eq!(repo_settings::get_all_settings(&db).unwrap()["vram.reclaim.probe"], 1, "回收之后单写者线程照常可用");
 }

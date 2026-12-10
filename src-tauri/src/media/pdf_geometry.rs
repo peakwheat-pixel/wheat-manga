@@ -5,6 +5,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, ObjectId, Object};
 
 use crate::error::{AppError, AppResult};
+use crate::media::pdf_budget::MAX_GSTATE_DEPTH;
 
 /// 沿 Parent 链继承查找的层数上限（防环）
 const MAX_INHERIT_DEPTH: usize = 16;
@@ -236,7 +237,14 @@ pub fn verify_page_is_single_full_page_image(
     let mut draws: Vec<(&[u8], Matrix)> = Vec::new();
     for op in &content.operations {
         match op.operator.as_str() {
-            "q" => ctm_stack.push(*ctm_stack.last().unwrap_or(&Matrix::IDENTITY)),
+            "q" => {
+                // 规范只要求阅读器支持 28 层嵌套；深得不正常的内容流也没法再可靠核对整页等价。
+                // 栈底那一层是基准状态，不算嵌套
+                if ctm_stack.len() > MAX_GSTATE_DEPTH {
+                    return Err(reject(page_num, "的图形状态嵌套（q）过深"));
+                }
+                ctm_stack.push(*ctm_stack.last().unwrap_or(&Matrix::IDENTITY));
+            }
             "Q" => {
                 if ctm_stack.len() > 1 {
                     ctm_stack.pop();

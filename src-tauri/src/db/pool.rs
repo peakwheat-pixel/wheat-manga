@@ -34,6 +34,22 @@ pub fn apply_pragmas(conn: &Connection) -> rusqlite::Result<()> {
 
 type WriteTask = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
 
+/// 运行一个写任务并接住其中的 panic：单个闭包 panic 不能拖垮单写者线程，
+/// 转成 AppError 回给调用方并记入 errors.jsonl，线程继续服务后续写入
+fn run_write_task<T>(f: impl FnOnce(&mut Connection) -> AppResult<T>, conn: &mut Connection) -> AppResult<T> {
+    let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(conn))) {
+        Ok(out) => return out,
+        Err(payload) => payload,
+    };
+    let detail = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "未知 panic".to_string());
+    crate::logging::log_error("db", "writer_panic", "数据库写任务发生 panic，已跳过该次写入", serde_json::json!({ "detail": detail }));
+    Err(AppError::Channel(format!("数据库写任务发生 panic，已跳过该次写入: {detail}")))
+}
+
 struct WriterRuntime {
     tx: Option<mpsc::Sender<WriteTask>>,
     handle: Option<JoinHandle<()>>,
@@ -126,7 +142,10 @@ impl DbManager {
                 let _ = ready_tx.send(Ok(()));
 
                 while let Ok(task) = rx.recv() {
-                    task(&mut conn);
+                    // 兜底：任务封装自身 panic 时也不让写者线程退出，否则之后所有写入都会失败直到重启
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(&mut conn))).is_err() {
+                        crate::logging::log_error("db", "writer_task_panic", "写者线程任务 panic，线程已继续运行", serde_json::json!({}));
+                    }
                 }
             })?;
 
@@ -179,8 +198,7 @@ impl DbManager {
 
         let (res_tx, res_rx) = mpsc::channel::<AppResult<T>>();
         let job: WriteTask = Box::new(move |conn| {
-            let out = f(conn);
-            let _ = res_tx.send(out);
+            let _ = res_tx.send(run_write_task(f, conn));
         });
         inner
             .writer
@@ -211,7 +229,7 @@ impl DbManager {
                 .as_ref()
                 .ok_or_else(|| AppError::Validation("数据库正在恢复中，请稍后重试".to_string()))?;
             let job: WriteTask = Box::new(move |conn| {
-                let _ = res_tx.send(f(conn));
+                let _ = res_tx.send(run_write_task(f, conn));
             });
             inner
                 .writer

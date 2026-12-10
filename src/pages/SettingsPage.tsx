@@ -73,7 +73,9 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
         <div className="space-y-4">
           <TypesetDefaultsCard settingsMap={data.settingsMap} fonts={data.fonts} onSetSetting={data.handleSetSetting} />
           <WorkbenchPrefsCard settingsMap={data.settingsMap} onSetSetting={data.handleSetSetting} />
-          <FontsManageCard fontsDir={appInfo?.fonts_dir ?? ''} fonts={data.fonts} onOpenFontsDir={() => void openDir('fonts')} />
+          <FontsManageCard fontsDir={appInfo?.fonts_dir ?? ''} fonts={data.fonts} onOpenFontsDir={() => void openDir('fonts')}
+            onRescanFonts={() => void data.reloadFonts()}
+          />
         </div>
       )}
 
@@ -96,9 +98,11 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
               try {
                 await api.saveHttpPluginSecret(mid, tok, task);
                 data.setModels(await api.scanModels());
+                return true;
                 onNotify('info', `已保存插件 ${mid} 的凭据到 Windows 凭据管理器`);
               } catch (err) {
                 onNotify('error', String(err));
+                return false;
               }
             }}
             onDeleteHttpSecret={async (mid, task) => {
@@ -143,9 +147,11 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
               try {
                 await api.upsertPromptTemplate(input);
                 data.setTemplates(await api.listPromptTemplates());
+                return true;
                 onNotify('info', `已保存模板「${input.name}」`);
               } catch (err) {
                 onNotify('error', String(err));
+                return false;
               }
             }}
             onDeleteTemplate={async (id) => {

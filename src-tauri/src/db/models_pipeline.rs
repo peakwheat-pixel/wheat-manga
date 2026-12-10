@@ -109,3 +109,10 @@ pub struct ApplyTypesetScopeInput {
     #[serde(default)]
     pub override_manual: bool,
 }
+
+/// 一次重排版会改写的范围统计（只读预估，供确认框显示）
+#[derive(Debug, Clone, Serialize)]
+pub struct TypesetTargetCount {
+    pub pages: usize,
+    pub regions: usize,
+}

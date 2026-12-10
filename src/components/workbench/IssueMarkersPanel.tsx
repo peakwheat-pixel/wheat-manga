@@ -26,7 +26,7 @@ interface IssueMarkersPanelProps {
     posX: number | null;
     posY: number | null;
     regionId?: string | null;
-  }) => void;
+  }) => Promise<boolean>;
   onUpdateIssue: (id: string, kind: IssueKind, note: string, state: 'open' | 'resolved') => void;
   onDeleteIssue: (id: string) => void;
   onJumpToIssue: (issue: IssueMarkerItem) => void;
@@ -49,15 +49,18 @@ export function IssueMarkersPanel(props: IssueMarkersPanelProps) {
     return true;
   });
 
-  const submitIssue = () => {
-    onCreateIssue({
+  const submitIssue = async () => {
+    const submitted = note.trim();
+    // 创建成功才清空备注：失败时留着，用户不用重打一遍
+    const ok = await onCreateIssue({
       kind,
-      note: note.trim() || `${KIND_LABELS[kind]}待核查`,
+      note: submitted || `${KIND_LABELS[kind]}待核查`,
       posX: pendingPin ? pendingPin.posX : null,
       posY: pendingPin ? pendingPin.posY : null,
       regionId: pendingPin?.regionId ?? null,
     });
-    setNote('');
+    // 等待保存期间又改过备注的话，保留新输入的内容
+    if (ok) setNote((cur) => (cur.trim() === submitted ? '' : cur));
   };
 
   return (
@@ -84,10 +87,10 @@ export function IssueMarkersPanel(props: IssueMarkersPanelProps) {
             value={note}
             placeholder={pendingPin ? '输入该坐标待修说明...' : '记录整页问题备注...'}
             onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submitIssue(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') void submitIssue(); }}
           />
         </div>
-        <Button size="sm" variant="primary" disabled={!activePageId} onClick={submitIssue} className="w-full">
+        <Button size="sm" variant="primary" disabled={!activePageId} onClick={() => void submitIssue()} className="w-full">
           <MapPin className="h-3.5 w-3.5" />
           {pendingPin ? '确认保存坐标问题' : '添加整页问题标记'}
         </Button>

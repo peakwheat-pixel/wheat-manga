@@ -11,37 +11,6 @@ use crate::export::export_fs::{commit_export_file, validate_export_output_path};
 pub const MAX_QUICK_EXPORT_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_TEXT_EXCHANGE_BYTES: usize = 32 * 1024 * 1024;
 
-/// 解码 HTTP Header 中由前端 `encodeURIComponent` 编码的本地输出路径
-pub fn percent_decode_header_path(raw: &str) -> AppResult<String> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(AppError::Validation("导出路径头部编码不完整".to_string()));
-            }
-            let hi = (bytes[i + 1] as char)
-                .to_digit(16)
-                .ok_or_else(|| AppError::Validation("导出路径头部包含非法转义".to_string()))?;
-            let lo = (bytes[i + 2] as char)
-                .to_digit(16)
-                .ok_or_else(|| AppError::Validation("导出路径头部包含非法转义".to_string()))?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    let decoded = String::from_utf8(out)
-        .map_err(|_| AppError::Validation("导出路径头部不是有效 UTF-8".to_string()))?;
-    if decoded.trim().is_empty() || decoded.contains('\0') {
-        return Err(AppError::Validation("导出路径为空或包含非法空字节".to_string()));
-    }
-    Ok(decoded)
-}
-
 /// 复用 export_fs 来源与数据目录防覆盖校验，安全落盘导出字节（单页 PNG / 校对文本）
 pub fn write_safe_file_bytes(
     db: &DbManager,

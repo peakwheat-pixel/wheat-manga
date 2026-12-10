@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { usePageHistory } from '@/components/workbench/usePageHistory';
-import { usePipelineProgress } from '@/components/workbench/usePipelineProgress';
+import { usePipelineProgress, usePipelineProgressFeed } from '@/components/workbench/usePipelineProgress';
 import { useRegionEdits } from '@/components/workbench/useRegionEdits';
+import { useVramStatus } from '@/components/workbench/useVramStatus';
 import { useWorkbenchConfig } from '@/components/workbench/useWorkbenchConfig';
 import { useWorkbenchIssues } from '@/components/workbench/useWorkbenchIssues';
 import { api } from '@/lib/tauri';
-import { currentActivity, setActivity, useActivity } from '@/lib/workbenchActivity';
-import type { BrushStrokePoint, ChapterSummary, PageItem, PipelineMode, PipelineProgressEvent, RegionItem, VramResidencyStatus } from '@/lib/types';
+import { currentActivity, setActivity, useActivity, whenIdle } from '@/lib/workbenchActivity';
+import type { PageSnapshot } from '@/components/workbench/regionJob';
+import type { BrushStrokePoint, ChapterSummary, PageItem, PipelineMode, RegionItem } from '@/lib/types';
 
 export function useWorkbenchState(
   selectedBookId: string | null,
@@ -24,12 +25,13 @@ export function useWorkbenchState(
   const activity = useActivity();
   const running = activity === 'pipeline';
   const [retry, setRetry] = useState(0);
-  const [progressText, setProgressText] = useState<string | null>(null);
   const [busyRegionId, setBusyRegionId] = useState<string | null>(null);
-  const [vramStatus, setVramStatus] = useState<VramResidencyStatus | null>(null);
+  const { vramStatus, refreshVramStatus } = useVramStatus();
   const progressCtrl = usePipelineProgress();
 
   const lastReloadAtRef = useRef(0);
+  // 流水线开始时当前页的样子；结束时作为一步入栈，之后可以把当前页撤销回流水线之前
+  const pipelineStartRef = useRef<PageSnapshot | null>(null);
   const pagesSeq = useRef(0);
   const activePageIdRef = useRef<string | null>(null);
   const regionsReqSeqRef = useRef(0);
@@ -51,7 +53,8 @@ export function useWorkbenchState(
   const setActivePageIdx = useCallback((idx: number) => {
     void (async () => {
       await flushInspectorRef.current?.();
-      if (currentActivity() === 'saving' || currentActivity() === 'region') return;
+      // 保存或单框任务进行中：等它结束再翻页，不丢弃这次操作（流水线运行中照常可以翻页）
+      if (currentActivity() === 'saving' || currentActivity() === 'region') await whenIdle();
       setLiveRegionOverride(null);
       changePage(idx);
       setRetry((n) => n + 1);
@@ -144,35 +147,25 @@ export function useWorkbenchState(
     },
   });
 
-  const refreshVramStatus = useCallback(async () => {
-    try { setVramStatus(await api.getVramStatus()); } catch { /* 忽略轮询错误 */ }
-  }, []);
-
-  useEffect(() => {
-    void refreshVramStatus();
-    const id = window.setInterval(() => { void refreshVramStatus(); }, 15000);
-    return () => window.clearInterval(id);
-  }, [refreshVramStatus]);
-
-  useEffect(() => {
-    const unlistenPromise = listen<PipelineProgressEvent>('pipeline:progress', (ev) => {
-      setProgressText(ev.payload.message);
+  const progressText = usePipelineProgressFeed(
+    (ev) => {
       progressCtrl.handleEvent(ev.payload);
-      const isEnd = ev.payload.stage === 'finished' || ev.payload.stage === 'canceled';
-      if (selectedBookId && ev.payload.book_id === selectedBookId) {
-        const now = Date.now();
-        if (isEnd || now - lastReloadAtRef.current >= 300) {
-          lastReloadAtRef.current = now;
-          void loadBookPages(selectedBookId);
-          if (isEnd) {
-            history.clearAll();
-            if (activePage) void loadRegions(activePage.id);
-          }
-        }
+      if (!selectedBookId || ev.payload.book_id !== selectedBookId) return;
+      // 不是从本面板发起的流水线：首个事件到达时记下当前页的样子，界面还没刷新，仍是变更前的内容
+      pipelineStartRef.current ??= edits.capturePageSnapshot();
+      const now = Date.now();
+      if (now - lastReloadAtRef.current >= 300) {
+        lastReloadAtRef.current = now; void loadBookPages(selectedBookId);
       }
-    });
-    return () => { void unlistenPromise.then((u) => u()); };
-  }, [selectedBookId, activePage?.id, loadBookPages, loadRegions, history.clearAll, progressCtrl.handleEvent]);
+    },
+    (ev) => {
+      if (!selectedBookId || ev.payload.book_id !== selectedBookId) return;
+      edits.finishBookWideChange(pipelineStartRef.current);
+      pipelineStartRef.current = null;
+      void loadBookPages(selectedBookId);
+      if (activePage) void loadRegions(activePage.id);
+    },
+  );
 
   const runPipeline = async (
     fn: () => Promise<{ succeeded: number; failed: number; skipped: number }>,
@@ -181,11 +174,13 @@ export function useWorkbenchState(
   ) => {
     if (!selectedBookId || currentActivity()) return;
     await flushInspector();
+    pipelineStartRef.current = edits.capturePageSnapshot();
     progressCtrl.beginRun(modeOverride ?? cfg.pipelineMode, totalGuess ?? pages.length);
     setActivity('pipeline');
     try {
       const res = await fn();
-      history.clearAll();
+      edits.finishBookWideChange(pipelineStartRef.current);
+      pipelineStartRef.current = null;
       await loadBookPages(selectedBookId);
       if (activePage) await loadRegions(activePage.id);
       onNotify('info', `流水线结束：成功 ${res.succeeded} 页，失败 ${res.failed} 页，跳过 ${res.skipped} 页`);
@@ -200,6 +195,7 @@ export function useWorkbenchState(
     if (!selectedBookId || currentActivity()) return;
     if (scope === 'page' && !activePage) return;
     await flushInspector();
+    const before = edits.capturePageSnapshot();
     setActivity('saving');
     try {
       const count = await api.applyTypesetSettings({
@@ -207,7 +203,9 @@ export function useWorkbenchState(
         page_id: scope === 'page' ? activePage!.id : null,
         override_manual: overrideManual,
       });
-      history.clearAll();
+      // 应用到整卷会改写全书页面的版本号（其他页的历史作废）；只应用到本页时其他页不受影响
+      if (count > 0 && scope === 'book') edits.finishBookWideChange(before);
+      else if (count > 0) edits.pushExternalHistory(before, 'external');
       await loadBookPages(selectedBookId);
       if (activePage) await loadRegions(activePage.id);
       onNotify('info', `已将当前排版设置应用到 ${count} 个未锁定气泡`);
@@ -219,17 +217,14 @@ export function useWorkbenchState(
     if (idx >= 0) setActivePageIdx(idx);
   }, [pages, setActivePageIdx]);
 
-  const wasPipeline = useRef(running);
   const wasRunning = useRef(running || activity === 'region');
   useEffect(() => {
     if (wasRunning.current && !activity && selectedBookId) {
-      if (wasPipeline.current) history.clearAll();
       void loadBookPages(selectedBookId);
       if (activePage) void loadRegions(activePage.id);
     }
-    wasPipeline.current = running;
     wasRunning.current = running || activity === 'region';
-  }, [activity, running, selectedBookId, activePage?.id, history.clearAll, loadBookPages, loadRegions]);
+  }, [activity, running, selectedBookId, activePage?.id, loadBookPages, loadRegions]);
   const togglePageLockFor = async (page: PageItem) => {
     if (currentActivity()) { onNotify('info', '正在保存上一步修改，请稍后重试'); return; }
     try {
@@ -242,11 +237,13 @@ export function useWorkbenchState(
   const handleCommitBrushStroke = async (points: BrushStrokePoint[], radiusNorm: number) => {
     if (!activePage || currentActivity() || activePage.page_locked) return;
     setActivity('region');
+    const before = edits.capturePageSnapshot();
     try {
       const updated = cfg.toolMode === 'inpaint_brush'
         ? await api.inpaintCleanBrush(activePage.id, points, radiusNorm)
         : await api.restoreCleanBrush(activePage.id, points, radiusNorm);
-      history.clearHistory(activePage.id);
+      // 底图的修改改不回去，但这一步要入栈：此前的精修不会因为用了一次笔刷就失去撤销
+      edits.pushExternalHistory(before, 'pixels');
       setPages((cur) => cur.map((p) => (p.id === updated.id ? updated : p)));
     } catch (err) { onNotify('error', String(err)); } finally { setActivity(null); }
   };

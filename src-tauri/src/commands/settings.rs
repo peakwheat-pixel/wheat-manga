@@ -44,11 +44,10 @@ fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
     Ok(serde_json::from_value(raw).unwrap_or_default())
 }
 
-#[tauri::command]
-pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
-    let p = state.db.paths();
+fn app_info(db: &DbManager) -> AppInfo {
+    let p = db.paths();
     let gpu = probe_runtime_cuda_status();
-    Ok(AppInfo {
+    AppInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_root: p.root.to_string_lossy().to_string(),
         is_portable: p.is_portable,
@@ -60,7 +59,15 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
         cuda_runtime_ready: gpu.ort_ready && gpu.candle_ready,
         cuda_status_message: gpu.message,
         vram_budget_note: "EngineHub 分时互斥零常驻（16GB 显卡参考：2.66MP LaMa cuDNN 增量约 3.5GB / 峰值约 4.1GB；RF-DETR 2XL 检测瞬态上限 7.2GB，用完即释放）".to_string(),
-    })
+    }
+}
+
+#[tauri::command]
+pub async fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || app_info(&db))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))
 }
 
 #[tauri::command]
@@ -76,8 +83,11 @@ pub async fn scan_models(state: State<'_, AppState>) -> AppResult<Vec<ModelPlugi
 }
 
 #[tauri::command]
-pub fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> {
-    fonts::scan_all_fonts(&state.db.paths().fonts_dir)
+pub async fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> {
+    let fonts_dir = state.db.paths().fonts_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || fonts::scan_all_fonts(&fonts_dir))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
@@ -149,14 +159,23 @@ pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> Ap
     list_providers(state)
 }
 
+/// 先删凭据、成功后再删库记录：凭据删除失败时库记录保持不变，避免留下孤儿凭据，
+/// 也避免之后用同一 id 重建供应商时静默沿用旧 Key
+pub(crate) fn delete_provider_record(
+    db: &DbManager,
+    provider_id: &str,
+    delete_secret: impl FnOnce(&str) -> AppResult<()>,
+) -> AppResult<()> {
+    delete_secret(&credentials::provider_account(provider_id))?;
+    let stored = read_stored_providers(db)?;
+    let next: Vec<_> = stored.into_iter().filter(|p| p.provider_id != provider_id).collect();
+    repo_settings::set_setting(db, "translation.providers".to_string(), serde_json::to_value(&next)?)
+}
+
 #[tauri::command]
 pub fn delete_provider(state: State<'_, AppState>, provider_id: String) -> AppResult<Vec<ProviderConfig>> {
     let _guard = state.try_acquire_lock("删除供应商", "删除供应商")?;
-    let stored = read_stored_providers(&state.db)?;
-    let next: Vec<_> = stored.into_iter().filter(|p| p.provider_id != provider_id).collect();
-    repo_settings::set_setting(&state.db, "translation.providers".to_string(), serde_json::to_value(&next)?)?;
-    let acc = credentials::provider_account(&provider_id);
-    credentials::delete_secret(&acc)?;
+    delete_provider_record(&state.db, &provider_id, credentials::delete_secret)?;
     drop(_guard);
     list_providers(state)
 }

@@ -6,6 +6,7 @@ use image::{imageops::FilterType, RgbImage};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
+use crate::ai::translate_retry::send_chat_with_retry;
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_pipeline::GlossaryTermItem;
 use crate::error::{AppError, AppResult};
@@ -147,13 +148,13 @@ fn with_reasoning_effort(body: &serde_json::Value, effort: &str) -> serde_json::
     cloned
 }
 
-async fn send_chat_once(
+pub(crate) async fn send_chat_once(
     client: &Client,
     endpoint: &str,
     cfg: &LlmEndpointConfig,
     body: &serde_json::Value,
     secrets: &[&str],
-) -> AppResult<(StatusCode, String)> {
+) -> AppResult<(StatusCode, Option<u64>, String)> {
     let timeout = Duration::from_secs(cfg.timeout_secs.clamp(15, 600));
     let mut last_err: Option<reqwest::Error> = None;
     let mut resp_opt = None;
@@ -199,8 +200,13 @@ async fn send_chat_once(
         }
     };
     let status = resp.status();
+    let retry_after_secs = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let bytes = crate::ai::http_plugin::read_bounded_bytes(resp, if status.is_success() { 8 * 1024 * 1024 } else { 8192 }).await?;
-    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    Ok((status, retry_after_secs, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 pub(crate) async fn post_chat_completion(
@@ -213,16 +219,16 @@ pub(crate) async fn post_chat_completion(
     let should_inject = cfg.disable_thinking
         && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
     let (status, text) = if should_inject {
-        let mut res = send_chat_once(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
+        let mut res = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
         if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            res = send_chat_once(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
+            res = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
         }
         if matches!(res.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            res = send_chat_once(client, &endpoint, cfg, body, &secrets).await?;
+            res = send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?;
         }
         res
     } else {
-        send_chat_once(client, &endpoint, cfg, body, &secrets).await?
+        send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?
     };
     crate::ai::vram_reclaim::record_local_llm_activity(&cfg.base_url, &cfg.model);
     if !status.is_success() {

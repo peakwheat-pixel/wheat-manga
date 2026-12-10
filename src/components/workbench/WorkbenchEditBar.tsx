@@ -31,6 +31,8 @@ interface WorkbenchEditBarProps {
   canUndo: boolean;
   canRedo: boolean;
   selectedCount: number;
+  /** 多选里含加锁框：合并按钮禁用。本组件拿不到气泡列表，由父组件判断后传入 */
+  selectionHasLock?: boolean;
   onToolModeChange: (mode: WorkbenchToolMode) => void;
   onBrushRadiusChange: (radius: number) => void;
   onUndo: () => void;
@@ -50,7 +52,7 @@ interface WorkbenchEditBarProps {
 export function WorkbenchEditBar(props: WorkbenchEditBarProps) {
   const {
     pageIndex, pageCount, regionCount, pageLocked, running, toolMode, brushRadiusNorm,
-    canUndo, canRedo, selectedCount, onToolModeChange, onBrushRadiusChange, onUndo, onRedo,
+    canUndo, canRedo, selectedCount, selectionHasLock = false, onToolModeChange, onBrushRadiusChange, onUndo, onRedo,
     onMergeSelected, onTogglePageLock, onPrevPage, onNextPage, onPrevRegion, onNextRegion,
     leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight,
   } = props;
@@ -119,7 +121,7 @@ export function WorkbenchEditBar(props: WorkbenchEditBarProps) {
           <Redo2 className="h-3.5 w-3.5" />
           重做
         </Button>
-        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" disabled={pageLocked || running || selectedCount < 2} onClick={onMergeSelected} title="合并多选的气泡框">
+        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" disabled={pageLocked || running || selectedCount < 2 || selectionHasLock} onClick={onMergeSelected} title="合并多选的气泡框">
           <Merge className="h-3.5 w-3.5" />
           合并({selectedCount})
         </Button>

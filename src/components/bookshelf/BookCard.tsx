@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { BookOpen, CheckSquare, FolderOpen, Layers, Pencil, Sparkles, Square, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -42,6 +43,9 @@ export function BookCard({
   onRequestDelete,
 }: BookCardProps) {
   const coverSrc = book.cover_page_id ? nmBookCoverUrl(book.id) : null;
+  // 加载失败按封面地址记录：地址一变（封面更新）就自动回到正常显示
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const coverFailed = coverSrc !== null && failedSrc === coverSrc;
   const totalPages = Math.max(0, book.page_count);
   const donePages = Math.max(0, Math.min(book.done_count, totalPages));
   const progressPct = totalPages > 0 ? Math.round((donePages / totalPages) * 100) : 0;
@@ -59,18 +63,19 @@ export function BookCard({
         className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden bg-[var(--surface-muted)]"
         title={batchMode ? '点击勾选/取消' : '点击查看书籍详情与章节'}
       >
-        {coverSrc ? (
+        {coverSrc && !coverFailed ? (
           <img
             src={coverSrc}
             alt={book.title}
             loading={index < 8 ? 'eager' : 'lazy'}
             decoding="async"
+            onError={() => setFailedSrc(coverSrc)}
             className="h-full w-full object-cover"
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[var(--ink-muted)]">
             <Layers className="h-8 w-8 opacity-60" />
-            <span>暂无页面（点击添加章节）</span>
+            <span>{coverSrc ? '封面加载失败' : '暂无页面（点击添加章节）'}</span>
           </div>
         )}
 

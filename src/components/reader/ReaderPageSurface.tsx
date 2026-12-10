@@ -26,6 +26,9 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
   const [nat, setNat] = useState({ w: page.width || 800, h: page.height || 1200 });
   const [nearby, setNearby] = useState(!lazyRegions);
   const [dispW, setDispW] = useState(0);
+  // 加载失败与「改用原图」都按图片地址 / 页面派生：地址一变就自动回到正常显示
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [rawFallbackPage, setRawFallbackPage] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     const el = wrapRef.current;
@@ -68,7 +71,9 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
   const natW = nat.w || page.width || 800;
   const natH = nat.h || page.height || 1200;
   const scale = dispW > 0 ? dispW / natW : 0;
-  const src = showTranslated ? nmPageCleanUrl(page.id, page.updated_at) : nmPageRawUrl(page.id);
+  const useRawFallback = rawFallbackPage === page.id;
+  const src = showTranslated && !useRawFallback ? nmPageCleanUrl(page.id, page.updated_at) : nmPageRawUrl(page.id);
+  const imgFailed = failedSrc === src;
 
   return (
     <div
@@ -84,6 +89,20 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
       }}
       className={`relative overflow-hidden bg-slate-900/40 shadow-xl ${pinMode ? 'cursor-crosshair ring-2 ring-rose-500/70' : ''} ${className ?? ''}`}
     >
+      {imgFailed ? (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/60 text-xs text-white/85" role="alert">
+          <span>第 {page.page_index + 1} 页加载失败</span>
+          {showTranslated && !useRawFallback && (
+            <button
+              type="button"
+              onClick={(ev) => { ev.stopPropagation(); setRawFallbackPage(page.id); }}
+              className="cursor-pointer rounded border border-white/40 px-2 py-0.5 hover:bg-white/10"
+            >
+              使用原图
+            </button>
+          )}
+        </div>
+      ) : (
       <img
         src={src}
         alt={`第 ${page.page_index + 1} 页`}
@@ -97,8 +116,10 @@ export const ReaderPageSurface = memo(function ReaderPageSurface({
             setNat({ w: img.naturalWidth, h: img.naturalHeight });
           }
         }}
+        onError={() => setFailedSrc(src)}
         className="block h-auto w-full select-none pointer-events-none"
       />
+      )}
       {nearby && showTranslated && scale > 0 && regions.length > 0 && (
         <div
           style={{ width: natW, height: natH, transform: `scale(${scale})`, transformOrigin: '0 0' }}

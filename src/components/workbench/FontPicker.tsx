@@ -6,6 +6,7 @@ import {
   ensureCustomFontLoaded,
   systemFontCssFamily,
 } from '@/lib/fontLoader';
+import { fontDisplayName } from '@/lib/fontFamily';
 import type { FontItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -16,9 +17,11 @@ interface FontPickerProps {
   alignRight?: boolean;
   emptyLabel?: string;
   onChange: (nextFamily: string | null) => Promise<void> | void;
+  /** 外置字体加载失败时用来提示；不传则只是不应用 */
+  onNotify?: (kind: 'info' | 'error', text: string) => void;
 }
 
-export function FontPicker({ value, fonts, disabled = false, alignRight = false, emptyLabel, onChange }: FontPickerProps) {
+export function FontPicker({ value, fonts, disabled = false, alignRight = false, emptyLabel, onChange, onNotify }: FontPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -40,7 +43,7 @@ export function FontPicker({ value, fonts, disabled = false, alignRight = false,
     const custom = customFonts.find((f) => customFontCssFamily(f) === value || f.filename === value || f.name === value);
     if (custom) return `${custom.name} (外置)`;
     const sys = systemFonts.find((f) => systemFontCssFamily(f) === value);
-    return sys ? sys.name : value;
+    return sys ? fontDisplayName(sys) : value;
   }, [value, customFonts, systemFonts]);
 
   const q = query.trim().toLowerCase();
@@ -58,8 +61,13 @@ export function FontPicker({ value, fonts, disabled = false, alignRight = false,
   );
 
   const pickCustom = async (f: FontItem) => {
-    await ensureCustomFontLoaded(f).catch(() => undefined);
+    const loaded = await ensureCustomFontLoaded(f).then(() => true, () => false);
     setOpen(false);
+    // 加载失败就不写入：否则设置里记着这个字体，画面却悄悄回退成默认字体
+    if (!loaded) {
+      onNotify?.('error', `外置字体「${f.name}」加载失败，没有应用。请检查 fonts/ 目录里的字体文件`);
+      return;
+    }
     await onChange(customFontCssFamily(f));
   };
 
@@ -167,7 +175,7 @@ export function FontPicker({ value, fonts, disabled = false, alignRight = false,
                         value === fam ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]' : 'hover:bg-[var(--surface-muted)]',
                       )}
                     >
-                      {f.name}
+                      {fontDisplayName(f)}
                     </button>
                   );
                 })}

@@ -43,9 +43,12 @@ pub fn update_book_meta(
 }
 
 #[tauri::command]
-pub fn batch_delete_books(state: State<'_, AppState>, book_ids: Vec<String>) -> AppResult<usize> {
+pub async fn batch_delete_books(state: State<'_, AppState>, book_ids: Vec<String>) -> AppResult<usize> {
     let _guard = state.try_acquire_lock("批量移除书籍", "移除书籍")?;
-    repo_books_meta::batch_delete_books(&state.db, book_ids)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || repo_books_meta::batch_delete_books(&db, book_ids))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
@@ -86,9 +89,12 @@ pub fn reorder_chapters(
 }
 
 #[tauri::command]
-pub fn delete_chapter(state: State<'_, AppState>, chapter_id: String) -> AppResult<()> {
+pub async fn delete_chapter(state: State<'_, AppState>, chapter_id: String) -> AppResult<()> {
     let _guard = state.try_acquire_lock("删除章节", "删除章节")?;
-    repo_chapters::delete_chapter(&state.db, chapter_id)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || repo_chapters::delete_chapter(&db, chapter_id))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]
@@ -117,9 +123,12 @@ pub fn get_or_create_quick_workspace(state: State<'_, AppState>) -> AppResult<Bo
 }
 
 #[tauri::command]
-pub fn reset_quick_workspace(state: State<'_, AppState>) -> AppResult<BookSummary> {
+pub async fn reset_quick_workspace(state: State<'_, AppState>) -> AppResult<BookSummary> {
     let _guard = state.try_acquire_lock("清空快速区", "清空快速工作区")?;
-    repo_books_meta::reset_quick_workspace(&state.db)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || repo_books_meta::reset_quick_workspace(&db))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]

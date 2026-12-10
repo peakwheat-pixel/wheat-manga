@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use uuid::Uuid;
 
@@ -14,12 +15,15 @@ use crate::export::archive::{encode_image_bytes, stage_export_output};
 use crate::export::export_fs::validate_export_output_path;
 use crate::export::pdf_text::PdfTextRun;
 use crate::export::session_state::{ExportSession, InFlightGuard, SessionEntry};
-use crate::export::types::{BeginExportInput, ExportResult, FinalizeJob, StagedExport, StoredExportPage};
+use crate::export::staging::write_owner_marker;
+use crate::export::types::{BeginExportInput, ExportResult, FinalizeJob, StagedExport, StoredExportPage, TargetSnapshot};
 
 const MAX_EXPORT_PAGE_BYTES: usize = 64 * 1024 * 1024;
 
 pub struct ExportManager {
-    sessions: Mutex<HashMap<String, SessionEntry>>,
+    pub(super) sessions: Mutex<HashMap<String, SessionEntry>>,
+    /// 保存对话框选定的路径与一次性令牌；路径只在 Rust 侧（见 `path_grant`）
+    pub(super) path_grants: crate::export::path_grant::PathGrants,
 }
 
 impl Default for ExportManager {
@@ -30,7 +34,10 @@ impl Default for ExportManager {
 
 impl ExportManager {
     pub fn new() -> Self {
-        Self { sessions: Mutex::new(HashMap::new()) }
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            path_grants: Default::default(),
+        }
     }
 
     /// 仅供测试：不带导出锁开始会话。界面入口必须走 [`Self::begin_with_lease`]
@@ -61,22 +68,25 @@ impl ExportManager {
         let output_path = validate_export_output_path(db, PathBuf::from(out_trim).as_path())?;
 
         let sid = Uuid::new_v4().to_string();
+        let target_snapshot = TargetSnapshot::capture(&output_path);
         let root = db.paths().root.canonicalize()?;
         let staging = root.join("export-staging");
         fs::create_dir_all(&staging)?;
         if staging.canonicalize()? != staging { return Err(AppError::Validation("导出暂存目录不可重定向".into())); }
         let tmp_dir = staging.join(format!("nmv2-export-{sid}"));
         fs::create_dir(&tmp_dir)?;
-        fs::write(tmp_dir.join(".owner"), &sid)?;
+        write_owner_marker(&tmp_dir, &sid)?;
         let session = ExportSession {
             _lease: lease,
             book_id: input.book_id,
             export_format: input.export_format,
             image_format: input.image_format,
             output_path,
+            target_snapshot,
             tmp_dir,
             upscale_enabled: input.upscale_enabled,
             include_text: input.include_text,
+            last_activity: Instant::now(),
             cancelled: false,
             finalizing: false,
             finalized: false,
@@ -131,6 +141,7 @@ impl ExportManager {
         } else {
             g.pending_text.insert(page_index, (page_id, runs));
         }
+        g.touch();
         Ok(())
     }
 
@@ -152,6 +163,7 @@ impl ExportManager {
                 return Err(AppError::Validation("导出会话已开始封装，拒绝新增页面".to_string()));
             }
             g.in_flight_appends += 1;
+            g.touch();
             (g.book_id.clone(), g.image_format.clone(), g.include_text)
         };
         let _in_flight = InFlightGuard { entry: &entry };
@@ -208,6 +220,7 @@ impl ExportManager {
         } else {
             g.pages.push(entry_page);
         }
+        g.touch();
         Ok(())
     }
 
@@ -249,6 +262,7 @@ impl ExportManager {
             export_format: g.export_format.clone(),
             include_text: g.include_text,
             output_path: g.output_path.clone(),
+            target_snapshot: g.target_snapshot.clone(),
             pages: std::mem::take(&mut g.pages),
         })
     }

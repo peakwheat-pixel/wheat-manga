@@ -21,13 +21,15 @@ interface WorkbenchTranslationSettingsProps {
   onResetBoxPaddingPx: () => void;
   onApplyToAll: (scope: 'page' | 'book', overrideManual: boolean) => void;
   onUpdateBookOptions?: (languageHint: LanguageHint, sfxPolicy: SfxPolicy) => void;
+  /** 透传给字体选择器：外置字体加载失败时提示 */
+  onNotify?: (kind: 'info' | 'error', text: string) => void;
 }
 
 export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettingsProps) {
   const {
     activeBook, hasActivePage, fonts, typesetPolicy, settingsMap, disabled,
     onUpdateSetting, onChangeFontSizeOffset, onResetFontSizeOffset,
-    onChangeBoxPaddingPx, onResetBoxPaddingPx, onApplyToAll, onUpdateBookOptions,
+    onChangeBoxPaddingPx, onResetBoxPaddingPx, onApplyToAll, onUpdateBookOptions, onNotify,
   } = props;
 
   const [textCardOpen, setTextCardOpen] = useState(true);
@@ -103,6 +105,7 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
                 alignRight
                 emptyLabel="自动择优（外置 fonts/ → 思源黑体）"
                 onChange={(val) => onUpdateSetting('typeset.default_font_family', val ?? '')}
+                onNotify={onNotify}
               />
             </div>
 
@@ -241,7 +244,7 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
               </div>
             </div>
 
-            <TypesetApplyFooter hasActivePage={hasActivePage} disabled={disabled} onApplyToAll={onApplyToAll} />
+            <TypesetApplyFooter bookId={activeBook?.id ?? null} hasActivePage={hasActivePage} disabled={disabled} onApplyToAll={onApplyToAll} />
           </div>
         )}
       </div>
@@ -258,6 +261,7 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
         onChangeBoxPaddingPx={onChangeBoxPaddingPx}
         onResetBoxPaddingPx={onResetBoxPaddingPx}
         onUpdateBookOptions={onUpdateBookOptions}
+        onNotify={onNotify}
       />
     </div>
   );

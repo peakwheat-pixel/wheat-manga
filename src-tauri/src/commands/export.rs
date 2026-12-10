@@ -1,14 +1,16 @@
-use std::path::PathBuf;
+use std::path::Path;
+use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
 use tauri::ipc::InvokeBody;
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 
-use crate::ai::registry::scan_models_dir;
+use crate::commands::pipeline::snapshot_registry;
 use crate::db::repo_settings;
 use crate::error::{AppError, AppResult};
 use crate::export::quick_file::{
-    percent_decode_header_path, read_import_text_file as read_text_file_safe, write_safe_file_bytes,
-    MAX_QUICK_EXPORT_BYTES, MAX_TEXT_EXCHANGE_BYTES,
+    read_import_text_file as read_text_file_safe, write_safe_file_bytes, MAX_QUICK_EXPORT_BYTES, MAX_TEXT_EXCHANGE_BYTES,
 };
 use crate::export::{BeginExportInput, ExportResult, PdfTextRun};
 use crate::security::credentials;
@@ -55,16 +57,7 @@ pub async fn append_export_page(
     };
 
     let use_upscale = state.export_manager.is_upscale_enabled(&session_id)?;
-    let registry = if use_upscale {
-        let cur = state.model_registry.read().map(|g| g.clone()).unwrap_or_default();
-        if cur.is_empty() {
-            scan_models_dir(&state.db.paths().models_dir)?
-        } else {
-            cur
-        }
-    } else {
-        Vec::new()
-    };
+    let registry = if use_upscale { snapshot_registry(&state).await? } else { Vec::new() };
     let active_upscale = if use_upscale {
         repo_settings::get_all_settings(&state.db)
             .ok()
@@ -166,14 +159,100 @@ pub fn delete_http_plugin_secret(model_id: String, task: Option<String>) -> AppR
     credentials::delete_secret(&credentials::http_plugin_account(&id))
 }
 
-/// 单页快捷 PNG 导出：仅允许原始二进制 IPC + URI 编码输出路径，复用 export_fs 来源防覆盖校验
+/// 文件对话框的外观参数，由前端给出
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDialogSpec {
+    pub title: String,
+    /// 保存对话框的默认文件名；打开对话框不用
+    pub default_file_name: String,
+    pub filter_name: String,
+    pub filter_exts: Vec<String>,
+}
+
+/// 保存对话框的结果：只交给前端一次性令牌与文件名，路径留在 Rust 侧
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedTarget {
+    pub token: String,
+    pub file_name: String,
+}
+
+/// 打开对话框选中的校对文本；路径不经过前端
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedText {
+    pub file_name: String,
+    pub content: String,
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// 弹出原生保存对话框，并把所选路径登记为一次性令牌。
+/// 阻塞式对话框不能跑在主线程或异步运行时线程上，所以放在 spawn_blocking 里
+#[tauri::command]
+pub async fn pick_export_target(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    spec: FileDialogSpec,
+) -> AppResult<Option<PickedTarget>> {
+    let app_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let exts: Vec<&str> = spec.filter_exts.iter().map(String::as_str).collect();
+        let picked = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title(&spec.title)
+            .set_file_name(&spec.default_file_name)
+            .add_filter(&spec.filter_name, &exts)
+            .blocking_save_file()
+            .and_then(|picked| picked.into_path().ok());
+        Ok(picked.map(|path| {
+            let file_name = file_name_of(&path);
+            let token = app_state.export_manager.path_grants().issue_write(path, Instant::now());
+            PickedTarget { token, file_name }
+        }))
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+/// 弹出原生打开对话框并直接读入校对文本，路径不经过前端
+#[tauri::command]
+pub async fn pick_import_text_file(window: tauri::WebviewWindow, spec: FileDialogSpec) -> AppResult<Option<ImportedText>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let exts: Vec<&str> = spec.filter_exts.iter().map(String::as_str).collect();
+        let Some(path) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title(&spec.title)
+            .add_filter(&spec.filter_name, &exts)
+            .blocking_pick_file()
+            .and_then(|picked| picked.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        let content = read_text_file_safe(&path)?;
+        let file_name = file_name_of(&path);
+        Ok(Some(ImportedText { file_name, content }))
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+/// 单页快捷 PNG 导出：仅允许原始二进制 IPC。目标路径由 Rust 侧的保存对话框选定，
+/// 这里只认一次性令牌，前端不再能指定任意写入路径
 #[tauri::command]
 pub async fn write_exported_file_bytes(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<usize> {
-    let raw_path = read_header(&request, "x-output-path")?;
-    let output_path = PathBuf::from(percent_decode_header_path(&raw_path)?);
+    let token = read_header(&request, "x-export-token")?;
+    let output_path = state.export_manager.path_grants().take_write(&token, Instant::now())?;
     let bytes = match request.body() {
         InvokeBody::Raw(raw) => raw.clone(),
         InvokeBody::Json(_) => {
@@ -191,22 +270,14 @@ pub async fn write_exported_file_bytes(
 #[tauri::command]
 pub async fn write_exported_text_file(
     state: State<'_, AppState>,
-    output_path: String,
+    token: String,
     content: String,
 ) -> AppResult<usize> {
+    let dest = state.export_manager.path_grants().take_write(&token, Instant::now())?;
     let db = state.db.clone();
-    let dest = PathBuf::from(output_path);
     tauri::async_runtime::spawn_blocking(move || {
         write_safe_file_bytes(&db, &dest, content.as_bytes(), MAX_TEXT_EXCHANGE_BYTES)
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
-}
-
-#[tauri::command]
-pub async fn read_import_text_file(input_path: String) -> AppResult<String> {
-    let path = PathBuf::from(input_path);
-    tauri::async_runtime::spawn_blocking(move || read_text_file_safe(&path))
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))?
 }

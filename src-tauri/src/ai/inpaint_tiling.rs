@@ -1,5 +1,5 @@
 use crate::ai::traits::{ImageBuffer, MaskBuffer};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 #[cfg(all(feature = "cuda", not(feature = "cudnn")))]
 compile_error!("启用 cuda 时必须同时启用 cudnn，避免 1536 分块走 im2col 导致巨额显存分配");
@@ -74,6 +74,14 @@ where
     F: Fn(&ImageBuffer, &MaskBuffer) -> AppResult<ImageBuffer>,
 {
     let (w, h) = (rgb.width, rgb.height);
+    let pixels = (w as usize) * (h as usize);
+    if rgb.rgb.len() != pixels * 3 || mask.data.len() != pixels {
+        return Err(AppError::Validation(format!(
+            "分块擦除的图像与掩膜尺寸不一致: 图像 {w}×{h}，图像缓冲 {} 字节，掩膜缓冲 {} 字节",
+            rgb.rgb.len(),
+            mask.data.len()
+        )));
+    }
     let pw = ((w + 7) & !7) as u64;
     let ph = ((h + 7) & !7) as u64;
     if pw * ph <= SAFE_MAX_PIXELS {

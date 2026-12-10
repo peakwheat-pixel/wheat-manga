@@ -204,7 +204,7 @@ export function WorkbenchPageList({
                 >
                   <div className="relative h-32 w-full overflow-hidden rounded bg-slate-900/10">
                     <img
-                      src={nmPageThumbUrl(p.id)}
+                      src={nmPageThumbUrl(p.id, p.updated_at)}
                       alt={`第 ${p.page_index + 1} 页`}
                       loading="lazy"
                       decoding="async"

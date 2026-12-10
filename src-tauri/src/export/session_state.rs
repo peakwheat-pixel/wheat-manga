@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use crate::export::pdf_text::PdfTextRun;
-use crate::export::types::StoredExportPage;
+use crate::export::types::{StoredExportPage, TargetSnapshot};
 
 pub(crate) struct ExportSession {
     pub(crate) _lease: Option<crate::state::ExportLease>,
@@ -13,9 +14,13 @@ pub(crate) struct ExportSession {
     pub(crate) export_format: String,
     pub(crate) image_format: String,
     pub(crate) output_path: PathBuf,
+    /// 会话开始时目标文件的状态，提交时据此拒绝覆盖期间被新建或改写的文件
+    pub(crate) target_snapshot: TargetSnapshot,
     pub(crate) tmp_dir: PathBuf,
     pub(crate) upscale_enabled: bool,
     pub(crate) include_text: bool,
+    /// 最近一次活动（页面追加、文本快照）的时刻，供空闲回收判断
+    pub(crate) last_activity: Instant,
     /// 用户已请求取消：封装最多进行到提交点为止
     pub(crate) cancelled: bool,
     /// 已进入封装：拒绝新增页面与文本快照
@@ -25,6 +30,12 @@ pub(crate) struct ExportSession {
     pub(crate) in_flight_appends: usize,
     pub(crate) pages: Vec<StoredExportPage>,
     pub(crate) pending_text: HashMap<usize, (String, Vec<PdfTextRun>)>,
+}
+
+impl ExportSession {
+    pub(crate) fn touch(&mut self) {
+        self.last_activity = Instant::now();
+    }
 }
 
 impl Drop for ExportSession {

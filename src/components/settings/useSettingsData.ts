@@ -145,8 +145,16 @@ export function useSettingsData(
     } catch (err) { onNotify('error', String(err)); }
   };
 
+  /** 重新扫描字体：向外置 fonts/ 放入 .ttf/.otf 后不必重进设置页 */
+  const reloadFonts = useCallback(async () => {
+    try {
+      setFonts(await api.listFonts());
+      onNotify('info', '已重新扫描字体');
+    } catch (err) { onNotify('error', String(err)); }
+  }, [onNotify]);
+
   return {
-    restoreEpoch, trust, setTrust, models, setModels, fonts, providers, backups, templates, setTemplates, settingsMap,
+    restoreEpoch, trust, setTrust, models, setModels, fonts, reloadFonts, providers, backups, templates, setTemplates, settingsMap,
     handleSaveProvider, handleDeleteProvider, handleDeleteSecret, handleCreateBackup, handleRestoreBackup,
     handleDeleteBackup, handleSetSetting, handleCopyErrorLogs, handleClearErrorLogs,
   };

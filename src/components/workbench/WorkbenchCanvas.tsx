@@ -8,6 +8,7 @@ import {
 } from '@/components/workbench/CanvasContextMenu';
 import { CanvasTopBar } from '@/components/workbench/CanvasTopBar';
 import { RawComparePane } from '@/components/workbench/RawComparePane';
+import { selectionHasLockedRegion } from '@/components/workbench/regionLockCheck';
 import { useCanvasViewport } from '@/components/workbench/useCanvasViewport';
 import { WorkbenchCanvasStage } from '@/components/workbench/WorkbenchCanvasStage';
 import { nmPageCleanUrl, nmPageRawUrl } from '@/lib/tauri';
@@ -266,6 +267,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             ref={menuRef}
             payload={menuPayload}
             selectedCount={selectedRegionIds.length}
+            selectionHasLock={selectionHasLockedRegion(regions, selectedRegionIds)}
             pageLocked={activePage.page_locked || running}
             onClose={() => setMenuPayload(null)}
             onRevealSource={() => onRevealSource(activePage.id)}

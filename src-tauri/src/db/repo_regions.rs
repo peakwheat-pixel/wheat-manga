@@ -169,7 +169,7 @@ const OCR_WRITE_HEAD: &str = "UPDATE regions
          text_color = CASE WHEN manual_edited = 1 THEN text_color ELSE ?2 END,
          stroke_color = CASE WHEN manual_edited = 1 THEN stroke_color ELSE COALESCE(?3, stroke_color) END,
          bg_color = CASE WHEN manual_edited = 1 THEN bg_color ELSE ?4 END,
-         font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE NULL END,
+         font_size = CASE WHEN manual_edited = 1 THEN font_size ELSE ?5 END,
          writing_mode = CASE WHEN manual_edited = 1 THEN writing_mode ELSE ?6 END,
          style_json = ";
 const OCR_WRITE_TAIL: &str = ",

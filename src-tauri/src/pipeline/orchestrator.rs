@@ -14,6 +14,7 @@ use crate::db::models_pipeline::{PipelineProgressEvent, PipelineRunSummary};
 use crate::db::repo_regions::list_page_regions;
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
+use crate::pipeline::cancel_scope;
 use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
 use crate::pipeline::step_progress::{elapsed_ms_since, make_step_event, mode_label, with_step_emitter, StepEmitFn};
 pub use crate::pipeline::region_ops::{
@@ -85,6 +86,9 @@ pub(crate) fn select_target_pages(
     }
     (targets, pre_skipped)
 }
+
+/// 自动提取出的术语处于「待确认」状态，本轮翻译用不上（翻译只吃已确认术语），所以完成后在进度里说明
+pub(crate) const GLOSSARY_DONE_HINT: &str = "术语提取完成：术语待确认，本轮翻译未使用，确认后重译生效";
 
 pub(crate) fn seed_window_from_preceding(
     db: &DbManager,
@@ -227,7 +231,11 @@ pub async fn run_book_pages(
         let emitter: StepEmitFn = Arc::new(move |step_key, step_status, elapsed_ms, page_id, message| {
             let _ = app_c.emit("pipeline:progress", make_step_event(&bid_c, mode_str, cur_idx, total_pages, step_key, step_status, elapsed_ms, page_id, message));
         });
-        match with_step_emitter(emitter, run_single_page(db, page, &ctx_slice, &page_cfg)).await {
+        let run_page = cancel_scope::with_cancel_flag(
+            Some(cancel_flag.clone()),
+            run_single_page(db, page, &ctx_slice, &page_cfg),
+        );
+        match with_step_emitter(emitter, run_page).await {
             Ok(lines) => {
                 succeeded += 1;
                 last_page_idx = Some(page.page_index);
@@ -240,6 +248,11 @@ pub async fn run_book_pages(
                 }
             }
             Err(e) => {
+                // 用户点了停止：这一页是在阶段边界或在途翻译请求上被中断的，不算失败
+                if cancel_flag.load(Ordering::Relaxed) {
+                    canceled = true;
+                    break;
+                }
                 crate::logging::log_error(
                     "orchestrator",
                     "page_failed",
@@ -261,7 +274,7 @@ pub async fn run_book_pages(
             },
         ).await;
         if extracted.is_some() {
-            let _ = app.emit("pipeline:progress", make_step_event(params.book_id, mode_str, total_pages, total_pages, "glossary", "done", Some(elapsed_ms_since(g_started)), None, "术语提取完成"));
+            let _ = app.emit("pipeline:progress", make_step_event(params.book_id, mode_str, total_pages, total_pages, "glossary", "done", Some(elapsed_ms_since(g_started)), None, GLOSSARY_DONE_HINT));
         }
     }
 

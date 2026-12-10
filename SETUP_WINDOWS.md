@@ -4,7 +4,7 @@
 
 ## 1. 阶段 1 前置环境（纯 CPU 秒编 UI 与书架）
 1. **Rust 工具链**：安装 [rustup-init.exe](https://rustup.rs/)（默认选 `x86_64-pc-windows-msvc`）。
-2. **Node.js**：安装 Node.js 24（或 22.18 及以上的 22 LTS）。前端纯逻辑回归测试 `npm run test:web` 直接运行 TypeScript 源码，依赖其默认开启的类型剥离。
+2. **Node.js**：安装 Node.js 24（或 22.18 及以上的 22 LTS）。前端回归测试 `npm run test:web` 分两段：`tools/web-tests/*.test.ts` 是纯逻辑测试，由 `node --test` 直接运行 TypeScript 源码，依赖其默认开启的类型剥离；`tools/web-tests/hooks` 与 `tools/web-tests/ui` 下的 `.test.tsx` 是 hook 与界面行为测试，由 vitest + jsdom 运行，需要先 `npm install`（vitest 5 要求 Node 22.12 及以上或 24）。
 3. **WebView2 Runtime**：Windows 11 已自带；Windows 10 若缺失则安装 Microsoft Edge WebView2 Evergreen。
 4. **快速自检**（打开 PowerShell）：
    ```powershell
@@ -13,7 +13,7 @@
    node --version
    npm --version
    ```
-5. **开工命令**：把 `AGENTS.md` 放进空文件夹 `new-manga-v2/`，让 AI 编程工具执行阶段 1 后，用下面两条命令验收：
+5. **开工命令**：把 `AGENTS.md` 放进空文件夹 `new-manga-v2/`，让 AI 编程工具执行阶段 1 后，用下面三条命令验收：
    ```powershell
    npm run typecheck
    cargo check --manifest-path src-tauri/Cargo.toml
@@ -26,6 +26,10 @@
    npm run typecheck
    npm run test:web
    ```
+7. **首次构建需要联网下载 ONNX Runtime**：`src-tauri/Cargo.toml` 里 `ort` 启用了 `download-binaries`，它的构建脚本在首次编译时下载预编译的 ONNX Runtime 并静态链接。纯 CPU 构建也一样，不需要 CUDA 环境，但要能访问外网。下载结果缓存在 `%LOCALAPPDATA%\ort.pyke.io\dfbin\`，之后不再联网。离线或受限网络的机器有两种做法：
+   - **复制缓存**：把联网机器上的 `%LOCALAPPDATA%\ort.pyke.io\dfbin\` 整个复制到离线机器的同一位置。最省事，要求两台机器用的 `ort` 版本相同。
+   - **自备 ONNX Runtime**：设置环境变量 `ORT_LIB_LOCATION` 指向自己准备的 ONNX Runtime 库目录（默认静态链接；再设置 `ORT_PREFER_DYNAMIC_LINK=1` 则改为动态链接，并把 `onnxruntime.dll` 复制到输出目录）。
+   - 注意：设置了 `CARGO_NET_OFFLINE=1`、`ORT_SKIP_DOWNLOAD=1` 或 `ORT_OFFLINE=1`（`cargo build --offline` 也会让构建脚本看到 `CARGO_NET_OFFLINE`）而缓存与库目录都没有时，`cargo check` 仍能通过，但链接会失败，报错出现在链接步骤而不是构建脚本里。
 
 ## 2. 阶段 2 前置环境（开启 RTX 5070 Ti GPU 推理）
 进入阶段 2 再安装以下 4 项，随后使用 `cargo build --features cuda` 编译：
@@ -42,7 +46,7 @@
 | 环节 | 模型名称 | 推荐来源链接 | 存放目录 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | **检测（主力）** | `koharu-layout-rfdetr-seg-2xl-1152-onnx` | [Hugging Face (FP32)](https://huggingface.co/ShiniShiho/koharu-layout-rfdetr-seg-2xl-1152-onnx) / [FP16 版](https://huggingface.co/Kiznavierr/koharu-layout-rfdetr-seg-2xl-1152-onnx-fp16) | `models/detector/rfdetr-seg-2xl/` | 带分镜与掩膜，主力默认 |
-| **检测（备选）** | `ogkalu RT-DETR-v2` + `CTD` | [ogkalu RT-DETR-v2](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) / [CTD](https://github.com/dmMaze/comic-text-detector) | `models/detector/rtdetr-v2/` | 按需切换对比 |
+| **检测（备选，实验性）** | `ogkalu RT-DETR-v2` + `CTD` | [ogkalu RT-DETR-v2](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) / [CTD](https://github.com/dmMaze/comic-text-detector) | `models/detector/rtdetr-v2/` | 实验性：黄金集对拍尚未达标，不建议日常使用；设置里的检测阈值对它不生效 |
 | **OCR（阶段 2 起跑）** | `hayai-ocr-v2.5-nova-onnx` | [Hugging Face (v2.5 ONNX)](https://huggingface.co/bixii/hayai-ocr-v2.5-nova-onnx) / [Kemolate OCR](https://huggingface.co/azeranex/kemolate-ocr) | `models/ocr/hayai-v2.5-onnx/` | 现成 ONNX，先跑通 Rust 链路 |
 | **OCR（最终主力）** | `Hayai OCR v2.7 Supernova` | [Hugging Face (v2.7)](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | `models/ocr/hayai-v2.7-onnx/` | 用 `tools/model-bench/export_hayai_v27.py` 导出动态 Batch ONNX（支持 `max_batch_size`，默认 8，向后兼容旧单样本图）并过 16 页黄金对拍后替换 |
 | **擦除（方案 B）** | `lama-manga.safetensors` | [mayocream/lama-manga](https://huggingface.co/mayocream/lama-manga/blob/main/lama-manga.safetensors) | `models/inpaint/lama-manga/` | Rust `candle` 原生动态加载，默认全走 LaMa |
@@ -52,15 +56,17 @@
 - **路径过长报错**：在管理员 PowerShell 开启 Windows 长路径支持（`LongPathsEnabled = 1`）。
 - **显存与 Ollama 抢占**：在 Ollama 环境变量中设置 `OLLAMA_MAX_LOADED_MODELS=1`，避免多个大模型同时常驻把 16 GB 显存占满。
 - **自定义漫画字体**：无需安装到系统，直接把 `.ttf` / `.otf` 字体拖进 `%APPDATA%\NewMangaV2\fonts\` 即可在工作台下拉列表出现。
-- **Windows 安装包运行库随包交付**：构建 NSIS/MSI 安装包时，会通过 `tools/stage_win_crt.mjs`（以及 `src-tauri/build.rs` 兜底）自动从本机 Visual Studio Build Tools 提取 x64 MSVC CRT 运行库暂存至 `src-tauri/gen/win-crt/` 并映射到安装目录根目录（随包交付，未提交入 Git）；同时在非 CUDA 构建时自动清理 `target/release/` 残留的 CUDA/ORT DLL 以防 WiX 误打包。如需指定自定义运行库目录，可设置环境变量 `VC_REDIST_CRT_DIR`。构建 CUDA 安装包时须设置 `NM_CUDA_BUNDLE=1` 再执行 `npx tauri build --features cuda --bundles nsis,msi`（切勿仅运行 `npm run stage:win-cuda`，因为 `beforeBuildCommand` 会先清空暂存目录），脚本将一并随包打包真实实体 `onnxruntime_providers_shared.dll`、`onnxruntime_providers_cuda.dll` 及 CUDA 13 + cuDNN 9 运行时 DLL（可通过 `ORT_CUDA_DLL_DIR`、`CUDA_BIN_DIR`、`CUDNN_BIN_DIR` 覆盖来源），实现目标机免装 CUDA Toolkit/cuDNN 开箱即用。
+- **默认打包：CUDA 免安装便携版文件夹**：在装好第 2 节 CUDA 环境的机器上运行 `npm run build:portable`（即 `tools/build_portable.mjs`）。脚本设置 `NM_CUDA_BUNDLE=1` 后执行 `tauri build --features cuda --no-bundle`，再把 `new-manga-v2.exe`、运行库 DLL、`LICENSE`、`portable.flag` 与使用说明组装到 `src-tauri\target\release-dist\v<version>\New-Manga-v2_<version>_x64_cuda_portable\`，不生成安装包与压缩包。目标目录已经存在时只覆盖程序文件，里面的 `data\` 等个人数据原样保留。`node tools/build_portable.mjs --dry-run` 只检查并打印将要做的事，不构建也不写文件。
+- **「全部成果」口径的安装包与运行库随包交付**：构建 NSIS/MSI 安装包时，会通过 `tools/stage_win_crt.mjs`（以及 `src-tauri/build.rs` 兜底）自动从本机 Visual Studio Build Tools 提取 x64 MSVC CRT 运行库暂存至 `src-tauri/gen/win-crt/` 并映射到安装目录根目录（随包交付，未提交入 Git）；同时在非 CUDA 构建时自动清理 `target/release/` 残留的 CUDA/ORT DLL 以防 WiX 误打包。如需指定自定义运行库目录，可设置环境变量 `VC_REDIST_CRT_DIR`。构建 CUDA 安装包时须设置 `NM_CUDA_BUNDLE=1` 再执行 `npx tauri build --features cuda --bundles nsis,msi`（切勿仅运行 `npm run stage:win-cuda`，因为 `beforeBuildCommand` 会先清空暂存目录），脚本将一并随包打包真实实体 `onnxruntime_providers_shared.dll`、`onnxruntime_providers_cuda.dll` 及 CUDA 13 + cuDNN 9 运行时 DLL（可通过 `ORT_CUDA_DLL_DIR`、`CUDA_BIN_DIR`、`CUDNN_BIN_DIR` 覆盖来源），实现目标机免装 CUDA Toolkit/cuDNN 开箱即用。
 
 ## 5. 开发期门禁（不随应用分发）
 - **双层 PDF 真实阅读器检索门禁**：安装 `pip install pymupdf pypdfium2` 后运行，样本由测试生成并交给 `tools/check_pdf_search.py`，要求 MuPDF 与 PDFium 都能检索出全部文字且 MuPDF 无告警。
   ```powershell
   cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored pdf_search_reader_gate
   ```
+  也可以在 GitHub Actions 的「Windows CI」里手动触发并勾选 `pdf_search_gate`，由 CI 安装这两个阅读器后运行这一个测试。
 - **模型对拍套件自测**：
   ```powershell
   python -m unittest discover -s tools/model-bench -p "test_*.py"
   ```
-- 两项门禁默认不在 `cargo test` / `npm test` 中运行；发布前需要手动执行并保留输出。
+- 两项门禁默认不在 `cargo test` / `npm test` 中运行；发布前需要手动执行（PDF 检索门禁也可以在 CI 里手动触发）并保留输出。

@@ -18,8 +18,19 @@ pub fn get_all_settings(db: &DbManager) -> AppResult<HashMap<String, serde_json:
         let mut map = HashMap::new();
         for item in rows {
             let (k, v) = item?;
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&v) {
-                map.insert(k, parsed);
+            match serde_json::from_str::<serde_json::Value>(&v) {
+                Ok(parsed) => {
+                    map.insert(k, parsed);
+                }
+                Err(e) => {
+                    // 不记值（设置项可能含用户数据），只记键名与错误，排查时能定位到回落默认值的原因
+                    crate::logging::log_error(
+                        "settings",
+                        "corrupt_json",
+                        "设置项 JSON 解析失败，已回落默认值",
+                        serde_json::json!({ "key": k, "error": e.to_string() }),
+                    );
+                }
             }
         }
         Ok(map)

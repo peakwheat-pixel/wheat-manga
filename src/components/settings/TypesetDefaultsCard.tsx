@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Input, Select } from '@/components/ui/Input';
 import { BUILTIN_SYSTEM_FAMILIES, customFontCssFamily, systemFontCssFamily } from '@/lib/fontLoader';
+import { fontDisplayName } from '@/lib/fontFamily';
 import type { FontItem } from '@/lib/types';
 
 interface TypesetDefaultsCardProps {
@@ -47,7 +48,7 @@ function FontOptionsSelect({
         {systemFonts.length > 0 && (
           <optgroup label="系统字体">
             {systemFonts.map((f) => (
-              <option key={f.filename} value={systemFontCssFamily(f)}>{f.name}</option>
+              <option key={f.filename} value={systemFontCssFamily(f)}>{fontDisplayName(f)}</option>
             ))}
           </optgroup>
         )}

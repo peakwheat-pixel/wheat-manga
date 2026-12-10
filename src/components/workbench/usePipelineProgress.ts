@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen, type Event } from '@tauri-apps/api/event';
+import { createMessageThrottle } from '@/components/workbench/progressThrottle';
 import type { PipelineMode, PipelineProgressEvent } from '@/lib/types';
 
 export type StepKey = 'detect' | 'ocr' | 'color' | 'glossary' | 'translate' | 'inpaint' | 'typeset' | 'save';
@@ -200,4 +202,46 @@ export function usePipelineProgress() {
   }, [board?.active]);
 
   return useMemo(() => ({ board, beginRun, handleEvent, markStopped, dismiss }), [board, beginRun, handleEvent, markStopped, dismiss]);
+}
+
+/** 进度文字的刷新间隔 */
+export const PROGRESS_TEXT_THROTTLE_MS = 100;
+
+/**
+ * 订阅流水线进度事件并返回界面上的进度文字。事件是每页每步一条，长卷运行时很密集：
+ * 文字按固定间隔节流后再更新，结束事件立即更新；逐条处理的逻辑交给调用方
+ */
+export function usePipelineProgressFeed(
+  onEvent: (ev: Event<PipelineProgressEvent>) => void,
+  onEnd: (ev: Event<PipelineProgressEvent>) => void,
+): string | null {
+  const [text, setText] = useState<string | null>(null);
+  const handlersRef = useRef({ onEvent, onEnd });
+  handlersRef.current = { onEvent, onEnd };
+  const deliverRef = useRef(setText);
+  deliverRef.current = setText;
+
+  useEffect(() => {
+    const throttle = createMessageThrottle(
+      (message) => deliverRef.current(message),
+      PROGRESS_TEXT_THROTTLE_MS,
+      (fn, ms) => window.setTimeout(fn, ms),
+      (id) => window.clearTimeout(id),
+    );
+    const unlistenPromise = listen<PipelineProgressEvent>('pipeline:progress', (ev) => {
+      handlersRef.current.onEvent(ev);
+      if (ev.payload.stage === 'finished' || ev.payload.stage === 'canceled') {
+        throttle.pushNow(ev.payload.message);
+        handlersRef.current.onEnd(ev);
+      } else {
+        throttle.push(ev.payload.message);
+      }
+    });
+    return () => {
+      throttle.dispose();
+      void unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  return text;
 }

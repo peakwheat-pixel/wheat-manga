@@ -8,6 +8,8 @@ interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  /** 暂时禁用确认按钮（例如等前置信息返回时再让用户决定）；取消始终可用 */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -25,6 +27,7 @@ export function ConfirmDialog({
   confirmLabel = '确认',
   cancelLabel = '取消',
   destructive = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -64,7 +67,7 @@ export function ConfirmDialog({
       <h1 id={titleId} className="text-base font-semibold text-[var(--ink)]">
         {title}
       </h1>
-      <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">{description}</p>
+      <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[var(--ink-secondary)]">{description}</p>
       <form method="dialog" className="mt-5 flex justify-end gap-2.5">
         <Button type="submit" value="cancel" variant="outline" autoFocus={destructive}>
           {cancelLabel}
@@ -74,6 +77,7 @@ export function ConfirmDialog({
           value="confirm"
           variant={destructive ? 'danger' : 'primary'}
           autoFocus={!destructive}
+          disabled={confirmDisabled}
         >
           {confirmLabel}
         </Button>

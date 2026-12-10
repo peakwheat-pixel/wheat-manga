@@ -1,16 +1,17 @@
-use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::db::models::BookSummary;
 use crate::db::pool::DbManager;
-use crate::db::repo_books::{insert_scanned_book, NewBookInput, NewPageInput};
+use crate::db::repo_books::{insert_scanned_book, NewBookInput};
 use crate::error::{AppError, AppResult};
+use crate::media::import_collect::{
+    archive_pages, collect_folder_images, folder_pages, image_list_pages, image_list_source_uri,
+    list_archive_images, normalize_image_list,
+};
 
 pub use crate::media::importer_pdf::import_pdf;
 
@@ -52,41 +53,11 @@ pub fn import_folder(
         return Err(AppError::Validation("所选路径不是有效文件夹".to_string()));
     }
     let norm_root = normalize_path_str(folder_path);
-    let mut files = Vec::new();
-    let mut visited = HashSet::new();
-    if let Ok(canon) = fs::canonicalize(folder_path) {
-        visited.insert(canon);
-    }
-    collect_images_recursive(folder_path, 0, &mut visited, &mut files)?;
+    let files = collect_folder_images(folder_path)?;
     if files.is_empty() {
         return Err(AppError::Validation("文件夹内未找到支持的图片文件".to_string()));
     }
-
-    files.sort_by(|a, b| natord::compare(&a.to_string_lossy(), &b.to_string_lossy()));
-
-    let mut pages = Vec::with_capacity(files.len());
-    for (idx, file_path) in files.iter().enumerate() {
-        db.paths().check_import_source(file_path)?;
-        if !fs::canonicalize(file_path)?.starts_with(fs::canonicalize(folder_path)?) {
-            return Err(AppError::Validation("图片链接越出导入目录".into()));
-        }
-        let rel = file_path
-            .strip_prefix(folder_path)
-            .unwrap_or(file_path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let (w, h) = imagesize::size(file_path)
-            .map(|d| (d.width as i64, d.height as i64))
-            .unwrap_or((0, 0));
-        pages.push(NewPageInput {
-            id: Uuid::new_v4().to_string(),
-            page_index: idx as i64,
-            rel_path: rel,
-            width: w,
-            height: h,
-            is_webtoon_strip: webtoon_flag(w, h),
-        });
-    }
+    let pages = folder_pages(db, folder_path, &files)?;
 
     let title = folder_path
         .file_name()
@@ -138,39 +109,11 @@ pub fn import_archive(
     let source_type = if ext == "cbz" { "cbz" } else { "zip" };
 
     let mut archive = ZipArchive::new(File::open(archive_path)?)?;
-    let mut entry_names = Vec::new();
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i)?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = entry.name().to_string();
-        if !is_ignored_archive_entry(&name) && is_supported_image(Path::new(&name)) {
-            entry_names.push(name);
-        }
-    }
-    if entry_names.is_empty() {
+    let entries = list_archive_images(&mut archive)?;
+    if entries.is_empty() {
         return Err(AppError::Validation("压缩包内未找到支持的图片条目".to_string()));
     }
-    entry_names.sort_by(|a, b| natord::compare(a, b));
-
-    let mut pages = Vec::with_capacity(entry_names.len());
-    for (idx, name) in entry_names.iter().enumerate() {
-        let mut entry = archive.by_name(name)?;
-        let mut head = Vec::with_capacity(entry.size().min(1024 * 64) as usize);
-        let _ = (&mut entry).take(1024 * 64).read_to_end(&mut head);
-        let (w, h) = imagesize::blob_size(&head)
-            .map(|d| (d.width as i64, d.height as i64))
-            .unwrap_or((0, 0));
-        pages.push(NewPageInput {
-            id: Uuid::new_v4().to_string(),
-            page_index: idx as i64,
-            rel_path: name.clone(),
-            width: w,
-            height: h,
-            is_webtoon_strip: webtoon_flag(w, h),
-        });
-    }
+    let pages = archive_pages(&mut archive, &entries)?;
 
     let title = archive_path
         .file_stem()
@@ -199,44 +142,8 @@ pub fn import_images(
     sfx_policy: String,
 ) -> AppResult<BookSummary> {
     let _source_guard = db.lock_source_commit();
-    let mut valid: Vec<String> = image_paths
-        .iter()
-        .filter(|p| p.is_file() && is_supported_image(p))
-        .map(|p| normalize_path_str(p))
-        .collect();
-    if valid.is_empty() {
-        return Err(AppError::Validation("未选择有效的图片文件".to_string()));
-    }
-    valid.sort_by(|a, b| natord::compare(a, b));
-    valid.dedup();
-
-    let mut hasher = Sha256::new();
-    for p in &valid {
-        hasher.update(p.as_bytes());
-        hasher.update(b"\n");
-    }
-    let digest = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    let source_uri = format!("images://{digest}");
-
-    let mut pages = Vec::with_capacity(valid.len());
-    for (idx, abs_path) in valid.iter().enumerate() {
-        db.paths().check_import_source(Path::new(abs_path))?;
-        let (w, h) = imagesize::size(abs_path)
-            .map(|d| (d.width as i64, d.height as i64))
-            .unwrap_or((0, 0));
-        pages.push(NewPageInput {
-            id: Uuid::new_v4().to_string(),
-            page_index: idx as i64,
-            rel_path: abs_path.clone(),
-            width: w,
-            height: h,
-            is_webtoon_strip: webtoon_flag(w, h),
-        });
-    }
+    let valid = normalize_image_list(image_paths)?;
+    let pages = image_list_pages(db, &valid)?;
 
     let title = Path::new(&valid[0])
         .parent()
@@ -250,39 +157,10 @@ pub fn import_images(
             id: Uuid::new_v4().to_string(),
             title,
             source_type: "images".to_string(),
-            source_path: source_uri,
+            source_path: image_list_source_uri(&valid),
             language_hint,
             sfx_policy,
             pages,
         },
     )
-}
-
-const MAX_SCAN_DEPTH: usize = 32;
-
-pub(crate) fn collect_images_recursive(
-    dir: &Path,
-    depth: usize,
-    visited: &mut HashSet<PathBuf>,
-    out: &mut Vec<PathBuf>,
-) -> AppResult<()> {
-    if depth > MAX_SCAN_DEPTH {
-        return Ok(());
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Ok(canon) = fs::canonicalize(&path) {
-                if visited.insert(canon) {
-                    collect_images_recursive(&path, depth + 1, visited, out)?;
-                }
-            }
-        } else if path.is_file() && is_supported_image(&path) {
-            out.push(path);
-        }
-    }
-    Ok(())
 }

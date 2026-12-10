@@ -259,3 +259,30 @@ fn is_network_path(p: &Path) -> bool {
             if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
     )
 }
+
+/// 删除缓存目录；失败（被占用、权限不足）时记入 errors.jsonl，避免残留无人知晓
+pub(super) fn remove_cache_dir(dir: &Path) {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log_cache_remove_failure("dir", dir, &e),
+    }
+}
+
+/// 删除单个缓存文件；失败时记入 errors.jsonl
+pub(super) fn remove_cache_file(file: &Path) {
+    match fs::remove_file(file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log_cache_remove_failure("file", file, &e),
+    }
+}
+
+fn log_cache_remove_failure(kind: &str, target: &Path, err: &std::io::Error) {
+    crate::logging::log_error(
+        "db",
+        "cache_remove",
+        "删除缓存失败，缓存残留在磁盘上",
+        serde_json::json!({ "kind": kind, "path": target.display().to_string(), "error": err.to_string() }),
+    );
+}

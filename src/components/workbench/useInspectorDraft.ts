@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StyleDraft } from '@/components/workbench/RegionStyleFields';
+import { buildPreviewRegion, clampStyleDraft } from '@/components/workbench/numericInput';
+import { createDraftScheduler, type DraftScheduler } from '@/components/workbench/draftScheduler';
 import {
   DEFAULT_TYPESET_POLICY,
   resolveEffectiveRegionDraftDefaults,
@@ -33,35 +35,6 @@ function toStyleDraft(r: RegionItem | null, policy: TypesetPolicy = DEFAULT_TYPE
   };
 }
 
-function buildPreviewRegion(
-  base: RegionItem,
-  tr: string,
-  src: string,
-  st: StyleDraft,
-): RegionItem {
-  const fs = st.fs.trim() ? Number(st.fs) : null;
-  const lh = Number(st.lh) || 1.25;
-  const ls = Number.isFinite(Number(st.ls)) ? Number(st.ls) : 0;
-  const rot = Number.isFinite(Number(st.rot)) ? Number(st.rot) : 0;
-  const sw = Math.max(0, Number(st.sw) || 0);
-  const tc = st.tc || '#000000';
-  const sc = sw > 0 ? st.sc : base.stroke_color;
-  return {
-    ...base,
-    translated_text: tr,
-    source_text: src,
-    font_size: fs !== null && Number.isFinite(fs) ? fs : null,
-    line_height: lh,
-    letter_spacing: ls,
-    rotation: rot,
-    text_color: tc,
-    stroke_color: sc,
-    stroke_width: sw,
-    bg_color: st.bg && st.bg.trim() ? st.bg : null,
-    manual_edited: true,
-  };
-}
-
 interface UseInspectorDraftOptions {
   region: RegionItem | null;
   typesetPolicy?: TypesetPolicy;
@@ -82,27 +55,23 @@ export function useInspectorDraft({
   const [draftSrc, setDraftSrc] = useState('');
   const [draftStyle, setDraftStyle] = useState<StyleDraft>(() => toStyleDraft(null, typesetPolicy));
 
-  const timerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
   const pendingRef = useRef<RegionItem | null>(null);
   const lastIdRef = useRef<string | null>(null);
   const regionRef = useRef(region);
   const onUpdateRef = useRef(onUpdateRegion);
   const onPreviewRef = useRef(onLivePreviewChange);
+  // 防抖保存的计时：输入法组合进行中不计时，否则拼音串会被当成译文写进去
+  const schedulerRef = useRef<DraftScheduler | null>(null);
 
   regionRef.current = region;
   onUpdateRef.current = onUpdateRegion;
   onPreviewRef.current = onLivePreviewChange;
 
-  const clearTimer = () => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
   const flush = useCallback(async () => {
-    clearTimer();
+    schedulerRef.current?.cancel();
+    // 输入法还在组合：此刻提交落库的是拼音串，等组合结束后由调度器重新提交
+    if (schedulerRef.current?.composing) return;
     const candidate = pendingRef.current;
     if (!dirtyRef.current || !candidate) {
       onPreviewRef.current(null);
@@ -112,10 +81,15 @@ export function useInspectorDraft({
     pendingRef.current = null;
     try {
       await onUpdateRef.current(candidate);
+      // 越界的数值已按后端值域保存，输入框同步回写成同一个值
+      setDraftStyle((s) => clampStyleDraft(s));
     } finally {
       if (!dirtyRef.current) onPreviewRef.current(null);
     }
   }, []);
+
+  if (schedulerRef.current === null) schedulerRef.current = createDraftScheduler(() => { void flush(); });
+  const scheduler = schedulerRef.current;
 
   useEffect(() => {
     registerFlush?.(flush);
@@ -128,11 +102,13 @@ export function useInspectorDraft({
     const nextId = region?.id ?? null;
     if (lastIdRef.current !== nextId) {
       if (dirtyRef.current && pendingRef.current) {
-        clearTimer();
+        scheduler.cancel();
         const stale = pendingRef.current;
         dirtyRef.current = false;
         pendingRef.current = null;
-        void onUpdateRef.current(stale);
+        // 组合还没结束就被切走：这份草稿是拼音串，不能落库
+        if (!scheduler.composing) void onUpdateRef.current(stale);
+        scheduler.compositionEnd();
       }
       onPreviewRef.current(null);
       lastIdRef.current = nextId;
@@ -155,10 +131,7 @@ export function useInspectorDraft({
     dirtyRef.current = true;
     pendingRef.current = preview;
     onPreviewRef.current(preview);
-    clearTimer();
-    timerRef.current = window.setTimeout(() => {
-      void flush();
-    }, 400);
+    scheduler.schedule();
   }, [flush]);
 
   const updateTranslation = (val: string) => {
@@ -185,5 +158,7 @@ export function useInspectorDraft({
     updateSource,
     updateStyle,
     flush,
+    compositionStart: scheduler.compositionStart,
+    compositionEnd: scheduler.compositionEnd,
   };
 }

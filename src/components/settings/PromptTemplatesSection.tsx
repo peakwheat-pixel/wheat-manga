@@ -8,7 +8,7 @@ import type { PromptTemplateItem, SavePromptTemplateInput } from '@/lib/types';
 
 interface PromptTemplatesSectionProps {
   templates: PromptTemplateItem[];
-  onSaveTemplate: (input: SavePromptTemplateInput) => Promise<void>;
+  onSaveTemplate: (input: SavePromptTemplateInput) => Promise<boolean>;
   onDeleteTemplate: (id: string) => Promise<void>;
 }
 
@@ -24,13 +24,15 @@ export function PromptTemplatesSection({
 
   const handleAdd = async () => {
     if (!name.trim() || !sysPrompt.trim()) return;
-    await onSaveTemplate({
+    const saved = await onSaveTemplate({
       id: null,
       name: name.trim(),
       category,
       system_prompt: sysPrompt.trim(),
       user_prompt: userPrompt.trim() || '请严格遵守术语表输出译文。',
     });
+    // 保存失败时保留已输入的内容，避免模板重名等后端报错后需要全部重输
+    if (!saved) return;
     setName('');
     setSysPrompt('');
     setUserPrompt('');

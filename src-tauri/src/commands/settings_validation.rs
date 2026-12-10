@@ -1,7 +1,7 @@
 use crate::db::models::SaveProviderInput;
 use crate::db::{repo_settings, DbManager};
 use crate::error::{AppError, AppResult};
-use crate::security::endpoint;
+use crate::security::{credentials, endpoint};
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
     const ALLOWED: [&str; 37] = [
@@ -101,7 +101,8 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
                 return Err(AppError::Validation(format!("{key} 仅允许 #RRGGBB 格式颜色")));
             }
         }
-        "typeset.narration_font_family" | "typeset.sfx_font_family" | "translation.active_template_id" => {
+        "typeset.narration_font_family" | "typeset.sfx_font_family" | "typeset.default_font_family"
+        | "translation.active_template_id" => {
             let Some(s) = value.as_str() else {
                 return Err(AppError::Validation(format!("{key} 仅允许字符串")));
             };
@@ -139,6 +140,58 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
             if !value.as_f64().is_some_and(|v| v.is_finite() && (0.15..=0.65).contains(&v)) {
                 return Err(AppError::Validation(
                     "detector.conf_threshold 仅允许 0.15..=0.65 数值".into(),
+                ));
+            }
+        }
+        "inpaint.strategy" => {
+            if !value.as_str().is_some_and(|s| matches!(s, "lama" | "auto" | "solid_fill")) {
+                return Err(AppError::Validation(
+                    "inpaint.strategy 仅允许 lama / auto / solid_fill".into(),
+                ));
+            }
+        }
+        "default.sfx_policy" => {
+            if !value.as_str().is_some_and(|s| matches!(s, "skip" | "translate")) {
+                return Err(AppError::Validation("default.sfx_policy 仅允许 skip / translate".into()));
+            }
+        }
+        // 区间与 pipeline::region_ops::resolve_llm_config 读取时的 clamp(15, 600) 一致
+        "translation.timeout_secs" => {
+            if !value.as_u64().is_some_and(|v| (15..=600).contains(&v)) {
+                return Err(AppError::Validation(
+                    "translation.timeout_secs 仅允许 15..=600 秒整数".into(),
+                ));
+            }
+        }
+        // 与 validate_provider_input 的 provider_id 规则一致
+        "translation.active_provider_id" => {
+            if !value.as_str().is_some_and(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            }) {
+                return Err(AppError::Validation(
+                    "translation.active_provider_id 仅允许 1-64 位字母、数字、-、_".into(),
+                ));
+            }
+        }
+        // 格式与 ai::registry 扫描模型时的 is_valid_plugin_id 一致；空串表示未指定
+        "model.active.detector" | "model.active.ocr" | "model.active.inpaint" | "model.active.upscale" => {
+            if !value.as_str().is_some_and(|s| s.is_empty() || credentials::is_valid_plugin_id(s)) {
+                return Err(AppError::Validation(format!("{key} 仅允许模型标识符或空串")));
+            }
+        }
+        "typeset.default_line_height" => {
+            if !value.as_f64().is_some_and(|v| v.is_finite() && (0.8..=3.0).contains(&v)) {
+                return Err(AppError::Validation(
+                    "typeset.default_line_height 仅允许 0.8..=3.0 数值".into(),
+                ));
+            }
+        }
+        "typeset.default_stroke_width" => {
+            if !value.as_f64().is_some_and(|v| v.is_finite() && (0.0..=12.0).contains(&v)) {
+                return Err(AppError::Validation(
+                    "typeset.default_stroke_width 仅允许 0..=12 数值".into(),
                 ));
             }
         }

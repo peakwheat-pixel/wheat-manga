@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { FileDown, FileUp, X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { mapWithLimit } from '@/lib/mapWithLimit';
 import { api } from '@/lib/tauri';
+import { applyTextImportPageByPage, describeTextImportFailure, type TextImportPageJob } from '@/lib/textImportApply';
 import {
   exportBookToJson,
   exportBookToLabelPlus,
@@ -12,6 +13,9 @@ import {
 } from '@/lib/textExchange';
 import type { BookSummary, IssueMarkerItem, PageItem, RegionItem } from '@/lib/types';
 import type { Snapshot } from '@/components/workbench/usePageHistory';
+
+/** 整书逐页读取气泡时同时在途的请求数上限 */
+const PAGE_LOAD_CONCURRENCY = 8;
 
 interface TextExchangeModalProps {
   open: boolean;
@@ -57,7 +61,8 @@ export function TextExchangeModal({
 
   const loadAllRegions = async () => {
     const map = new Map<string, RegionItem[]>();
-    const lists = await Promise.all(pages.map((p) => api.listPageRegions(p.id)));
+    // 几百页的书逐页读取：限制同时在途的请求数，避免一次发出几百个
+    const lists = await mapWithLimit(pages, PAGE_LOAD_CONCURRENCY, (p) => api.listPageRegions(p.id));
     pages.forEach((p, idx) => map.set(p.id, lists[idx] ?? []));
     return map;
   };
@@ -65,10 +70,12 @@ export function TextExchangeModal({
   const handleExport = async (kind: 'json' | 'labelplus') => {
     if (busy || pages.length === 0) return;
     const ext = kind === 'json' ? 'json' : 'txt';
-    const picked = await saveDialog({
+    // 保存位置由 Rust 侧的对话框选定，这里只拿到一次性令牌与文件名
+    const picked = await api.pickExportTarget({
       title: kind === 'json' ? '导出整书校对 JSON' : '导出整书 LabelPlus TXT',
-      defaultPath: `${book.title}_校对文本.${ext}`,
-      filters: [{ name: kind === 'json' ? '校对 JSON' : 'LabelPlus TXT', extensions: [ext] }],
+      defaultFileName: `${book.title}_校对文本.${ext}`,
+      filterName: kind === 'json' ? '校对 JSON' : 'LabelPlus TXT',
+      filterExts: [ext],
     }).catch(() => null);
     if (!picked) return;
 
@@ -78,8 +85,8 @@ export function TextExchangeModal({
       const content = kind === 'json'
         ? exportBookToJson(book.title, pages, regionsByPage)
         : exportBookToLabelPlus(book.title, pages, regionsByPage);
-      await api.writeExportedTextFile(picked, content);
-      onNotify('info', `已导出校对文本：${picked}`);
+      await api.writeExportedTextFile(picked.token, content);
+      onNotify('info', `已导出校对文本：${picked.fileName}`);
     } catch (err) {
       onNotify('error', String(err));
     } finally {
@@ -89,21 +96,21 @@ export function TextExchangeModal({
 
   const handlePickImport = async () => {
     if (busy || pages.length === 0) return;
-    const picked = await openDialog({
+    // 对话框与读取都在 Rust 侧完成，文件路径不经过前端
+    const picked = await api.pickImportTextFile({
       title: '选择校对文本（NewManga JSON / LabelPlus TXT）',
-      multiple: false,
-      filters: [{ name: '校对文本', extensions: ['json', 'txt'] }],
-    }).catch(() => null);
-    const path = typeof picked === 'string' ? picked : null;
-    if (!path) return;
+      defaultFileName: '',
+      filterName: '校对文本',
+      filterExts: ['json', 'txt'],
+    }).catch((err) => { onNotify('error', String(err)); return null; });
+    if (!picked) return;
 
     setBusy(true);
     try {
-      const [content, regionsByPage] = await Promise.all([api.readImportTextFile(path), loadAllRegions()]);
-      const parsed = parseTextExchange(content, path);
+      const regionsByPage = await loadAllRegions();
+      const parsed = parseTextExchange(picked.content, picked.fileName);
       const nextPlan = planTextImport(pages, regionsByPage, parsed.pages);
-      const fname = path.replaceAll('\\', '/').split('/').pop() ?? path;
-      setPlan({ filename: fname, format: parsed.format, plan: nextPlan, regionsByPage });
+      setPlan({ filename: picked.fileName, format: parsed.format, plan: nextPlan, regionsByPage });
     } catch (err) {
       onNotify('error', String(err));
     } finally {
@@ -115,7 +122,7 @@ export function TextExchangeModal({
     if (!plan || busy || plan.plan.willUpdateCount === 0) return;
     setBusy(true);
     try {
-      let appliedPages = 0;
+      const jobs: TextImportPageJob[] = [];
       for (const [pageId, updates] of plan.plan.pageUpdates.entries()) {
         const page = pages.find((p) => p.id === pageId);
         const orig = plan.regionsByPage.get(pageId);
@@ -125,12 +132,29 @@ export function TextExchangeModal({
           const nextTxt = updates.get(r.id);
           return nextTxt === undefined ? r : { ...r, translated_text: nextTxt, manual_edited: true };
         });
-        await api.syncPageRegionsSnapshot(pageId, page.updated_at, nextRegions, orig, links, links);
-        onPushHistory(pageId, { regions: orig, links });
-        appliedPages += 1;
+        jobs.push({
+          pageId,
+          apply: async () => {
+            await api.syncPageRegionsSnapshot(pageId, page.updated_at, nextRegions, orig, links, links);
+            onPushHistory(pageId, { regions: orig, links });
+          },
+        });
       }
+      // 逐页写入并汇总：某一页失败不中断，后面的页继续回填
+      const { okPageIds, failed } = await applyTextImportPageByPage(jobs);
       await onAfterImport();
-      onNotify('info', `校对文本回填完成：更新 ${plan.plan.willUpdateCount} 条译文（涉及 ${appliedPages} 页，支持 Ctrl+Z 撤销）`);
+      if (failed.length === 0) {
+        onNotify('info', `校对文本回填完成：更新 ${plan.plan.willUpdateCount} 条译文（涉及 ${okPageIds.length} 页，支持 Ctrl+Z 撤销）`);
+      } else {
+        onNotify('error', describeTextImportFailure({
+          okPages: okPageIds.length,
+          failedPages: failed.map((f) => {
+            const idx = pages.findIndex((p) => p.id === f.pageId);
+            return idx >= 0 ? String(idx + 1) : '?';
+          }),
+          firstError: failed[0]?.error ?? null,
+        }));
+      }
       onClose();
     } catch (err) {
       onNotify('error', String(err));

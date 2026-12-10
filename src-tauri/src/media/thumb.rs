@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::db::pool::DbManager;
 use crate::error::{AppError, AppResult};
+use crate::media::image_limits::decode_bounded;
 use crate::media::reader::{read_bounded_bytes, read_page_raw, MediaPayload};
 
 const THUMB_MAX_SIDE: u32 = 280;
@@ -41,8 +42,7 @@ pub fn read_or_create_page_thumb(db: &DbManager, page_id: &str) -> AppResult<Med
         return Ok(raw);
     }
 
-    let decoded = image::load_from_memory(&raw.bytes)
-        .map_err(|e| AppError::Validation(format!("缩略图原图解码失败: {e}")))?;
+    let decoded = decode_bounded(&raw.bytes)?;
     let thumb = if decoded.width().max(decoded.height()) > THUMB_MAX_SIDE {
         decoded.thumbnail(THUMB_MAX_SIDE, THUMB_MAX_SIDE)
     } else {

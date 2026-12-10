@@ -161,12 +161,25 @@ pub fn provider(id: &str, url: &str, vlm: bool) -> AppResult<Option<String>> {
     authorize(record.as_deref(), url, vlm, builtin)
 }
 
+/// 读凭据记录的函数：生产环境读系统凭据管理器；测试注入不触碰它的实现
+pub type RecordReader = fn(&str) -> AppResult<Option<String>>;
+
+/// 生产环境使用的读取函数（系统凭据管理器）
+pub fn default_record_reader() -> RecordReader {
+    credentials::read_record
+}
+
 pub fn plugin(account: &str, url: &str) -> AppResult<Option<String>> {
+    plugin_with(default_record_reader(), account, url)
+}
+
+/// `plugin` 的可注入版本：凭据记录由 `read_record` 提供，其余判定相同
+pub fn plugin_with(read_record: RecordReader, account: &str, url: &str) -> AppResult<Option<String>> {
     let loopback = Url::parse(url.trim())
         .ok()
         .and_then(|u| u.host_str().map(|h| matches!(h, "127.0.0.1" | "localhost" | "::1" | "[::1]")))
         .unwrap_or(false);
-    authorize(credentials::read_record(account)?.as_deref(), url, false, loopback)
+    authorize(read_record(account)?.as_deref(), url, false, loopback)
 }
 
 #[cfg(test)]
@@ -184,7 +197,10 @@ mod tests {
         assert!(authorize(Some("legacy"),url,false,true).is_err());
         assert!(authorize(None,url,true,false).is_err());
         assert!(authorize(None,url,false,false).is_err());
-        assert!(plugin("missing-non-loopback-account", "https://remote.example.org/upscale").is_err());
+        // 凭据记录由测试提供，不读真实的凭据管理器
+        fn no_record(_: &str) -> AppResult<Option<String>> { Ok(None) }
+        assert!(plugin_with(no_record, "missing-non-loopback-account", "https://remote.example.org/upscale").is_err());
+        assert_eq!(plugin_with(no_record, "any", "http://127.0.0.1:8080/upscale").unwrap(), None, "回环地址免信任确认");
         for bad in ["https://user:secret@example.org","https://example.org/?key=value","file:///a"] {
             assert!(canonical(bad).is_err());
         }

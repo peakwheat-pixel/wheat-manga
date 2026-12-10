@@ -63,18 +63,31 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     pendingScrollRef.current = null;
   }, []);
 
+  /** 立即把待保存的滚动位置落盘（清掉防抖计时器） */
+  const flushPendingScrollSave = useCallback(() => {
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    const cur = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    if (cur) onScrollMemory(cur.y, cur.idx);
+  }, [onScrollMemory]);
+
   useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        window.clearTimeout(debounceRef.current);
-        debounceRef.current = null;
-        if (pendingScrollRef.current) {
-          onScrollMemory(pendingScrollRef.current.y, pendingScrollRef.current.idx);
-          pendingScrollRef.current = null;
-        }
-      }
+    // 直接关闭窗口（而不是切换页面）时不会触发 effect cleanup：
+    // 靠 pagehide / visibilitychange 把最后一段滚动位置落盘
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingScrollSave();
     };
-  }, [state.book_id, state.layout_mode, onScrollMemory]);
+    window.addEventListener('pagehide', flushPendingScrollSave);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingScrollSave);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushPendingScrollSave();
+    };
+  }, [state.book_id, state.layout_mode, flushPendingScrollSave]);
 
   // 书签锚点只在用户尚未接管时有效。接管与否只认真实滚动输入，不能靠 scroll 事件推断：
   // 慢图加载后的校准同样会触发 scroll 事件，据此判定会把正在阅读的用户拉回书签位置

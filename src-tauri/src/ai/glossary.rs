@@ -10,7 +10,7 @@ use crate::db::{repo_books, repo_glossary, repo_regions, DbManager};
 use crate::error::{AppError, AppResult};
 
 #[derive(Deserialize)]
-struct ExtractedTerm {
+pub(crate) struct ExtractedTerm {
     source_term: String,
     target_term: String,
     #[serde(default)]
@@ -36,19 +36,40 @@ pub fn filter_confirmed_glossary(items: &[GlossaryTermItem]) -> Vec<GlossaryTerm
         .collect()
 }
 
-/// 从整卷多页均匀采样最多 max_lines 行 OCR 对白，避免长卷只采到前几页
+/// 术语采样送入 Prompt 的总字符上限：行数上限之外再兜一层，防止大段独白撑爆模型上下文
+pub(crate) const MAX_SAMPLE_CHARS: usize = 12_000;
+
+/// 从整卷多页均匀采样最多 max_lines 行 OCR 对白，避免长卷只采到前几页；
+/// 总字符数同时不超过 `MAX_SAMPLE_CHARS`
 pub(crate) fn sample_lines_evenly(page_lines: &[Vec<String>], max_lines: usize) -> Vec<String> {
+    sample_lines_within(page_lines, max_lines, MAX_SAMPLE_CHARS)
+}
+
+/// 超出字符上限时按比例减少行数后重新均匀采样，而不是只保留采样结果的开头几行
+fn sample_lines_within(page_lines: &[Vec<String>], max_lines: usize, max_chars: usize) -> Vec<String> {
     let flat: Vec<String> = page_lines.iter().flat_map(|v| v.iter().cloned()).collect();
-    if flat.len() <= max_lines {
+    if flat.is_empty() {
         return flat;
     }
-    let mut out = Vec::with_capacity(max_lines);
-    let step = flat.len() as f64 / max_lines.max(1) as f64;
-    for i in 0..max_lines {
-        let idx = ((i as f64 * step).floor() as usize).min(flat.len() - 1);
-        out.push(flat[idx].clone());
+    let mut count = max_lines.min(flat.len());
+    loop {
+        let step = flat.len() as f64 / count.max(1) as f64;
+        let mut out: Vec<String> = (0..count)
+            .map(|i| ((i as f64 * step).floor() as usize).min(flat.len() - 1))
+            .map(|idx| flat[idx].clone())
+            .collect();
+        let total: usize = out.iter().map(|s| s.chars().count()).sum();
+        if total <= max_chars {
+            return out;
+        }
+        if count == 1 {
+            // 单行就超限：只保留该行开头
+            out[0] = out[0].chars().take(max_chars).collect();
+            return out;
+        }
+        let scaled = (count as u64).saturating_mul(max_chars as u64) / total as u64;
+        count = (scaled as usize).clamp(1, count - 1);
     }
-    out
 }
 
 /// 整卷 OCR 文本均匀采样汇总并调用外部 LLM 提取专有名词建议，库操作全部移入阻塞池防占用异步线程
@@ -105,39 +126,68 @@ pub async fn extract_book_glossary(
 
     let raw = post_chat_completion(client, cfg, &body).await?;
     let no_think = strip_think_blocks(&raw);
-    let cleaned = strip_json_fence(&no_think);
-    let parsed: Vec<ExtractedTerm> = serde_json::from_str(cleaned)
-        .map_err(|_| AppError::Validation("解析术语提取结果 JSON 格式失败（响应非合法术语数组）".to_string()))?;
+    let parsed = parse_extracted_terms(strip_json_fence(&no_think))?;
 
     let db_w = db.clone();
     let bid_w = book_id.to_string();
     tokio::task::spawn_blocking(move || -> AppResult<Vec<GlossaryTermItem>> {
         let existing = repo_glossary::list_glossary_terms(&db_w, Some(&bid_w))?;
-        for item in parsed {
-            let src = item.source_term.trim();
-            if src.is_empty() || existing.iter().any(|e| e.source_term == src) {
-                continue;
-            }
-            let tagged_note = match item.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(n) => format!("auto: {n}"),
-                None => "auto".to_string(),
-            };
-            let _ = repo_glossary::upsert_glossary_term(
-                &db_w,
-                SaveGlossaryInput {
-                    id: None,
-                    book_id: Some(bid_w.clone()),
-                    source_term: src.to_string(),
-                    target_term: item.target_term,
-                    is_do_not_translate: item.is_do_not_translate,
-                    note: Some(tagged_note),
-                },
-            );
-        }
+        persist_extracted_terms(&bid_w, &existing, &parsed, |input| {
+            repo_glossary::upsert_glossary_term(&db_w, input)
+        })?;
         repo_glossary::list_glossary_terms(&db_w, Some(&bid_w))
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+/// 解析 LLM 返回的术语数组（`cleaned` 为去掉 think 块与代码围栏后的文本）
+pub(crate) fn parse_extracted_terms(cleaned: &str) -> AppResult<Vec<ExtractedTerm>> {
+    serde_json::from_str(cleaned)
+        .map_err(|_| AppError::Validation("解析术语提取结果 JSON 格式失败（响应非合法术语数组）".to_string()))
+}
+
+/// 把提取出的术语逐条写入术语表（已存在的 source_term 跳过），返回新写入的条数。
+/// 任一条写失败即返回错误：LLM 已经返回的术语不能静默丢失，而界面仍显示提取成功
+pub(crate) fn persist_extracted_terms<T, F>(
+    book_id: &str,
+    existing: &[GlossaryTermItem],
+    parsed: &[ExtractedTerm],
+    mut upsert: F,
+) -> AppResult<usize>
+where
+    F: FnMut(SaveGlossaryInput) -> AppResult<T>,
+{
+    let mut saved = 0usize;
+    for item in parsed {
+        let src = item.source_term.trim();
+        if src.is_empty() || existing.iter().any(|e| e.source_term == src) {
+            continue;
+        }
+        let tagged_note = match item.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(n) => format!("auto: {n}"),
+            None => "auto".to_string(),
+        };
+        let res = upsert(SaveGlossaryInput {
+            id: None,
+            book_id: Some(book_id.to_string()),
+            source_term: src.to_string(),
+            target_term: item.target_term.clone(),
+            is_do_not_translate: item.is_do_not_translate,
+            note: Some(tagged_note),
+        });
+        if let Err(e) = res {
+            crate::logging::log_error(
+                "glossary",
+                "extract_upsert_failed",
+                "术语提取结果写入失败，已中止后续写入",
+                serde_json::json!({ "book_id": book_id, "saved": saved, "error": e.to_string() }),
+            );
+            return Err(e);
+        }
+        saved += 1;
+    }
+    Ok(saved)
 }
 
 #[cfg(test)]

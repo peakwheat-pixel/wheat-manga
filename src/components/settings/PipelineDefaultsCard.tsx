@@ -69,7 +69,7 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting }: PipelineDefa
             <span className="font-mono text-[var(--ink)]">{confDraft.toFixed(2)}</span>
           </div>
           <input type="range" min={0.15} max={0.65} step={0.01} value={confDraft} onChange={(e) => setConfDraft(Number(e.target.value))} onPointerUp={() => Math.abs(confDraft - detectorConf) > 1e-4 && void onSetSetting('detector.conf_threshold', Number(confDraft.toFixed(2)))} onBlur={() => Math.abs(confDraft - detectorConf) > 1e-4 && void onSetSetting('detector.conf_threshold', Number(confDraft.toFixed(2)))} onKeyUp={() => Math.abs(confDraft - detectorConf) > 1e-4 && void onSetSetting('detector.conf_threshold', Number(confDraft.toFixed(2)))} className="mt-2 h-1.5 w-full cursor-pointer accent-[var(--accent)]" />
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">默认 0.28 兼顾小字召回；调低抓更多弱对比文字，调高减少误检。</p>
+          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">默认 0.28 兼顾小字召回；调低抓更多弱对比文字，调高减少误检。仅对主力模型生效；备选检测器以它自己 model.json 里的阈值为准。</p>
         </div>
       </div>
 

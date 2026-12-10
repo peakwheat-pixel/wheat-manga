@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell, type ToastItem } from '@/components/AppShell';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { currentActivity } from '@/lib/workbenchActivity';
 import { api } from '@/lib/tauri';
 import type { AppInfo, BookSummary, NavTab } from '@/lib/types';
@@ -77,8 +78,10 @@ export default function App() {
     <AppShell
       activeTab={activeTab}
       onTabChange={(tab) => {
-        if (currentActivity() === 'saving') {
-          notify('info', '正在保存精修，请稍后切换页面。');
+        // 整卷导出的会话在后端持有全局锁，弹窗被切走后没人收尾，所以导出进行中同样不许切页
+        const activity = currentActivity();
+        if (activity === 'saving' || activity === 'exporting') {
+          notify('info', activity === 'saving' ? '正在保存精修，请稍后切换页面。' : '正在导出，请稍后切换页面。');
           return;
         }
         setActiveTab(tab);
@@ -91,39 +94,47 @@ export default function App() {
       onDismissToast={() => setToast(null)}
     >
       {activeTab === 'bookshelf' && (
-        <BookshelfPage
-          books={books}
-          onRefreshBooks={refreshAll}
-          onOpenWorkbench={openWorkbench}
-          onOpenReader={openReader}
-          onOpenQuickWorkspace={openQuickWorkspace}
-          onNotify={notify}
-        />
+        <ErrorBoundary scope="书架">
+          <BookshelfPage
+            books={books}
+            onRefreshBooks={refreshAll}
+            onOpenWorkbench={openWorkbench}
+            onOpenReader={openReader}
+            onOpenQuickWorkspace={openQuickWorkspace}
+            onNotify={notify}
+          />
+        </ErrorBoundary>
       )}
       {activeTab === 'workbench' && (
-        <WorkbenchPage key={selectedBookId}
-          books={books}
-          selectedBookId={selectedBookId}
-          targetPage={workbenchTargetPage}
-          onConsumeTargetPage={() => setWorkbenchTargetPage(null)}
-          onSelectBook={setSelectedBookId}
-          onRefreshBooks={refreshAll}
-          onNotify={notify}
-        />
+        <ErrorBoundary key={selectedBookId} scope="工作台">
+          <WorkbenchPage key={selectedBookId}
+            books={books}
+            selectedBookId={selectedBookId}
+            targetPage={workbenchTargetPage}
+            onConsumeTargetPage={() => setWorkbenchTargetPage(null)}
+            onSelectBook={setSelectedBookId}
+            onRefreshBooks={refreshAll}
+            onNotify={notify}
+          />
+        </ErrorBoundary>
       )}
       {activeTab === 'reader' && (
-        <ReaderPage key={selectedBookId}
-          books={books}
-          selectedBookId={selectedBookId}
-          targetPage={readerTargetPage}
-          onConsumeTargetPage={() => setReaderTargetPage(null)}
-          onSelectBook={setSelectedBookId}
-          onOpenWorkbenchAtPage={openWorkbenchAtPage}
-          onNotify={notify}
-        />
+        <ErrorBoundary key={selectedBookId} scope="阅读器">
+          <ReaderPage key={selectedBookId}
+            books={books}
+            selectedBookId={selectedBookId}
+            targetPage={readerTargetPage}
+            onConsumeTargetPage={() => setReaderTargetPage(null)}
+            onSelectBook={setSelectedBookId}
+            onOpenWorkbenchAtPage={openWorkbenchAtPage}
+            onNotify={notify}
+          />
+        </ErrorBoundary>
       )}
       {activeTab === 'settings' && (
-        <SettingsPage appInfo={appInfo} onRefreshAll={refreshAll} onNotify={notify} />
+        <ErrorBoundary scope="设置">
+          <SettingsPage appInfo={appInfo} onRefreshAll={refreshAll} onNotify={notify} />
+        </ErrorBoundary>
       )}
     </AppShell>
   );

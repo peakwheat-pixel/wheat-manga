@@ -17,10 +17,11 @@ use crate::db::models::PageItem;
 use crate::db::models_pipeline::{PipelineProgressEvent, PipelineRunSummary};
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
+use crate::pipeline::cancel_scope;
 use crate::pipeline::orchestrator::{
     resolve_active_models, resolve_detector_conf_threshold, resolve_inpaint_strategy,
     resolve_llm_config, resolve_mask_dilate_offset, seed_window_from_preceding, select_target_pages,
-    BookPipelineParams,
+    BookPipelineParams, GLOSSARY_DONE_HINT,
 };
 use crate::pipeline::page_runner::{OnlyBranch, PageRunConfig, TranslationSource};
 use crate::pipeline::step_progress::{elapsed_ms_since, make_step_event, run_page_streaming};
@@ -35,6 +36,14 @@ fn resolved_loopback_target(translation: TranslationSource<'_>) -> Option<(Strin
     let origin = Url::parse(llm.base_url.trim()).ok()?.origin().ascii_serialization();
     let model = (!llm.model.trim().is_empty()).then(|| llm.model.trim().to_string());
     Some((origin, model))
+}
+
+/// 错峰两个阶段的逐页进度事件（stage 为 visual / translate）
+fn stage_event(book_id: &str, page: &PageItem, stage: &str, message: String, page_index: usize, total_pages: usize) -> PipelineProgressEvent {
+    PipelineProgressEvent {
+        book_id: book_id.to_string(), page_id: Some(page.id.clone()), page_index, total_pages,
+        stage: stage.to_string(), message, mode: Some("staggered".to_string()), ..Default::default()
+    }
 }
 
 pub(crate) async fn run_staggered_book_pages(
@@ -124,7 +133,13 @@ where
     let incremental = params.only_page_id.is_none()
         && params.page_indices.is_none_or(|v| v.is_empty())
         && !params.retry_failed_only;
-    let is_inpaint_only = |p: &PageItem| incremental && p.status == "done" && p.clean_file_missing;
+    // 译文已完成、擦除未完成的页（含 done 但底图缺失）只补跑擦除分支：不重译，也不重跑检测与 OCR。
+    // 擦除 skipped 表示本来就没有需要擦的框，属于已完成
+    let is_inpaint_only = |p: &PageItem| {
+        incremental
+            && ((p.status == "done" && p.clean_file_missing)
+                || (p.translate_status == "done" && !matches!(p.inpaint_status.as_str(), "done" | "skipped")))
+    };
     let is_translate_resume = |p: &PageItem| {
         incremental
             && !p.clean_file_missing
@@ -167,25 +182,19 @@ where
             translate_queue.push(page.clone());
             continue;
         }
-        emit(PipelineProgressEvent {
-            book_id: params.book_id.to_string(),
-            page_id: Some(page.id.clone()),
-            page_index: idx + 1,
-            total_pages,
-            stage: "visual".to_string(),
-            message: format!("错峰 1/2 · 视觉与擦除 第 {}/{} 页（第 {} 页）", idx + 1, total_pages, page.page_index + 1),
-            mode: Some("staggered".to_string()),
-            ..Default::default()
-        });
+        emit(stage_event(params.book_id, page, "visual", format!("错峰 1/2 · 视觉与擦除 第 {}/{} 页（第 {} 页）", idx + 1, total_pages, page.page_index + 1), idx + 1, total_pages));
         ran_any_visual = true;
         let inpaint_only = is_inpaint_only(page);
         let branch = if inpaint_only { OnlyBranch::Inpaint } else { OnlyBranch::VisualOnly };
         let visual_cfg = PageRunConfig { only_branch: Some(branch), ..cfg };
-        match run_page_streaming(db, page, &[], &visual_cfg, params.book_id, idx + 1, total_pages, &mut emit).await {
+        let run_page = cancel_scope::with_cancel_flag(Some(cancel_flag.clone()), run_page_streaming(db, page, &[], &visual_cfg, params.book_id, idx + 1, total_pages, &mut emit));
+        match run_page.await {
             Ok(_) => {
                 if inpaint_only { succeeded += 1; } else { translate_queue.push(page.clone()); }
             }
             Err(e) => {
+                // 用户点了停止：这一页是在阶段边界或在途翻译请求上被中断的，不算失败
+                if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
                 crate::logging::log_error("staggered", "visual", &e.to_string(),
                     serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
                 failed += 1;
@@ -219,7 +228,7 @@ where
                 || emit(make_step_event(params.book_id, "staggered", 0, t_len, "glossary", "started", None, None, "正在自动提取整卷专有名词术语表…")),
             ).await;
             if extracted.is_some() {
-                emit(make_step_event(params.book_id, "staggered", t_len, t_len, "glossary", "done", Some(elapsed_ms_since(g_started)), None, "术语提取完成"));
+                emit(make_step_event(params.book_id, "staggered", t_len, t_len, "glossary", "done", Some(elapsed_ms_since(g_started)), None, GLOSSARY_DONE_HINT));
             }
         }
 
@@ -228,16 +237,7 @@ where
         let mut last_page_idx: Option<i64> = None;
         for (t_idx, page) in translate_queue.iter().enumerate() {
             if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
-            emit(PipelineProgressEvent {
-                book_id: params.book_id.to_string(),
-                page_id: Some(page.id.clone()),
-                page_index: t_idx + 1,
-                total_pages: t_total,
-                stage: "translate".to_string(),
-                message: format!("错峰 2/2 · 大模型翻译 第 {}/{} 页（第 {} 页）", t_idx + 1, t_total, page.page_index + 1),
-                mode: Some("staggered".to_string()),
-                ..Default::default()
-            });
+            emit(stage_event(params.book_id, page, "translate", format!("错峰 2/2 · 大模型翻译 第 {}/{} 页（第 {} 页）", t_idx + 1, t_total, page.page_index + 1), t_idx + 1, t_total));
             let is_contiguous = last_page_idx == Some(page.page_index - 1);
             if !is_contiguous || window.is_empty() {
                 let (db_w, ap, pid_w) = (db.clone(), all_pages.clone(), page.id.clone());
@@ -248,7 +248,8 @@ where
             let ctx_slice: Vec<_> = window.iter().cloned().collect();
             let tr_cfg = PageRunConfig { only_branch: Some(OnlyBranch::Translate), ..cfg };
             ran_any_translate = true;
-            match run_page_streaming(db, page, &ctx_slice, &tr_cfg, params.book_id, t_idx + 1, t_total, &mut emit).await {
+            let run_page = cancel_scope::with_cancel_flag(Some(cancel_flag.clone()), run_page_streaming(db, page, &ctx_slice, &tr_cfg, params.book_id, t_idx + 1, t_total, &mut emit));
+            match run_page.await {
                 Ok(lines) => {
                     succeeded += 1;
                     last_page_idx = Some(page.page_index);
@@ -261,6 +262,7 @@ where
                     }
                 }
                 Err(e) => {
+                    if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
                     crate::logging::log_error("staggered", "translate", &e.to_string(),
                         serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
                     failed += 1;

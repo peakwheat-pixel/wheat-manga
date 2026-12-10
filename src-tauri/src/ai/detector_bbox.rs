@@ -5,10 +5,14 @@ pub fn expand_region_bbox(
     bubble_box: Option<[f32; 4]>,
     solo_in_bubble: bool,
 ) -> [f32; 4] {
+    // 非有限分量按 0 处理：NaN 会让下方 clamp 的下界变成 NaN 而 panic
+    let text_box = text_box.map(|v| if v.is_finite() { v } else { 0.0 });
+    let bubble_box = bubble_box.map(|bb| bb.map(|v| if v.is_finite() { v } else { 0.0 }));
     let tx0 = text_box[0].clamp(0.0, 1.0);
     let ty0 = text_box[1].clamp(0.0, 1.0);
-    let tx1 = (text_box[0] + text_box[2].max(0.002)).clamp(tx0 + 0.002, 1.0);
-    let ty1 = (text_box[1] + text_box[3].max(0.002)).clamp(ty0 + 0.002, 1.0);
+    // 下界封顶到 1.0：框贴右 / 下边缘时 tx0 + 0.002 会超过上界而 panic
+    let tx1 = (text_box[0] + text_box[2].max(0.002)).clamp((tx0 + 0.002).min(1.0), 1.0);
+    let ty1 = (text_box[1] + text_box[3].max(0.002)).clamp((ty0 + 0.002).min(1.0), 1.0);
     let tw = tx1 - tx0;
     let th = ty1 - ty0;
 
@@ -22,8 +26,8 @@ pub fn expand_region_bbox(
     if let Some(bb) = bubble_box {
         let bx0 = bb[0].clamp(0.0, 1.0);
         let by0 = bb[1].clamp(0.0, 1.0);
-        let bx1 = (bb[0] + bb[2].max(0.004)).clamp(bx0 + 0.004, 1.0);
-        let by1 = (bb[1] + bb[3].max(0.004)).clamp(by0 + 0.004, 1.0);
+        let bx1 = (bb[0] + bb[2].max(0.004)).clamp((bx0 + 0.004).min(1.0), 1.0);
+        let by1 = (bb[1] + bb[3].max(0.004)).clamp((by0 + 0.004).min(1.0), 1.0);
         let bw = bx1 - bx0;
         let bh = by1 - by0;
 

@@ -42,7 +42,9 @@ interface WorkbenchRightPanelProps {
   onApplyTypesetToAll: (scope: 'page' | 'book', overrideManual: boolean) => void;
   onUpdateBookOptions?: (languageHint: LanguageHint, sfxPolicy: SfxPolicy) => void;
   onCancelPin: () => void;
-  onCreateIssue: (input: { kind: IssueKind; note: string; posX: number | null; posY: number | null; regionId?: string | null }) => void;
+  onCreateIssue: (input: { kind: IssueKind; note: string; posX: number | null; posY: number | null; regionId?: string | null }) => Promise<boolean>;
+  /** 透传给字体选择器：外置字体加载失败时提示 */
+  onNotify?: (kind: 'info' | 'error', text: string) => void;
   onUpdateIssue: (id: string, kind: IssueKind, note: string, state: IssueState) => void;
   onDeleteIssue: (id: string) => void;
   onJumpToIssue: (issue: IssueMarkerItem) => void;
@@ -56,7 +58,7 @@ export function WorkbenchRightPanel(props: WorkbenchRightPanelProps) {
     onSmartBreak, onReInpaint, onOcrRegion, onRetranslate, onMergeSelected, onDeleteSelected,
     onUpdateSetting, onChangeFontSizeOffset, onResetFontSizeOffset, onChangeBoxPaddingPx, onResetBoxPaddingPx,
     onApplyTypesetToAll, onUpdateBookOptions,
-    onCancelPin, onCreateIssue, onUpdateIssue, onDeleteIssue, onJumpToIssue,
+    onCancelPin, onCreateIssue, onUpdateIssue, onDeleteIssue, onJumpToIssue, onNotify,
   } = props;
 
   const pageLocked = activePage?.page_locked ?? false;
@@ -90,6 +92,7 @@ export function WorkbenchRightPanel(props: WorkbenchRightPanelProps) {
           onResetFontSizeOffset={onResetFontSizeOffset} onChangeBoxPaddingPx={onChangeBoxPaddingPx}
           onResetBoxPaddingPx={onResetBoxPaddingPx} onApplyTypesetToAll={onApplyTypesetToAll}
           onUpdateBookOptions={onUpdateBookOptions}
+          onNotify={onNotify}
         />
       )}
 
