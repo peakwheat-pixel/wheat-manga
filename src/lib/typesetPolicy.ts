@@ -4,6 +4,14 @@ import type { FontItem, RegionItem } from './types.ts';
 export type AlignMode = 'start' | 'center' | 'end';
 export type WritingPref = 'auto' | 'vertical' | 'horizontal';
 
+/** 全局排版默认值的值域，必须与后端 `settings_validation.rs` 的校验一致。
+ *  前端按这里钳制、输入框的 min/max 也引用这里，避免两处各写一套导致越界值被静默改写。 */
+export const TYPESET_DEFAULT_RANGES = {
+  fontSize: { min: 8, max: 180, fallback: 26 },
+  lineHeight: { min: 0.8, max: 3, fallback: 1.15 },
+  strokeWidth: { min: 0, max: 12, fallback: 3 },
+} as const;
+
 export interface TypesetPolicy {
   autoFontEnabled: boolean;
   defaultFontFamily: string;

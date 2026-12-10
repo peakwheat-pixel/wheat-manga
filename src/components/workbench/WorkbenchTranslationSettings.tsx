@@ -5,7 +5,7 @@ import { FontPicker } from '@/components/workbench/FontPicker';
 import { TypesetApplyFooter } from '@/components/workbench/TypesetApplyFooter';
 import { WorkbenchTranslationAdvanced } from '@/components/workbench/WorkbenchTranslationAdvanced';
 import type { BookSummary, FontItem, LanguageHint, SfxPolicy } from '@/lib/types';
-import type { AlignMode, TypesetPolicy, WritingPref } from '@/lib/typesetPolicy';
+import { TYPESET_DEFAULT_RANGES, type AlignMode, type TypesetPolicy, type WritingPref } from '@/lib/typesetPolicy';
 
 interface WorkbenchTranslationSettingsProps {
   activeBook: BookSummary | null;
@@ -44,9 +44,9 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
 
   const inpaintStrategy = String(settingsMap['inpaint.strategy'] ?? 'lama');
 
-  const commitNum = (raw: string, min: number, max: number, fallback: number, key: string, setDraft: (s: string) => void) => {
+  const commitNum = (raw: string, range: { min: number; max: number; fallback: number }, key: string, setDraft: (s: string) => void) => {
     const n = Number(raw);
-    const val = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+    const val = Number.isFinite(n) ? Math.min(range.max, Math.max(range.min, n)) : range.fallback;
     setDraft(String(val));
     onUpdateSetting(key, val);
   };
@@ -79,12 +79,12 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
               <span className="block text-[var(--ink-secondary)]">字号</span>
               <Input
                 type="number"
-                min={8}
-                max={180}
+                min={TYPESET_DEFAULT_RANGES.fontSize.min}
+                max={TYPESET_DEFAULT_RANGES.fontSize.max}
                 disabled={typesetPolicy.autoFontSize}
                 value={fsDraft}
                 onChange={(e) => setFsDraft(e.target.value)}
-                onBlur={() => commitNum(fsDraft, 8, 180, 26, 'typeset.default_font_size', setFsDraft)}
+                onBlur={() => commitNum(fsDraft, TYPESET_DEFAULT_RANGES.fontSize, 'typeset.default_font_size', setFsDraft)}
                 className="h-8 text-center text-xs"
               />
               <label className="inline-flex items-center gap-1.5 rounded bg-[var(--surface-muted)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] cursor-pointer">
@@ -127,11 +127,11 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
               <Input
                 type="number"
                 step={0.05}
-                min={0.8}
-                max={2.5}
+                min={TYPESET_DEFAULT_RANGES.lineHeight.min}
+                max={TYPESET_DEFAULT_RANGES.lineHeight.max}
                 value={lhDraft}
                 onChange={(e) => setLhDraft(e.target.value)}
-                onBlur={() => commitNum(lhDraft, 0.8, 2.5, 1.15, 'typeset.default_line_height', setLhDraft)}
+                onBlur={() => commitNum(lhDraft, TYPESET_DEFAULT_RANGES.lineHeight, 'typeset.default_line_height', setLhDraft)}
                 className="h-8 text-center text-xs"
               />
             </label>
@@ -231,12 +231,12 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
                   <Input
                     type="number"
                     step={0.5}
-                    min={0}
-                    max={10}
+                    min={TYPESET_DEFAULT_RANGES.strokeWidth.min}
+                    max={TYPESET_DEFAULT_RANGES.strokeWidth.max}
                     disabled={!typesetPolicy.defaultStrokeEnabled}
                     value={swDraft}
                     onChange={(e) => setSwDraft(e.target.value)}
-                    onBlur={() => commitNum(swDraft, 0, 10, 3, 'typeset.default_stroke_width', setSwDraft)}
+                    onBlur={() => commitNum(swDraft, TYPESET_DEFAULT_RANGES.strokeWidth, 'typeset.default_stroke_width', setSwDraft)}
                     className="h-8 text-center text-xs"
                   />
                   <p className="text-[10px] text-[var(--ink-muted)]">0 表示无描边。</p>
