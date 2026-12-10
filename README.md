@@ -124,8 +124,12 @@ cargo check --manifest-path src-tauri/Cargo.toml --features cuda --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml --features cuda --lib
 
 # 默认打包：只输出 CUDA 免安装便携版文件夹（需要 CUDA 构建环境）
-# 产物：src-tauri\target\release-dist\v<version>\New-Manga-v2_<version>_x64_cuda_portable\
+# 产物：src-tauri\target\release-dist\New-Manga-v2_x64_cuda_portable\（不带版本号，升级时就地覆盖程序文件）
 npm run build:portable
+
+# 全量打包口径：按版本号各留一份
+# 产物：src-tauri\target\release-dist\v<version>\New-Manga-v2_<version>_x64_cuda_portable\
+node tools/build_portable.mjs --versioned
 
 # 安装包属于「全部成果」口径，仅在明确需要 NSIS + MSI 时使用
 npx tauri build --bundles nsis,msi                            # CPU 版

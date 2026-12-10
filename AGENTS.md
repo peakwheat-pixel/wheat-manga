@@ -86,7 +86,7 @@
 
 * 每次修改完成后必须执行 `cargo check` 与 `npm run typecheck`，确保零编译错误后再交付。
 
-* 默认打包交付口径：除非用户明确要求「全部成果」或类似全量发布表述，否则打包时**默认仅输出 CUDA 免安装便携版文件夹**（`src-tauri/target/release-dist/<version>/New-Manga-v2_<version>_x64_cuda_portable/`，内含 `new-manga-v2.exe`、`portable.flag`、28 个运行库 DLL、`LICENSE` 与便携使用说明），不生成 CPU 包、NSIS/MSI 安装包或压缩包；仅当用户明确要求「全部成果」时，才完整输出 CPU + CUDA 的 NSIS/MSI 安装包、便携包与 `SHA256SUMS.txt`。默认的便携版文件夹由 `npm run build:portable`（`tools/build_portable.mjs`）生成。
+* 默认打包交付口径：除非用户明确要求「全部成果」或类似全量发布表述，否则打包时**默认仅输出 CUDA 免安装便携版文件夹**（`src-tauri/target/release-dist/New-Manga-v2_x64_cuda_portable/`，不含版本号，升级时同一目录覆盖程序文件，内含 `new-manga-v2.exe`、`portable.flag`、28 个运行库 DLL、`LICENSE` 与便携使用说明），不生成 CPU 包、NSIS/MSI 安装包或压缩包；仅当用户明确要求「全部成果」或「全量打包」时，才按版本号分目录输出（`src-tauri/target/release-dist/v<version>/New-Manga-v2_<version>_x64_cuda_portable/`）并完整输出 CPU + CUDA 的 NSIS/MSI 安装包、便携包与 `SHA256SUMS.txt`。默认的便携版文件夹由 `npm run build:portable`（`tools/build_portable.mjs`）生成；「全量打包」口径加 `--versioned`：`node tools/build_portable.mjs --versioned`。
 
 ## 7. 四阶段执行路线图
 

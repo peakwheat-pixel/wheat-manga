@@ -1,10 +1,12 @@
 // 默认打包交付口径（AGENTS.md §6）：只产出 CUDA 免安装便携版文件夹，不生成安装包与压缩包。
+// 默认输出到 release-dist/New-Manga-v2_x64_cuda_portable/（不带版本号，覆盖同一个使用中的便携目录）；
+// 只有「全量打包」时才加 --versioned，按版本号输出到 release-dist/v<version>/New-Manga-v2_<version>_x64_cuda_portable/。
 // 步骤：设置 NM_CUDA_BUNDLE=1 后执行 `tauri build --features cuda --no-bundle`，构建期由 stage_win_crt.mjs
-// 把运行库暂存到 src-tauri/gen/win-crt/；再把 exe、运行库 DLL、LICENSE、便携标记与使用说明组装到
-// src-tauri/target/release-dist/<version>/New-Manga-v2_<version>_x64_cuda_portable/。
-// 用法：node tools/build_portable.mjs [--dry-run] [--skip-build]
+// 把运行库暂存到 src-tauri/gen/win-crt/；再把 exe、运行库 DLL、LICENSE、便携标记与使用说明组装到目标目录。
+// 用法：node tools/build_portable.mjs [--dry-run] [--skip-build] [--versioned]
 //   --dry-run    只打印将要做的事与已具备的文件，不构建、不写任何文件
 //   --skip-build 跳过构建只组装（要求 target/release/new-manga-v2.exe 已经是 --features cuda 构建出来的）
+//   --versioned  按版本号输出到 v<version>/ 子目录（「全量打包」口径），默认不带版本号
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -32,6 +34,8 @@ const BUILD_ARGS = ["tauri", "build", "--features", "cuda", "--no-bundle"];
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has("--dry-run");
 const skipBuild = args.has("--skip-build");
+// 「全量打包」口径才按版本号分子目录；默认输出到固定的 New-Manga-v2_x64_cuda_portable/，升级时就地覆盖程序文件
+const versioned = args.has("--versioned");
 const say = (msg) => console.log(`[build_portable] ${msg}`);
 
 function fileSize(file) {
@@ -52,11 +56,15 @@ function fail(msg) {
   process.exit(1);
 }
 
-// 版本目录沿用既有的 `v<version>` 命名（release-dist/v0.2.0/），文件夹本身不带 v
-function readVersion() {
+// 默认目标：release-dist/New-Manga-v2_x64_cuda_portable/（不带版本号，同一目录多次覆盖，便于长期使用）
+// --versioned 目标：release-dist/v<version>/New-Manga-v2_<version>_x64_cuda_portable/（保留每个版本各一份）
+function readInfo() {
   const conf = JSON.parse(fs.readFileSync(path.join(TAURI_DIR, "tauri.conf.json"), "utf8"));
+  const version = String(conf.version);
   const slug = String(conf.productName).trim().replace(/\s+/g, "-");
-  return { version: String(conf.version), distDir: path.join(DIST_ROOT, `v${conf.version}`, `${slug}_${conf.version}_x64_cuda_portable`) };
+  const folder = versioned ? `${slug}_${version}_x64_cuda_portable` : `${slug}_x64_cuda_portable`;
+  const parent = versioned ? path.join(DIST_ROOT, `v${version}`) : DIST_ROOT;
+  return { version, distDir: path.join(parent, folder) };
 }
 
 function collectDlls() {
@@ -135,11 +143,12 @@ function assemble({ version, distDir }, exe, dlls) {
 }
 
 function main() {
-  const info = readVersion();
+  const info = readInfo();
   const exe = path.join(RELEASE_DIR, EXE_NAME);
   const license = path.join(REPO_ROOT, "LICENSE");
   if (dryRun) say("dry-run：不构建、不写任何文件");
-  say(`版本 ${info.version}，目标目录 ${info.distDir}`);
+  say(`版本 ${info.version}${versioned ? "（全量口径：按版本号分目录）" : "（默认口径：固定目录，不带版本号）"}`);
+  say(`目标目录 ${info.distDir}`);
   const exeNow = fileSize(exe);
   if (skipBuild || dryRun) {
     say(skipBuild ? "跳过构建（--skip-build）" : "实际运行时将执行构建");
