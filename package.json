@@ -11,6 +11,7 @@
     "stage:win-crt": "node tools/stage_win_crt.mjs",
     "stage:win-cuda": "node tools/stage_win_crt.mjs --cuda",
     "build:portable": "node tools/build_portable.mjs",
+    "test:portable:exports": "python -B tools/portable-export-qa/run.py",
     "tauri": "tauri"
   },
   "dependencies": {

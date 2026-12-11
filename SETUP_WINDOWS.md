@@ -66,6 +66,19 @@
 - **「全部成果」口径的安装包与运行库随包交付**：构建 NSIS/MSI 安装包时，会通过 `tools/stage_win_crt.mjs`（以及 `src-tauri/build.rs` 兜底）自动从本机 Visual Studio Build Tools 提取 x64 MSVC CRT 运行库暂存至 `src-tauri/gen/win-crt/` 并映射到安装目录根目录（随包交付，未提交入 Git）；同时在非 CUDA 构建时自动清理 `target/release/` 残留的 CUDA/ORT DLL 以防 WiX 误打包。如需指定自定义运行库目录，可设置环境变量 `VC_REDIST_CRT_DIR`。构建 CUDA 安装包时须设置 `NM_CUDA_BUNDLE=1` 再执行 `npx tauri build --features cuda --bundles nsis,msi`（切勿仅运行 `npm run stage:win-cuda`，因为 `beforeBuildCommand` 会先清空暂存目录），脚本将一并随包打包真实实体 `onnxruntime_providers_shared.dll`、`onnxruntime_providers_cuda.dll` 及 CUDA 13 + cuDNN 9 运行时 DLL（可通过 `ORT_CUDA_DLL_DIR`、`CUDA_BIN_DIR`、`CUDNN_BIN_DIR` 覆盖来源），实现目标机免装 CUDA Toolkit/cuDNN 开箱即用。
 
 ## 5. 开发期门禁（不随应用分发）
+
+### CUDA 便携版导出验收
+
+```powershell
+npm run test:portable:exports
+```
+
+打包完成后在仓库根目录运行。默认测试 `src-tauri/target/release-dist/New-Manga-v2_x64_cuda_portable/`，测试其他便携目录时加 `-- --package "目录路径"`。在中文 Windows x64 登录会话中运行，需有 WebView2 Runtime 和 Python 3.11 或更新版本。首次运行会下载并校验 WinApp CLI 0.8.0。已有同版本工具时可以加 `-- --winapp "winapp.exe 的路径"`。缺少指定版本的 Python 库时，脚本会在临时虚拟环境中安装。
+
+脚本只复制应用程序、DLL 和便携标记，每次新建两页合成书、独立便携库及独立 Win32 桌面。原生保存框通过 `winapp ui` 的 UI Automation 控件操作，前台键鼠保持可用。整卷 ZIP、PDF、单页 PNG、校对 JSON 和 LabelPlus TXT 各验证保存、取消和目标变更拒绝覆盖，共 15 项。所有用例通过后，`src-tauri/target/portable-export-qa/run-*/acceptance.json` 中记录成品校验、目标哈希和数据库检查。失败时命令返回非零，已完成用例和失败详情保存在本次目录的 `cases.jsonl` 和 `worker.log`。
+
+### 其他开发门禁
+
 - **双层 PDF 真实阅读器检索门禁**：安装 `pip install pymupdf pypdfium2` 后运行，样本由测试生成并交给 `tools/check_pdf_search.py`，要求 MuPDF 与 PDFium 都能检索出全部文字且 MuPDF 无告警。
   ```powershell
   cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored pdf_search_reader_gate
