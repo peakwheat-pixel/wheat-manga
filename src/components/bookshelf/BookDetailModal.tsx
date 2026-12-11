@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input } from '@/components/ui/Input';
+import { ArchiveOrderDialog } from './ArchiveOrderDialog';
 import { createLatestRunner } from '@/lib/latestRequest';
 import { api, nmBookCoverUrl } from '@/lib/tauri';
 import type { BookSummary, ChapterSummary } from '@/lib/types';
@@ -35,6 +36,7 @@ export function BookDetailModal({
   const [renameText, setRenameText] = useState('');
   const [pendingDelete, setPendingDelete] = useState<ChapterSummary | null>(null);
   const [coverFailed, setCoverFailed] = useState(false);
+  const [orderOpen, setOrderOpen] = useState(false);
   const runLatestChapters = useMemo(() => createLatestRunner(), []);
 
   useEffect(() => {
@@ -60,6 +62,8 @@ export function BookDetailModal({
     if (book) void loadChapters(book.id);
     else setChapters([]);
   }, [book?.id, book?.page_count, book?.chapter_count]);
+
+  useEffect(() => { setOrderOpen(false); }, [book?.id]);
 
   const handleImportChapter = async (sourceType: 'folder' | 'zip' | 'pdf' | 'images') => {
     if (!book) return;
@@ -148,6 +152,7 @@ export function BookDetailModal({
   };
 
   if (!book) return <dialog ref={ref} className="hidden" />;
+  const isArchive = (type: string) => type === 'zip' || type === 'cbz';
 
   return (
     <dialog
@@ -200,6 +205,9 @@ export function BookDetailModal({
               <Button size="sm" variant="outline" onClick={() => { onClose(); onOpenReader(book.id); }}><BookOpen className="h-3.5 w-3.5" />整书阅读</Button>
               <Button size="sm" variant="outline" onClick={() => onEditBook(book)}><Pencil className="h-3.5 w-3.5" />编辑信息</Button>
               <Button size="sm" variant="outline" onClick={() => onExportBook(book)}><Download className="h-3.5 w-3.5" />整书导出</Button>
+              {(isArchive(book.source_type) || chapters.some((chapter) => isArchive(chapter.source_type))) && (
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => setOrderOpen(true)}>检查页序</Button>
+              )}
             </div>
           </div>
         </div>
@@ -269,6 +277,13 @@ export function BookDetailModal({
           )}
         </div>
       </div>
+      {orderOpen && (
+        <ArchiveOrderDialog key={book.id} bookId={book.id} onClose={() => setOrderOpen(false)}
+          onApplied={async (moved) => {
+            await loadChapters(book.id);
+            onNotify('info', `已修正 ${moved} 页的顺序`);
+          }} />
+      )}
       <ConfirmDialog
         open={pendingDelete !== null}
         title="删除章节"

@@ -67,7 +67,7 @@ const MB_ERR_INVALID_CHARS: u32 = 0x0000_0008;
 
 /// 用 Windows 代码页把本地编码的字节解码成 UTF-8；遇到非法序列返回 None
 #[cfg(windows)]
-fn decode_with_code_page(raw: &[u8], code_page: u32) -> Option<String> {
+pub(super) fn decode_with_code_page(raw: &[u8], code_page: u32) -> Option<String> {
     if raw.is_empty() {
         return Some(String::new());
     }
@@ -87,7 +87,7 @@ fn decode_with_code_page(raw: &[u8], code_page: u32) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn decode_with_code_page(_raw: &[u8], _code_page: u32) -> Option<String> {
+pub(super) fn decode_with_code_page(_raw: &[u8], _code_page: u32) -> Option<String> {
     None
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { clampPageIndex, stepSpreadIndex } from '@/lib/readerLayout';
+import { trackReadingSave } from '@/lib/readingSaves';
 import { createSerializedSaver } from '@/lib/serializedSaver';
 import { api } from '@/lib/tauri';
 import { DEFAULT_TYPESET_POLICY, parseTypesetPolicy, type TypesetPolicy } from '@/lib/typesetPolicy';
@@ -115,7 +116,7 @@ export function useReaderState(
     const next: ReadingStateItem = { ...cur, ...patch };
     setState(next);
     stateRef.current = next;
-    await stateSaver.request(() => stateRef.current);
+    await trackReadingSave(cur.book_id, stateSaver.request(() => stateRef.current));
   }, [stateSaver]);
 
   const pageIdx = useMemo(

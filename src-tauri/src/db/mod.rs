@@ -7,6 +7,7 @@ pub mod paths;
 pub mod pool;
 pub mod repo_books;
 pub mod repo_books_meta;
+pub(crate) mod repo_archive_order;
 pub mod repo_chapters;
 pub mod repo_glossary;
 pub mod repo_issues;

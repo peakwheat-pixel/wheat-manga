@@ -162,12 +162,16 @@ pub(crate) fn archive_pages(
 ) -> AppResult<Vec<NewPageInput>> {
     let mut pages = Vec::with_capacity(entries.len());
     for (idx, (index, name)) in entries.iter().enumerate() {
-        let mut entry = archive.by_index(*index)?;
-        let mut head = Vec::with_capacity(entry.size().min(ARCHIVE_HEAD_BYTES) as usize);
-        let _ = (&mut entry).take(ARCHIVE_HEAD_BYTES).read_to_end(&mut head);
-        pages.push(new_page(idx, name.clone(), imagesize::blob_size(&head).ok().map(page_size)));
+        let entry = archive.by_index(*index)?;
+        pages.push(new_page(idx, name.clone(), archive_page_size(entry)));
     }
     Ok(pages)
+}
+
+pub(super) fn archive_page_size<R: Read>(entry: zip::read::ZipFile<'_, R>) -> Option<(i64, i64)> {
+    let mut head = Vec::with_capacity(entry.size().min(ARCHIVE_HEAD_BYTES) as usize);
+    let _ = entry.take(ARCHIVE_HEAD_BYTES).read_to_end(&mut head);
+    imagesize::blob_size(&head).ok().map(page_size)
 }
 
 /// 零散图片来源：过滤出有效图片、规范化路径、自然序排序并去重

@@ -30,7 +30,7 @@ fn crc32(data: &[u8]) -> u32 {
 
 /// 手写一个只存储不压缩的 ZIP：条目名用给定的原始字节，并且不置 UTF-8 标志（zip 库读出来会是 CP437 乱码）。
 /// zip 库的写入接口只接受合法 UTF-8 的名字，所以这种旧式压缩包只能在测试里手写
-fn build_legacy_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
+pub(super) fn build_legacy_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     let (mut body, mut central) = (Vec::new(), Vec::new());
     for (name, data) in entries {
         let (offset, crc, len) = (body.len() as u32, crc32(data), data.len() as u32);

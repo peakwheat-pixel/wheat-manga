@@ -1,6 +1,23 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { BookSummary, ChapterSummary, LanguageHint, SfxPolicy, TagItem } from './types';
 
+export interface ArchivePageMove {
+  page_id: string;
+  original_name: string;
+  sort_name: string;
+  from: number;
+  to: number;
+  is_trashed: boolean;
+}
+
+export interface ArchiveOrderSection {
+  chapter_id: string | null;
+  title: string;
+  status: 'unchanged' | 'suggested' | 'review' | 'blocked';
+  message: string | null;
+  choices: { token: string; label: string; moves: ArchivePageMove[] }[];
+}
+
 export const bookshelfApi = {
   createBook: (
     title: string,
@@ -60,6 +77,11 @@ export const bookshelfApi = {
 
   reorderChapters: (bookId: string, orderedChapterIds: string[]) =>
     invoke<void>('reorder_chapters', { bookId, orderedChapterIds }),
+
+  previewArchiveOrder: (bookId: string) => invoke<ArchiveOrderSection[]>('preview_archive_order', { bookId }),
+
+  applyArchiveOrder: (bookId: string, chapterId: string | null, token: string) =>
+    invoke<number>('apply_archive_order', { bookId, chapterId, token }),
 
   deleteChapter: (chapterId: string) =>
     invoke<void>('delete_chapter', { chapterId }),

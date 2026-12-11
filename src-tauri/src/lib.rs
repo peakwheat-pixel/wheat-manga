@@ -195,6 +195,8 @@ pub fn run() {
             commands::chapters::import_chapter_to_book,
             commands::chapters::rename_chapter,
             commands::chapters::reorder_chapters,
+            commands::archive_order::preview_archive_order,
+            commands::archive_order::apply_archive_order,
             commands::chapters::delete_chapter,
             commands::chapters::list_tags,
             commands::chapters::upsert_tag,

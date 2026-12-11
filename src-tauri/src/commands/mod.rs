@@ -1,3 +1,4 @@
+pub mod archive_order;
 pub mod books;
 pub mod chapters;
 pub mod export;
