@@ -377,3 +377,60 @@ F-02 和 F-03 新增 5 项 Rust 回归和 3 项 Web 界面回归。覆盖章节�
 | RT-DETR | 检出 1 个框 | 885 ms |
 | Hayai OCR v2.7 | 单图返回 1 条识别结果 | 1,096 ms |
 | LaMa | 擦除结果的输出像素数符合预期 | 391 ms |
+
+## 8. v0.2.0 发布包验收
+
+2026-12-11 至 2026-12-12 基于 main 提交 `dcc693b` 完成默认口径打包和「全部成果」口径打包，发布页为 [v0.2.0](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)。便携版和四个安装包均由该提交构建。
+
+### 8.1 打包前核对
+
+本地 `main` 与 `origin/main` 同为 `dcc693b`，工作区无改动。默认便携目录 `src-tauri/target/release-dist/New-Manga-v2_x64_cuda_portable/` 的 `data\library.sqlite` 完整性检查通过，共 1 本书 169 页，翻译状态为 157 页 `done`、12 页 `skipped`，擦除状态为 169 页 `done`，没有停在 `running` 的页面，`export-staging\` 为空，也没有运行中的实例。组装只覆盖程序文件，该目录的 `data\` 原样保留，打包后的程序与本次 `--features cuda` 构建产物的 SHA-256 一致。
+
+### 8.2 产物与载荷核对
+
+| 产物 | 大小（bytes） | 载荷核对 |
+|---|---|---|
+| `New-Manga-v2_0.2.0_x64_cuda_portable/` | 1,692,529,524 | `new-manga-v2.exe`、`portable.flag`、28 个运行库 DLL、`LICENSE` 与使用说明，不含 `data\` |
+| `New-Manga-v2_0.2.0_x64_cuda_setup.exe` | 962,157,163 | 28 个运行库 DLL 齐全 |
+| `New-Manga-v2_0.2.0_x64_cuda.msi` | 1,124,315,136 | 28 个运行库 DLL 齐全，另含 `DirectML.dll`、`onnxruntime_providers_tensorrt.dll`、`onnxruntime_providers_nv_tensorrt_rtx.dll` 与 `new_manga_v2_lib.dll` |
+| `New-Manga-v2_0.2.0_x64_cpu_setup.exe` | 14,369,174 | 9 个 MSVC CRT DLL，无 CUDA、cuDNN 或 ORT CUDA Provider |
+| `New-Manga-v2_0.2.0_x64_cpu.msi` | 38,617,088 | 9 个 MSVC CRT DLL、`DirectML.dll` 与 `new_manga_v2_lib.dll`，无 CUDA、cuDNN 或 ORT CUDA Provider |
+
+用 7-Zip 列出两个 NSIS 安装包的文件清单，用 Windows Installer 的 `File` 表列出两个 MSI 的文件清单。28 个运行库由 MSVC CRT 9 个、ORT CUDA Provider 2 个、CUDA 13 运行时 7 个和 cuDNN 9 运行时 10 个组成。CPU 与 CUDA 两套 `tauri build --bundles nsis,msi` 均成功，`npm run typecheck` 通过。
+
+```text
+95c9d06a870da82e2287597bf1bca2480d7848a17e0c089f14549b65d5c3b346  New-Manga-v2_0.2.0_x64_cpu_setup.exe
+9a7d05040908c6dd587aa0fc2c598bb927b1e649df012db87aa82afb273e0422  New-Manga-v2_0.2.0_x64_cpu.msi
+8dd432f137134d9952ac64f5bfeff705aa7a0ccee393aa7aad141d12f2c626cd  New-Manga-v2_0.2.0_x64_cuda_setup.exe
+8258406ec3c8e7e2b982f245ad8d0300dfab33dbbfe0cef8ef103be96c213260  New-Manga-v2_0.2.0_x64_cuda.msi
+```
+
+CUDA 便携版目录内 `new-manga-v2.exe` 的 SHA-256 为 `c61440a3f7d6d4e3283220ee458ecefb631f06c4004d49d7c194ccdb03855ff9`。
+
+发布页的四个安装包和 `SHA256SUMS.txt` 先以草稿上传，再按 GitHub 记录的大小和 SHA-256 与本地文件逐个核对，五项均一致后才正式发布。
+
+### 8.3 后台导出验收
+
+对默认便携目录和 `v0.2.0` 版本化目录各执行一次 `npm run test:portable:exports`，每次 15 项均通过。两次测试副本的 `new-manga-v2.exe` 与发布目录中的程序 SHA-256 一致。每次都新建两页合成书 `N19-N21 QA` 和独立便携库，译文为 `Audit text 1`、`Audit text 2`。测试副本和 WinApp CLI 0.8.0 运行在独立的 Win32 桌面内，第一次为 `WheatQac95b1f34e948`，第二次为 `WheatQa388dd50789a1`。全部 30 个原生保存对话框均非前台窗口，前台键鼠保持可用。
+
+| 入口 | 正常保存 | 中文原生对话框取消 | 选定后目标变更 |
+|---|---|---|---|
+| N19 整卷 ZIP | `saved-book.zip` 含 `0001.webp`、`0002.webp`，均为 `660 × 850`，覆盖已有目标前经原生确认 | 未创建 `cancel-book.zip` | 选定后新建 `changed-book.zip`，应用拒绝覆盖 |
+| N19 整卷 PDF | `saved-book.pdf` 共两页，两页均可提取对应译文 | 未创建 `cancel-book.pdf` | 原生确认覆盖后原地改写 `changed-book.pdf`，应用拒绝覆盖 |
+| N21 单页 PNG | `saved-page.png` 为 `660 × 850` PNG，已叠加译文 | 未创建 `cancel-page.png` | 选定后新建 `changed-page.png`，应用拒绝覆盖 |
+| N21 校对 JSON | `saved-proof.json` 格式为 `new-manga-text-v1`，两页译文均正确 | 未创建 `cancel-proof.json` | 原生确认覆盖后替换 `changed-proof.json`，应用拒绝覆盖 |
+| N21 LabelPlus TXT | `saved-proof.txt` 中两页译文顺序正确 | 未创建 `cancel-proof.txt` | 选定后新建 `changed-proof.txt`，应用拒绝覆盖 |
+
+每次外部变更后，应用均显示「导出目标在选择后发生变化，已拒绝覆盖，请重新选择保存位置」，目标文件的 SHA-256 与外部写入后的值一致。两次验收中各格式的保存产物字节数相同，测试源图的 SHA-256 保持一致，SQLite 完整性和外键检查通过，验收期间发布包程序哈希未变化。验收后默认便携目录的 `data\library.sqlite` 仍是打包前的那一份，测试副本的程序文件已删除，没有残留进程。
+
+[默认目录验收记录](../../src-tauri/target/portable-export-qa/run-6wb1beog/acceptance.json) · [版本化目录验收记录](../../src-tauri/target/portable-export-qa/run-spt4ve4q/acceptance.json) · [发布说明](../../src-tauri/target/release-dist/v0.2.0/RELEASE_NOTES_v0.2.0.md)
+
+### 8.4 未执行项
+
+本版没有对安装包做实际安装、静默部署和隔离环境启动测试，载荷结论只来自文件清单。`v0.1.0` 发布说明中的纯净 `PATH` 沙盒验收和真机 GPU 全链路冒烟结果没有在 `v0.2.0` 上重跑。便携版目录没有作为发布页资产上传。
+
+### 8.5 打包顺序与过程记录
+
+CPU 构建的 `beforeBuildCommand` 会清理 `target\release\` 中的 CUDA 和 ORT Provider DLL，并把 `gen\win-crt\` 重建为仅 MSVC CRT，因此全量口径先出 CUDA 便携版和 CUDA 安装包，最后出 CPU 安装包。CPU 构建之后执行 `node tools/build_portable.mjs --versioned --skip-build --dry-run` 会被运行库校验拦下，提示缺少 `onnxruntime_providers_cuda.dll`。
+
+本次为避免 WiX 误打包旧载荷，在构建 CUDA 安装包前清空了 `src-tauri\target\release\bundle\`，其中 `v0.1.0` 的两个本地安装包副本随之删除。`v0.1.0` 发布页上的资产未受影响。

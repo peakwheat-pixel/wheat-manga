@@ -2,7 +2,7 @@
 
 基于 **Tauri 2 (Rust) + React 19 + TypeScript + Tailwind CSS** 构建的 Windows 单进程漫画本地翻译、擦除、精修与阅读桌面工作台。
 
-- 下载：[GitHub Releases](https://github.com/peakwheat-pixel/wheat-manga/releases)。当前源码版本 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）；已发布的安装包目前是 [v0.1.0](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.1.0)
+- 下载：[GitHub Releases](https://github.com/peakwheat-pixel/wheat-manga/releases)。当前源码版本 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）；已发布的安装包是 [v0.2.0](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)
 - 一级页面结构：书架（Bookshelf）、工作台（Workbench）、阅读器（Reader）、设置（Settings）
 
 ---
@@ -34,13 +34,13 @@
 
 ### 1. 选择版本（Windows x64）
 
-当前源码版本为 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）。默认交付物是 **CUDA 免安装便携版文件夹** `New-Manga-v2_<version>_x64_cuda_portable/`（整个文件夹放到任意可写目录即可运行，数据保存在程序同级 `data\`）；NSIS `.exe` 与 MSI `.msi` 安装包只在「全部成果」口径下提供。已发布的安装包目前是 v0.1.0，见 [v0.1.0 发布页](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.1.0)（附 `SHA256SUMS.txt`）：
+当前源码版本为 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）。默认交付物是 **CUDA 免安装便携版文件夹** `New-Manga-v2_<version>_x64_cuda_portable/`（整个文件夹放到任意可写目录即可运行，数据保存在程序同级 `data\`）；NSIS `.exe` 与 MSI `.msi` 安装包只在「全部成果」口径下提供。已发布的安装包是 v0.2.0，见 [v0.2.0 发布页](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)（附 `SHA256SUMS.txt`）：
 
 | 版本 | 适用场景 | 运行库说明 |
 | :--- | :--- | :--- |
 | **CUDA 便携版（默认交付）** | 具备 NVIDIA 独显、不想安装 | 文件夹内自带全部运行库 DLL（MSVC CRT + ORT CUDA + CUDA 13 + cuDNN 9），目标机免装 CUDA Toolkit 与 cuDNN；源码打包见第四节 `npm run build:portable` |
 | **CUDA 版安装包（推荐）** | 具备 NVIDIA 独显与显卡驱动的 Windows 10/11 | 安装包已内置全部 **28 个运行库 DLL**（MSVC CRT + ORT CUDA + CUDA 13 + cuDNN 9），**目标机免装 CUDA Toolkit 与 cuDNN**，仅需系统具备支持 CUDA 13 的 NVIDIA 驱动 |
-| **CPU 版** | 无 NVIDIA 独显 / 仅轻量化校对与导出 | 仅包含 MSVC CRT 基础运行库（体积约 13–28 MiB），不含 CUDA/cuDNN；属于「全部成果」口径 |
+| **CPU 版** | 无 NVIDIA 独显 / 仅轻量化校对与导出 | 仅包含 MSVC CRT 基础运行库（安装包约 14–37 MiB），不含 CUDA/cuDNN；属于「全部成果」口径 |
 
 > 系统要求：Windows 10/11 x64，以及 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。
 
