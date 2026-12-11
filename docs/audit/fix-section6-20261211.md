@@ -193,9 +193,10 @@
 
 1. **N7 的丢弃点实际是 4 处，不是旧日志说的 3 处**。旧日志另有一处 216 行「翻译失败状态」的 `let _ = spawn_blocking(...).await`，与 265 行闭包内丢弃同类。已在修复中一并覆盖。
 2. **`expect(actual).toBe(expected, msg)` 在 vitest 里是类型错误**（第二参数应传给 `expect`，不是 `toBe`）。N42 扩大范围后查出 3 处，这类错误在 vitest 运行时会被静默忽略（消息不显示），只在类型检查里能发现——说明 N42 的检查范围确实有必要。
-3. **`%TEMP%` 的实际残留比日志记录的少**。第二轮口径是 `nmv2-*` 22435 个 / 13.6 GB，2026-12-11 按授权清理时实测 `nmv2-*` 已是 **0 个**（此前已被清过），只剩 3 个 `nmv2_fix_log_fix-g3-corrupt_*`（各含一份 119 字节的 `db/writer_panic` 测试日志），已删除。清理后 `%TEMP%` 下 `nmv2-` / `nmv2_` 前缀为 0。
-   剩余 `nm-*` 目录共 2989 个、约 43.7 GB，逐个抽查确认是其他会话的构建/工作目录（`nm-release-smoke-*` 含 `cargo`/`target`、`nm-review-*` 含 `.cargo`/`dist`、`nm-recheck-*` 含 `npm-cache`/`target`），不是本任务测试残留，未动。
-   另有 2581 个 `nm-d4-*` / `nm-tile-*` 空目录（每个只含一个空 `allowed` 子目录，合计 0 字节），项目代码里搜不到创建这些名字的位置，不在 V61 授权范围内，未删。
+3. **`%TEMP%` 的实际残留比日志记录的少，且大目录全是本项目的**。第二轮口径是 `nmv2-*` 22435 个 / 13.6 GB，2026-12-11 按授权清理时实测 `nmv2-*` 已是 **0 个**（此前已被清过），只剩 3 个 `nmv2_fix_log_fix-g3-corrupt_*`（各含一份 119 字节的 `db/writer_panic` 测试日志），已删除。清理后 `%TEMP%` 下 `nmv2-` / `nmv2_` 前缀为 0。
+   剩余 `nm-*` 目录 2989 个、约 43.7 GB。**逐个核查后确认其中 41.9 GB 是本项目的副本，不是其他项目**：`nm-release-smoke-*`（18.1 GB，含 `src/` 完整源码、`bin/new-manga-v2.exe` + `portable.flag`、`cpu-target`/`cuda-target`、`full-golden` 对拍数据）、`nm-review-*`（13.6 GB，含 `AGENTS.md`/`DB_SCHEMA.md`/`src-tauri`/`target`）、`nm-recheck-*`（10.9 GB，同上）。此前把它们当成「其他会话的构建缓存」的判断是错的，已在报告中更正。
+   按「只清编译缓存」处置，删除 10 项（两个 `target`/`cpu-target`+`cuda-target`、三个 `node_modules`、三个 `npm-cache`/`npmcache`），全部成功，C 盘可用空间 404.58 → 442.35 GB（**释放 37.77 GB**）。三个副本 41.9 → 2.02 GB，源码、便携 exe、黄金集对拍数据、修复前备份均保留。
+   另有 2581 个 `nm-d4-*` / `nm-tile-*` 空目录（每个只含一个空 `allowed` 子目录，合计 0 字节），项目代码里搜不到创建这些名字的位置，未删。
 4. **`media/pdf_budget.rs` 与 `pdf_geometry.rs` 都贴着 300 行上限**（改后 124 / 300 行）。后续若还要加 PDF 闸门，建议先拆分 `pdf_geometry.rs` 的矩阵运算部分。
 5. RF-DETR 采集链路由 CPU 替身测试覆盖，真实权重在不同设备上的数值变化见下方 GPU 对拍。
 
