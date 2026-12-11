@@ -2,6 +2,7 @@ use tauri::State;
 
 use crate::commands::books::normalize_import_opts;
 use crate::db::models::{BookSummary, ChapterSummary, TagItem};
+use crate::db::repo_books_meta::BatchDeleteBooksResult;
 use crate::db::{repo_books_meta, repo_chapters, repo_tags};
 use crate::error::{AppError, AppResult};
 use crate::media::importer_scan;
@@ -43,12 +44,15 @@ pub fn update_book_meta(
 }
 
 #[tauri::command]
-pub async fn batch_delete_books(state: State<'_, AppState>, book_ids: Vec<String>) -> AppResult<usize> {
+pub async fn batch_delete_books(
+    state: State<'_, AppState>,
+    book_ids: Vec<String>,
+) -> AppResult<BatchDeleteBooksResult> {
     let _guard = state.try_acquire_lock("批量移除书籍", "移除书籍")?;
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || repo_books_meta::batch_delete_books(&db, book_ids))
         .await
-        .map_err(|e| AppError::Channel(e.to_string()))?
+        .map_err(|e| AppError::Channel(e.to_string()))
 }
 
 #[tauri::command]

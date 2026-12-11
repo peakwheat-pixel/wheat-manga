@@ -18,6 +18,11 @@ export interface ArchiveOrderSection {
   choices: { token: string; label: string; moves: ArchivePageMove[] }[];
 }
 
+export interface BatchDeleteBooksResult {
+  removed_book_ids: string[];
+  failures: { book_id: string; error: string }[];
+}
+
 export const bookshelfApi = {
   createBook: (
     title: string,
@@ -54,7 +59,7 @@ export const bookshelfApi = {
     }),
 
   batchDeleteBooks: (bookIds: string[]) =>
-    invoke<number>('batch_delete_books', { bookIds }),
+    invoke<BatchDeleteBooksResult>('batch_delete_books', { bookIds }),
 
   listBookChapters: (bookId: string) =>
     invoke<ChapterSummary[]>('list_book_chapters', { bookId }),

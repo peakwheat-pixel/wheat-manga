@@ -24,6 +24,7 @@ mod g16_test_isolation;
 mod g17_section6;
 #[cfg(windows)]
 mod g18_archive_order;
+mod g19_bookshelf_state;
 mod pipeline_support;
 
 /// 把进程级全局日志目录切到临时目录，结束时恢复；调用方须持有 `crate::tests::LOG_TEST_LOCK`

@@ -1,5 +1,8 @@
+use std::collections::HashSet;
+
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::db::models::BookSummary;
@@ -117,13 +120,31 @@ pub fn update_book_meta(
     get_book_summary(db, &ret_id)?.ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))
 }
 
-pub fn batch_delete_books(db: &DbManager, book_ids: Vec<String>) -> AppResult<usize> {
-    let mut removed = 0usize;
-    for bid in book_ids {
-        delete_book(db, bid)?;
-        removed += 1;
+#[derive(Debug, Serialize)]
+pub struct BatchDeleteFailure {
+    pub book_id: String,
+    pub error: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct BatchDeleteBooksResult {
+    pub removed_book_ids: Vec<String>,
+    pub failures: Vec<BatchDeleteFailure>,
+}
+
+pub fn batch_delete_books(db: &DbManager, book_ids: Vec<String>) -> BatchDeleteBooksResult {
+    let mut result = BatchDeleteBooksResult::default();
+    let mut seen = HashSet::new();
+    for book_id in book_ids.into_iter().filter(|id| seen.insert(id.clone())) {
+        match delete_book(db, book_id.clone()) {
+            Ok(()) => result.removed_book_ids.push(book_id),
+            Err(error) => result.failures.push(BatchDeleteFailure {
+                book_id,
+                error: error.to_string(),
+            }),
+        }
     }
-    Ok(removed)
+    result
 }
 
 pub fn get_or_create_quick_workspace(db: &DbManager) -> AppResult<BookSummary> {

@@ -6,6 +6,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use crate::db::models::ChapterSummary;
 use crate::db::pool::DbManager;
 use crate::db::repo_books::NewPageInput;
+use crate::db::repo_reading_order::{remap_reading_state, visible_pages, OrderChange};
 use crate::db::source_guard::remove_cache_file;
 use crate::error::{AppError, AppResult};
 
@@ -217,6 +218,7 @@ pub fn reorder_chapters(db: &DbManager, book_id: String, ordered_chapter_ids: Ve
         }
         let now = Utc::now().to_rfc3339();
         let tx = conn.transaction()?;
+        let before = visible_pages(&tx, &book_id)?;
         {
             let mut stmt = tx.prepare("UPDATE chapters SET sort_order = ?1, updated_at = ?2 WHERE id = ?3")?;
             for (idx, cid) in ordered_chapter_ids.iter().enumerate() {
@@ -224,6 +226,10 @@ pub fn reorder_chapters(db: &DbManager, book_id: String, ordered_chapter_ids: Ve
             }
         }
         reindex_book_pages_tx(&tx, &book_id)?;
+        let after = visible_pages(&tx, &book_id)?;
+        if before != after {
+            remap_reading_state(&tx, &book_id, &before, &after, OrderChange::Chapters)?;
+        }
         tx.commit()?;
         Ok(())
     })
@@ -257,8 +263,13 @@ pub fn delete_chapter(db: &DbManager, chapter_id: String) -> AppResult<()> {
     }
     db.write(move |conn| {
         let tx = conn.transaction()?;
+        let before = visible_pages(&tx, &bid_del)?;
         tx.execute("DELETE FROM chapters WHERE id = ?1", params![cid_del])?;
         reindex_book_pages_tx(&tx, &bid_del)?;
+        let after = visible_pages(&tx, &bid_del)?;
+        if before != after {
+            remap_reading_state(&tx, &bid_del, &before, &after, OrderChange::Chapters)?;
+        }
         tx.commit()?;
         Ok(())
     })?;

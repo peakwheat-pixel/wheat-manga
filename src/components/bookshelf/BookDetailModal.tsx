@@ -10,6 +10,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input } from '@/components/ui/Input';
 import { ArchiveOrderDialog } from './ArchiveOrderDialog';
 import { createLatestRunner } from '@/lib/latestRequest';
+import { waitForReadingSaves } from '@/lib/readingSaves';
 import { api, nmBookCoverUrl } from '@/lib/tauri';
 import type { BookSummary, ChapterSummary } from '@/lib/types';
 
@@ -23,7 +24,6 @@ interface BookDetailModalProps {
   onRefreshBooks: () => Promise<void>;
   onNotify: (kind: 'info' | 'error', text: string) => void;
 }
-
 export function BookDetailModal({
   book, onClose, onEditBook, onOpenWorkbench, onOpenReader, onExportBook, onRefreshBooks, onNotify,
 }: BookDetailModalProps) {
@@ -110,6 +110,7 @@ export function BookDetailModal({
     next.splice(nextIdx, 0, moved);
     setBusy(true);
     try {
+      await waitForReadingSaves(book.id);
       await api.reorderChapters(book.id, next.map((c) => c.id));
       await loadChapters(book.id);
       await onRefreshBooks();
@@ -140,6 +141,7 @@ export function BookDetailModal({
     if (!book || !ch) return;
     setBusy(true);
     try {
+      await waitForReadingSaves(book.id);
       await api.deleteChapter(ch.id);
       await loadChapters(book.id);
       await onRefreshBooks();

@@ -6,6 +6,7 @@ import { BookDetailModal } from '@/components/bookshelf/BookDetailModal';
 import { BookFormModal, type BookFormMode } from '@/components/bookshelf/BookFormModal';
 import { ImportMenu } from '@/components/bookshelf/ImportMenu';
 import { TagManagerModal } from '@/components/bookshelf/TagManagerModal';
+import { useBatchBookRemoval } from '@/components/bookshelf/useBatchBookRemoval';
 import { ExportBookModal } from '@/components/export/ExportBookModal';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -40,9 +41,7 @@ export function BookshelfPage({
   const [dragOver, setDragOver] = useState(false);
   const [languageHint, setLanguageHint] = useState<LanguageHint>('auto');
   const [sfxPolicy, setSfxPolicy] = useState<SfxPolicy>('skip');
-  const [batchMode, setBatchMode] = useState(false);
-  const [checkedIds, setCheckedIds] = useState<string[]>([]);
-  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
+  const batch = useBatchBookRemoval(books, onRefreshBooks, onNotify);
   const [deletingBook, setDeletingBook] = useState<BookSummary | null>(null);
   const [exportingBook, setExportingBook] = useState<BookSummary | null>(null);
   const [detailBookId, setDetailBookId] = useState<string | null>(null);
@@ -142,20 +141,6 @@ export function BookshelfPage({
     }
   };
 
-  const handleBatchDelete = async () => {
-    setBatchConfirmOpen(false);
-    if (checkedIds.length === 0) return;
-    try {
-      const n = await api.batchDeleteBooks(checkedIds);
-      setCheckedIds([]);
-      setBatchMode(false);
-      await onRefreshBooks();
-      onNotify('info', `已批量移除 ${n} 本书籍（磁盘原文件未受影响）`);
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  };
-
   return (
     <div className="relative space-y-4">
       {dragOver && (
@@ -204,15 +189,27 @@ export function BookshelfPage({
           <option value="done">已完成</option>
           <option value="failed">有失败页</option>
         </Select>
-        <Button size="sm" variant={batchMode ? 'primary' : 'outline'} onClick={() => { setBatchMode((v) => !v); setCheckedIds([]); }}>
-          <CheckSquare className="h-3.5 w-3.5" />{batchMode ? '退出批量管理' : '批量管理'}
+        <Button size="sm" variant={batch.active ? 'primary' : 'outline'} disabled={batch.removing} onClick={batch.toggle}>
+          <CheckSquare className="h-3.5 w-3.5" />{batch.active ? '退出批量管理' : '批量管理'}
         </Button>
-        {batchMode && checkedIds.length > 0 && (
-          <Button size="sm" variant="danger" onClick={() => setBatchConfirmOpen(true)}>
-            <Trash2 className="h-3.5 w-3.5" />批量移除 ({checkedIds.length})
+        {batch.active && batch.selected.length > 0 && (
+          <Button size="sm" variant="danger" disabled={batch.removing} onClick={() => batch.setConfirmOpen(true)}>
+            <Trash2 className="h-3.5 w-3.5" />批量移除 ({batch.selected.length})
           </Button>
         )}
       </div>
+
+      {batch.failures.length > 0 && (
+        <div className="space-y-1 rounded-lg border border-red-300 bg-[var(--danger-soft)] p-3 text-sm text-[var(--danger)]">
+          <div className="flex items-center justify-between gap-2">
+            <span>批量移除失败明细（{batch.failures.length} 本）</span>
+            <Button size="sm" variant="ghost" onClick={batch.dismissFailures}>关闭明细</Button>
+          </div>
+          <ul className="max-h-40 list-disc overflow-auto break-words pl-5">
+            {batch.failures.map(({ bookId, title, error }) => <li key={bookId}>《{title}》：{error}</li>)}
+          </ul>
+        </div>
+      )}
 
       {tags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -247,8 +244,8 @@ export function BookshelfPage({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {filtered.map((book, idx) => (
             <BookCard
-              key={book.id} book={book} index={idx} batchMode={batchMode} checked={checkedIds.includes(book.id)}
-              onToggleChecked={(id) => setCheckedIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]))}
+              key={book.id} book={book} index={idx} batchMode={batch.active} checked={batch.selected.includes(book.id)}
+              onToggleChecked={batch.toggleBook}
               onOpenDetail={(b) => setDetailBookId(b.id)}
               onOpenWorkbench={onOpenWorkbench}
               onOpenReader={onOpenReader}
@@ -280,10 +277,10 @@ export function BookshelfPage({
         onConfirm={handleConfirmDelete} onCancel={() => setDeletingBook(null)}
       />
       <ConfirmDialog
-        open={batchConfirmOpen} title={`批量移除选中的 ${checkedIds.length} 本书籍？`}
+        open={batch.confirmOpen} title={`批量移除选中的 ${batch.selected.length} 本书籍？`}
         description="仅移除书架索引与应用内缓存，磁盘上的原始漫画文件不会被删除。"
         confirmLabel="确认批量移除" cancelLabel="取消" destructive
-        onConfirm={() => void handleBatchDelete()} onCancel={() => setBatchConfirmOpen(false)}
+        onConfirm={() => void batch.remove()} onCancel={() => batch.setConfirmOpen(false)}
       />
       <ExportBookModal open={exportingBook !== null} book={exportingBook} onClose={() => setExportingBook(null)} onNotify={onNotify} />
     </div>

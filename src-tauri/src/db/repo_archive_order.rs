@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, Transaction};
 use serde::Serialize;
 
+use crate::db::repo_reading_order::{remap_reading_state, OrderChange, ReadingPage};
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 
@@ -62,7 +62,7 @@ pub(crate) fn apply_page_order(
             return Err(expired_preview());
         }
 
-        remap_reading_state(&tx, &book_id, &before, &new_indices)?;
+        remap_archive_reading_state(&tx, &book_id, &before, &new_indices)?;
         // 临时页号位于整本书现有页号之后，避开逐行检查的唯一约束。
         let highest = before.last().map_or(0, |page| page.index.max(0));
         let mut update =
@@ -82,64 +82,19 @@ pub(crate) fn apply_page_order(
     })
 }
 
-fn remap_reading_state(
+fn remap_archive_reading_state(
     tx: &Transaction<'_>,
     book_id: &str,
     pages: &[OrderPage],
     new_indices: &HashMap<String, i64>,
 ) -> AppResult<()> {
-    let Some((current, bookmarks, layout)) = tx.query_row(
-        "SELECT current_page_index, bookmarks_json, layout_mode FROM reading_state WHERE book_id = ?1",
-        [book_id],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
-    ).optional()? else { return Ok(()); };
-
-    let visible: Vec<_> = pages.iter().filter(|page| !page.is_trashed).collect();
+    let visible: Vec<_> = pages.iter().filter(|page| !page.is_trashed)
+        .map(|page| ReadingPage { id: page.id.clone(), index: page.index })
+        .collect();
     let mut next = visible.clone();
     next.sort_by_key(|page| new_indices.get(&page.id).copied().unwrap_or(page.index));
     if next == visible {
         return Ok(());
     }
-    let invalid =
-        || AppError::Validation("阅读位置或书签无法安全映射，请在阅读器中确认后重试".into());
-    let positions: HashMap<_, _> = next
-        .iter()
-        .enumerate()
-        .map(|(i, page)| (page.id.as_str(), i as i64))
-        .collect();
-    let remap = |index: i64| {
-        usize::try_from(index)
-            .ok()
-            .and_then(|i| visible.get(i))
-            .and_then(|page| positions.get(page.id.as_str()).copied())
-            .ok_or_else(invalid)
-    };
-    // 条漫滚动记录可能直接存数据库页号。可见页有空洞时，两种索引用法无法无损区分。
-    if layout == "strip"
-        && visible
-            .iter()
-            .enumerate()
-            .any(|(i, page)| page.index != i as i64)
-    {
-        return Err(invalid());
-    }
-    let current = remap(current)?;
-    let mut bookmarks: Vec<i64> = serde_json::from_str::<Vec<i64>>(&bookmarks)
-        .map_err(|_| invalid())?
-        .into_iter()
-        .map(remap)
-        .collect::<Result<_, _>>()?;
-    bookmarks.sort_unstable();
-    tx.execute(
-        "UPDATE reading_state SET current_page_index = ?1, bookmarks_json = ?2,
-             scroll_offset_y = CASE WHEN layout_mode = 'strip' THEN 0.0 ELSE scroll_offset_y END,
-             updated_at = ?3 WHERE book_id = ?4",
-        params![
-            current,
-            serde_json::to_string(&bookmarks)?,
-            Utc::now().to_rfc3339(),
-            book_id
-        ],
-    )?;
-    Ok(())
+    remap_reading_state(tx, book_id, &visible, &next, OrderChange::ArchivePreview)
 }

@@ -352,4 +352,28 @@ N27 继续沿用同一气泡保存队列。纯气泡保存期间保留排版方�
 
 `cargo test --locked --lib` 共 240 项通过、2 项忽略。默认与 CUDA 编译检查、`npm run typecheck` 和 `npm run test:web` 均通过，Web 测试为 Node 74 项、Vitest 55 项。
 
-F-02 章节变更后的阅读状态重映射、F-03 批量移除部分成功的回报均待后续处理。
+### F-02 章节变更后保留阅读位置与书签
+
+**已修复。** 重排或删除章节时，在同一 SQLite 事务内读取变更前后的可见页顺序，按页面 ID 重映射阅读位置和书签。当前页随章节被删时优先跳到原顺序中下一张仍存在的页，没有下一张则回到上一张，全书无页时回到第 1 页的初始位置。被删页的书签随之清理。条漫页序或页号变化时重置纵向像素偏移。旧条漫记录遇到不能安全对应的页号空洞时回滚本次章节操作，并提示切到单页模式确认位置后重试。
+
+书籍详情中的章节重排和删除先等待该书已排队的阅读状态保存。N12 和章节操作共用按页面 ID 映射的代码，压缩包修正仍按预览校验规则处理。[事务入口](../../src-tauri/src/db/repo_chapters.rs) · [阅读状态映射](../../src-tauri/src/db/repo_reading_order.rs)
+
+### F-03 批量移除按书籍报告结果
+
+**已修复。** 批量移除继续使用单本移除的保护和清理逻辑，一本失败后继续处理剩余书籍。后端返回成功移除的书籍 ID 与逐本失败原因。书架刷新列表、显示成功与失败数量，并保留可以查看的失败明细。[批量结果](../../src-tauri/src/db/repo_books_meta.rs) · [书架处理](../../src/components/bookshelf/useBatchBookRemoval.ts)
+
+F-02 和 F-03 新增 5 项 Rust 回归和 3 项 Web 界面回归。覆盖章节重排、删去前面的章节、当前页被删时选择邻页、旧条漫歧义事务回滚，以及批量移除遇到失效 ID 后继续执行并保留原图。界面用例覆盖等待阅读保存和部分失败后的刷新与明细。默认及 CUDA 编译检查、前端类型检查均通过。Rust 全量 245 项通过、2 项忽略，Web 全量 Node 74 项、Vitest 58 项通过。[Rust 回归](../../src-tauri/src/tests_audit_fixes/g19_bookshelf_state.rs) · [Web 回归](../../tools/web-tests/ui/bookshelfState.test.tsx)
+
+### 默认忽略的两项专项复验
+
+2026-12-11 在 F-02、F-03 修复后的工作树上显式运行两项 Rust 专项测试。两项均通过。
+
+- **PDF 真实阅读器检索。** 确认 `pymupdf 1.28.2` 和 `pypdfium2 5.15.2` 可导入。在 `src-tauri/` 运行 `cargo test --locked --lib pdf_search_reader_gate -- --ignored --nocapture`。MuPDF 和 PDFium 均通过 5 个合成 PDF 样本的文本验证，覆盖混合横排、竖排、旋转、长文本和文字越界。[检索断言](../../tools/check_pdf_search.py)
+- **CUDA 真机模型推理。** RTX 5070 Ti、CUDA 13.5 和 cuDNN 9.29 环境可用。默认模型目录中，RF-DETR、RT-DETR、Hayai OCR v2.7 和 LaMa 的四份模型清单共列出六个文件，SHA-256 均与清单一致。给测试进程的 `PATH` 加上默认 CUDA 便携目录以加载运行库 DLL 后，在 `src-tauri/` 运行 `cargo test --locked --features cuda --lib test_real_gpu_models_smoke -- --ignored --nocapture`。ORT 与 Candle 的运行日志均未出现 CPU 回退。[真机测试](../../src-tauri/src/tests_phase2.rs)
+
+| CUDA 模型 | 断言结果 | 测试计时（含模型加载） |
+|---|---|---|
+| RF-DETR | 检出 1 个框 | 3,654 ms |
+| RT-DETR | 检出 1 个框 | 885 ms |
+| Hayai OCR v2.7 | 单图返回 1 条识别结果 | 1,096 ms |
+| LaMa | 擦除结果的输出像素数符合预期 | 391 ms |
