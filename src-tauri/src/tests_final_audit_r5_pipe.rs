@@ -211,8 +211,8 @@ fn test_r5_p2_01_inflight_append_p2_07_force_lama_and_p2_12_async_nonblocking() 
     let out_zip = root.join("race.zip");
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: out_zip.to_string_lossy().to_string(), upscale_enabled: true, include_text: false,
-    }).unwrap();
+        upscale_enabled: true, include_text: false,
+    }, &out_zip).unwrap();
     let (m1, d1, s1, pid1, e1) = (mgr.clone(), db.clone(), sid.clone(), page.id.clone(), entered.clone());
     let th = std::thread::spawn(move || {
         m1.append_page(&d1, &s1, 0, pid1, 24, 24, png_bytes(24, 24, [1, 2, 3]), Some(Arc::new(SlowUp(e1)))).unwrap();

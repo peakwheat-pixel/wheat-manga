@@ -61,15 +61,15 @@ fn test_fa_p0_01_cross_book_zip_and_folder_file_protection() {
     let mgr = ExportManager::new();
     let err_zip = mgr.begin_session(&db, BeginExportInput {
         book_id: book_a.id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: zip_b.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
-    }).unwrap_err();
+        upscale_enabled: false, include_text: true,
+    }, &zip_b).unwrap_err();
     assert!(err_zip.to_string().contains("覆盖"));
     assert_eq!(fs::read(&zip_b).unwrap(), orig_b);
 
     let err_child = mgr.begin_session(&db, BeginExportInput {
         book_id: book_a.id, export_format: "zip".into(), image_format: "png".into(),
-        output_path: img_a.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
-    }).unwrap_err();
+        upscale_enabled: false, include_text: true,
+    }, &img_a).unwrap_err();
     assert!(err_child.to_string().contains("覆盖"));
 }
 
@@ -161,8 +161,8 @@ fn test_fa_p1_03_pdf_import_flate_vs_vector_and_p1_04_p1_05_pdf_export() {
     let pdf_notext = root.join("notext.pdf");
     let s1 = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id.clone(), export_format: "pdf".into(), image_format: "png".into(),
-        output_path: pdf_notext.to_string_lossy().to_string(), upscale_enabled: false, include_text: false,
-    }).unwrap();
+        upscale_enabled: false, include_text: false,
+    }, &pdf_notext).unwrap();
     mgr.append_page(&db, &s1, 0, pages[0].id.clone(), 8, 8, raw.bytes.clone(), None).unwrap();
     mgr.finalize_session(&db, &s1).unwrap();
     let doc_no = Document::load(&pdf_notext).unwrap();
@@ -172,8 +172,8 @@ fn test_fa_p1_03_pdf_import_flate_vs_vector_and_p1_04_p1_05_pdf_export() {
     let pdf_snap = root.join("snap.pdf");
     let s2 = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id, export_format: "pdf".into(), image_format: "png".into(),
-        output_path: pdf_snap.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
-    }).unwrap();
+        upscale_enabled: false, include_text: true,
+    }, &pdf_snap).unwrap();
     mgr.append_page(&db, &s2, 0, pages[0].id.clone(), 8, 8, raw.bytes, None).unwrap();
     update_region(&db, UpdateRegionInput {
         id: r.id, bbox_x: 0.1, bbox_y: 0.1, bbox_w: 0.5, bbox_h: 0.5,

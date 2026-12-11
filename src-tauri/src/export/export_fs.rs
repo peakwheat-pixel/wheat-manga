@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::export::replace::safe_replace_file;
+use crate::export::types::ExportTarget;
 
 fn norm_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
@@ -19,7 +20,7 @@ fn norm_key(p: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn file_identity(p: &Path) -> Option<(u64, u64)> {
+pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
     use std::os::windows::io::AsRawHandle;
 
     #[repr(C)]
@@ -61,18 +62,18 @@ fn file_identity(p: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(unix)]
-fn file_identity(p: &Path) -> Option<(u64, u64)> {
+pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(p).ok()?;
     Some((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(any(windows, unix)))]
-fn file_identity(_p: &Path) -> Option<(u64, u64)> {
+pub(super) fn file_identity(_p: &Path) -> Option<(u64, u64)> {
     None
 }
 
-fn canonical_with_filename(target: &Path) -> AppResult<PathBuf> {
+pub(super) fn canonical_with_filename(target: &Path) -> AppResult<PathBuf> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -87,14 +88,17 @@ fn canonical_with_filename(target: &Path) -> AppResult<PathBuf> {
     let canon_parent = fs::canonicalize(parent)
         .map_err(|e| AppError::Validation(format!("解析导出目标父目录真实路径失败: {e}")))?;
 
-    if fs::symlink_metadata(target).is_ok() {
-        if target.is_dir() {
-            return Err(AppError::Validation("导出路径不能指向已有目录".to_string()));
+    match fs::symlink_metadata(target) {
+        Ok(_) => {
+            if target.is_dir() {
+                return Err(AppError::Validation("导出路径不能指向已有目录".to_string()));
+            }
+            fs::canonicalize(target)
+                .map_err(|e| AppError::Validation(format!("解析已存在导出目标真实路径失败（已拒绝覆盖）: {e}")))
         }
-        return fs::canonicalize(target)
-            .map_err(|e| AppError::Validation(format!("解析已存在导出目标真实路径失败（已拒绝覆盖）: {e}")));
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(canon_parent.join(file_name)),
+        Err(err) => Err(err.into()),
     }
-    Ok(canon_parent.join(file_name))
 }
 
 fn is_network_path(p: &Path) -> bool {
@@ -236,14 +240,14 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
     Ok(canon_target)
 }
 
-/// 在与导入相同的提交边界锁下复验来源并原子替换导出成品（彻底消除终检到替换的竞态窗口）
-pub fn commit_export_file(db: &DbManager, tmp_path: &Path, dest: &Path) -> AppResult<()> {
+/// 在与导入相同的提交边界锁下复验来源和目标快照，再替换成品。
+pub(super) fn commit_export_file(db: &DbManager, tmp_path: &Path, target: &ExportTarget) -> AppResult<()> {
     let _guard = db.lock_source_commit();
-    if let Err(err) = validate_export_output_path(db, dest) {
+    if let Err(err) = target.validate(db) {
         let _ = fs::remove_file(tmp_path);
         return Err(err);
     }
-    safe_replace_file(tmp_path, dest)
+    safe_replace_file(tmp_path, target.path())
 }
 
 /// 仅在持有数据目录独占锁的启动阶段调用。绝不扫描系统临时目录。

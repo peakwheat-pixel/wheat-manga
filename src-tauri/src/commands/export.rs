@@ -27,8 +27,11 @@ fn read_header(req: &tauri::ipc::Request<'_>, name: &str) -> AppResult<String> {
 }
 
 #[tauri::command]
-pub fn begin_export_session(state: State<'_, AppState>, input: BeginExportInput) -> AppResult<String> {
-    state.export_manager.begin_with_lease(&state.db, input, state.acquire_export()?)
+pub fn begin_export_session(
+    state: State<'_, AppState>, input: BeginExportInput, target_token: String,
+) -> AppResult<String> {
+    let lease = state.acquire_export()?;
+    state.export_manager.begin_with_lease(&state.db, input, &target_token, lease)
 }
 
 /// 仅接受 Tauri 2 Raw 二进制 IPC 负载，严禁 JSON / Base64 回传成品图
@@ -210,11 +213,10 @@ pub async fn pick_export_target(
             .add_filter(&spec.filter_name, &exts)
             .blocking_save_file()
             .and_then(|picked| picked.into_path().ok());
-        Ok(picked.map(|path| {
-            let file_name = file_name_of(&path);
-            let token = app_state.export_manager.path_grants().issue_write(path, Instant::now());
-            PickedTarget { token, file_name }
-        }))
+        let Some(path) = picked else { return Ok(None) };
+        let file_name = file_name_of(&path);
+        let token = app_state.export_manager.path_grants().issue_write(path, Instant::now())?;
+        Ok(Some(PickedTarget { token, file_name }))
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
@@ -252,7 +254,7 @@ pub async fn write_exported_file_bytes(
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<usize> {
     let token = read_header(&request, "x-export-token")?;
-    let output_path = state.export_manager.path_grants().take_write(&token, Instant::now())?;
+    let target = state.export_manager.path_grants().take_write(&token, Instant::now())?;
     let bytes = match request.body() {
         InvokeBody::Raw(raw) => raw.clone(),
         InvokeBody::Json(_) => {
@@ -261,7 +263,7 @@ pub async fn write_exported_file_bytes(
     };
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        write_safe_file_bytes(&db, &output_path, &bytes, MAX_QUICK_EXPORT_BYTES)
+        write_safe_file_bytes(&db, &target, &bytes, MAX_QUICK_EXPORT_BYTES)
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
@@ -273,10 +275,10 @@ pub async fn write_exported_text_file(
     token: String,
     content: String,
 ) -> AppResult<usize> {
-    let dest = state.export_manager.path_grants().take_write(&token, Instant::now())?;
+    let target = state.export_manager.path_grants().take_write(&token, Instant::now())?;
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        write_safe_file_bytes(&db, &dest, content.as_bytes(), MAX_TEXT_EXCHANGE_BYTES)
+        write_safe_file_bytes(&db, &target, content.as_bytes(), MAX_TEXT_EXCHANGE_BYTES)
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?

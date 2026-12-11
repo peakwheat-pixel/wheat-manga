@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use image::RgbImage;
 
@@ -11,6 +12,7 @@ use crate::db::DbManager;
 use crate::export::quick_file::{
     read_import_text_file, write_safe_file_bytes, MAX_QUICK_EXPORT_BYTES, MAX_TEXT_EXCHANGE_BYTES,
 };
+use crate::export::types::ExportTarget;
 use crate::media::importer::import_folder;
 use crate::media::thumb::read_or_create_page_thumb;
 use crate::pipeline::brush_ops::{restore_clean_brush_sync, BrushStrokePoint};
@@ -109,16 +111,20 @@ fn test_quick_file_export_and_collection_chapter_safety() {
         }],
     }).unwrap();
 
+    let write_bytes = |path: &Path, bytes: &[u8], max| {
+        let target = ExportTarget::capture(path.to_path_buf())?;
+        write_safe_file_bytes(&db, &target, bytes, max)
+    };
     let out_png = out_dir.join("page1.png");
-    assert_eq!(write_safe_file_bytes(&db, &out_png, b"\x89PNG\r\n\x1a\n123", MAX_QUICK_EXPORT_BYTES).unwrap(), 11);
+    assert_eq!(write_bytes(&out_png, b"\x89PNG\r\n\x1a\n123", MAX_QUICK_EXPORT_BYTES).unwrap(), 11);
     assert_eq!(fs::read(&out_png).unwrap(), b"\x89PNG\r\n\x1a\n123");
 
-    assert!(write_safe_file_bytes(&db, &data_dir.join("evil.png"), b"abc", MAX_QUICK_EXPORT_BYTES).is_err());
-    assert!(write_safe_file_bytes(&db, &img_path, b"overwrite", MAX_QUICK_EXPORT_BYTES).is_err());
+    assert!(write_bytes(&data_dir.join("evil.png"), b"abc", MAX_QUICK_EXPORT_BYTES).is_err());
+    assert!(write_bytes(&img_path, b"overwrite", MAX_QUICK_EXPORT_BYTES).is_err());
 
     let txt_path = out_dir.join("proofread.txt");
     let mut with_bom = b"\xEF\xBB\xBF".to_vec();
     with_bom.extend_from_slice("测试译文\n".as_bytes());
-    write_safe_file_bytes(&db, &txt_path, &with_bom, MAX_TEXT_EXCHANGE_BYTES).unwrap();
+    write_bytes(&txt_path, &with_bom, MAX_TEXT_EXCHANGE_BYTES).unwrap();
     assert_eq!(read_import_text_file(&txt_path).unwrap(), "测试译文\n");
 }

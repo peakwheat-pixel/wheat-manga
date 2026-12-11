@@ -6,15 +6,16 @@ use uuid::Uuid;
 
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::export::export_fs::{commit_export_file, validate_export_output_path};
+use crate::export::export_fs::commit_export_file;
+use crate::export::types::ExportTarget;
 
 pub const MAX_QUICK_EXPORT_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_TEXT_EXCHANGE_BYTES: usize = 32 * 1024 * 1024;
 
 /// 复用 export_fs 来源与数据目录防覆盖校验，安全落盘导出字节（单页 PNG / 校对文本）
-pub fn write_safe_file_bytes(
+pub(crate) fn write_safe_file_bytes(
     db: &DbManager,
-    output_path: &Path,
+    target: &ExportTarget,
     bytes: &[u8],
     max_bytes: usize,
 ) -> AppResult<usize> {
@@ -27,7 +28,8 @@ pub fn write_safe_file_bytes(
             max_bytes / (1024 * 1024)
         )));
     }
-    let canon_dest = validate_export_output_path(db, output_path)?;
+    target.validate(db)?;
+    let canon_dest = target.path();
     let parent = canon_dest
         .parent()
         .ok_or_else(|| AppError::Validation("导出路径缺少有效父目录".to_string()))?;
@@ -40,7 +42,7 @@ pub fn write_safe_file_bytes(
         let _ = fs::remove_file(&tmp);
         return Err(AppError::Io(e));
     }
-    commit_export_file(db, &tmp, &canon_dest)?;
+    commit_export_file(db, &tmp, target)?;
     Ok(bytes.len())
 }
 

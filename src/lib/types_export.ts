@@ -5,7 +5,6 @@ export interface BeginExportInput {
   book_id: string;
   export_format: ExportFormat;
   image_format: ExportImageFormat;
-  output_path: string;
   upscale_enabled: boolean;
   include_text: boolean;
 }
@@ -25,7 +24,6 @@ export interface PdfTextRun {
 }
 
 export interface ExportResult {
-  output_path: string;
   page_count: number;
   total_bytes: number;
 }

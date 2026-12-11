@@ -6,16 +6,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use crate::export::pdf_text::PdfTextRun;
-use crate::export::types::{StoredExportPage, TargetSnapshot};
+use crate::export::types::{ExportTarget, StoredExportPage};
 
 pub(crate) struct ExportSession {
     pub(crate) _lease: Option<crate::state::ExportLease>,
     pub(crate) book_id: String,
     pub(crate) export_format: String,
     pub(crate) image_format: String,
-    pub(crate) output_path: PathBuf,
-    /// 会话开始时目标文件的状态，提交时据此拒绝覆盖期间被新建或改写的文件
-    pub(crate) target_snapshot: TargetSnapshot,
+    pub(crate) target: ExportTarget,
     pub(crate) tmp_dir: PathBuf,
     pub(crate) upscale_enabled: bool,
     pub(crate) include_text: bool,

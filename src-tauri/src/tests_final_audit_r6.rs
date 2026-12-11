@@ -32,8 +32,8 @@ fn write_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
 fn begin_zip_export(mgr: &ExportManager, db: &Arc<crate::db::DbManager>, book_id: &str, out: &std::path::Path) -> String {
     mgr.begin_session(db, BeginExportInput {
         book_id: book_id.into(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: out.to_string_lossy().to_string(), upscale_enabled: false, include_text: false,
-    }).unwrap()
+        upscale_enabled: false, include_text: false,
+    }, out).unwrap()
 }
 
 /// 整库恢复必须与导入落库、导出提交共用同一把提交边界锁：持锁期间恢复不得开始切换
@@ -72,8 +72,8 @@ fn test_r6_p0_01_unreadable_file_identity_blocks_export() {
     let err = ExportManager::new()
         .begin_session(&db, BeginExportInput {
             book_id: book.id, export_format: "zip".into(), image_format: "png".into(),
-            output_path: alias_path.to_string_lossy().to_string(), upscale_enabled: false, include_text: false,
-        })
+            upscale_enabled: false, include_text: false,
+        }, &alias_path)
         .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("物理身份"), "{msg}");

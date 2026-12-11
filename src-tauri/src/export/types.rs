@@ -1,13 +1,16 @@
 //! 导出流水线在「会话 → 暂存 → 提交」各阶段之间传递的数据结构
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
 use crate::db::models_pipeline::RegionItem;
 use crate::db::DbManager;
-use crate::error::AppResult;
-use crate::export::export_fs::commit_export_file;
+use crate::error::{AppError, AppResult};
+use crate::export::export_fs::{canonical_with_filename, commit_export_file, file_identity, validate_export_output_path};
 use crate::export::pdf_text::PdfTextRun;
 
 fn default_true() -> bool {
@@ -19,7 +22,6 @@ pub struct BeginExportInput {
     pub book_id: String,
     pub export_format: String,
     pub image_format: String,
-    pub output_path: String,
     pub upscale_enabled: bool,
     #[serde(default = "default_true")]
     pub include_text: bool,
@@ -27,7 +29,6 @@ pub struct BeginExportInput {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ExportResult {
-    pub output_path: String,
     pub page_count: usize,
     pub total_bytes: u64,
 }
@@ -48,59 +49,75 @@ pub(crate) struct StoredExportPage {
 pub(crate) struct FinalizeJob {
     pub(crate) export_format: String,
     pub(crate) include_text: bool,
-    pub(crate) output_path: PathBuf,
-    pub(crate) target_snapshot: TargetSnapshot,
+    pub(crate) target: ExportTarget,
     pub(crate) pages: Vec<StoredExportPage>,
 }
 
-/// 会话开始时导出目标文件的状态。保存对话框确认覆盖之后到提交之前可能相隔数分钟，
-/// 期间目标若被别的程序新建或改写，提交时据此拒绝覆盖
+/// 保存对话框确认时的路径和文件状态，随令牌或会话持有直到提交。
+#[derive(Debug, Clone)]
+pub(crate) struct ExportTarget {
+    selected_path: PathBuf,
+    path: PathBuf,
+    snapshot: TargetSnapshot,
+}
+
+impl ExportTarget {
+    pub(crate) fn capture(selected_path: PathBuf) -> AppResult<Self> {
+        let path = canonical_with_filename(&selected_path)?;
+        let snapshot = TargetSnapshot::capture(&path)?;
+        Ok(Self { selected_path, path, snapshot })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn validate(&self, db: &DbManager) -> AppResult<()> {
+        let path = validate_export_output_path(db, &self.selected_path)?;
+        if path != self.path || TargetSnapshot::capture(&path)? != self.snapshot {
+            return Err(AppError::Validation(
+                "导出目标在选择后发生变化，已拒绝覆盖，请重新选择保存位置".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 物理身份用于区别同长度、同修改时间的不同文件。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TargetSnapshot {
+enum TargetSnapshot {
     Missing,
-    Present { modified_nanos: u128, len: u64 },
+    Present { identity: (u64, u64), modified: SystemTime, len: u64 },
 }
 
 impl TargetSnapshot {
-    pub(crate) fn capture(path: &Path) -> Self {
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) => TargetSnapshot::Present {
-                modified_nanos: meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos()),
-                len: meta.len(),
-            },
-            Err(_) => TargetSnapshot::Missing,
+    fn capture(path: &Path) -> AppResult<Self> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => {
+                let identity = file_identity(path).ok_or_else(|| {
+                    AppError::Validation("无法读取导出目标的物理身份（已拒绝覆盖）".into())
+                })?;
+                Ok(Self::Present { identity, modified: meta.modified()?, len: meta.len() })
+            }
+            Ok(_) => Err(AppError::Validation("导出目标已存在且不是普通文件（已拒绝覆盖）".into())),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self::Missing),
+            Err(err) => Err(err.into()),
         }
-    }
-
-    /// 目标文件与快照不一致（被新建或改写）即拒绝
-    pub(crate) fn ensure_unchanged(&self, path: &Path) -> crate::error::AppResult<()> {
-        if TargetSnapshot::capture(path) == *self {
-            return Ok(());
-        }
-        Err(crate::error::AppError::Validation(
-            "导出目标文件在导出期间被新建或修改，已拒绝覆盖，请另存为其他文件名".into(),
-        ))
     }
 }
 
 /// 已写出、尚未提交到目标位置的导出成品；未经提交即丢弃时自动清理临时文件
 pub(crate) struct StagedExport {
     tmp_path: PathBuf,
-    output_path: PathBuf,
-    target_snapshot: TargetSnapshot,
+    target: ExportTarget,
     page_count: usize,
 }
 
 impl StagedExport {
-    pub(crate) fn new(tmp_path: PathBuf, output_path: PathBuf, target_snapshot: TargetSnapshot, page_count: usize) -> Self {
+    pub(crate) fn new(tmp_path: PathBuf, target: ExportTarget, page_count: usize) -> Self {
         Self {
             tmp_path,
-            output_path,
-            target_snapshot,
+            target,
             page_count,
         }
     }
@@ -109,15 +126,13 @@ impl StagedExport {
         &self.tmp_path
     }
 
-    /// 先确认目标文件仍是会话开始时的那个，再在与导入相同的提交边界锁下复验来源并原子替换
+    /// 在提交边界复验选定的目标，再替换为暂存的成品。
     pub(crate) fn commit(self, db: &DbManager) -> AppResult<ExportResult> {
-        self.target_snapshot.ensure_unchanged(&self.output_path)?;
-        commit_export_file(db, &self.tmp_path, &self.output_path)?;
-        let meta = std::fs::metadata(&self.output_path)?;
+        let total_bytes = fs::metadata(&self.tmp_path)?.len();
+        commit_export_file(db, &self.tmp_path, &self.target)?;
         Ok(ExportResult {
-            output_path: self.output_path.to_string_lossy().to_string(),
             page_count: self.page_count,
-            total_bytes: meta.len(),
+            total_bytes,
         })
     }
 }

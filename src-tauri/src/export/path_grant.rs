@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::export::types::ExportTarget;
 
 /// 令牌有效期：够前端在选完路径后做完光栅化 / 汇总再写入
 const GRANT_TTL: Duration = Duration::from_secs(10 * 60);
@@ -17,7 +18,7 @@ const GRANT_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_GRANTS: usize = 64;
 
 struct Grant {
-    path: PathBuf,
+    target: ExportTarget,
     expires: Instant,
 }
 
@@ -27,20 +28,21 @@ pub struct PathGrants {
 }
 
 impl PathGrants {
-    /// 登记一个路径并签发一次性令牌
-    pub fn issue_write(&self, path: PathBuf, now: Instant) -> String {
+    /// 记录保存对话框选中的目标及其快照，并签发一次性令牌。
+    pub(crate) fn issue_write(&self, path: PathBuf, now: Instant) -> AppResult<String> {
+        let target = ExportTarget::capture(path)?;
         let token = Uuid::new_v4().to_string();
         let mut table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         table.retain(|_, grant| grant.expires > now);
         if table.len() >= MAX_GRANTS {
             table.clear();
         }
-        table.insert(token.clone(), Grant { path, expires: now + GRANT_TTL });
-        token
+        table.insert(token.clone(), Grant { target, expires: now + GRANT_TTL });
+        Ok(token)
     }
 
-    /// 用令牌换取路径。令牌一次性使用；不存在、过期都拒绝
-    pub fn take_write(&self, token: &str, now: Instant) -> AppResult<PathBuf> {
+    /// 用令牌换取目标及原始快照。令牌只能核销一次，且须在有效期内使用。
+    pub(crate) fn take_write(&self, token: &str, now: Instant) -> AppResult<ExportTarget> {
         let mut table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let grant = table
             .remove(token)
@@ -48,6 +50,6 @@ impl PathGrants {
         if grant.expires <= now {
             return Err(AppError::Validation("导出路径令牌已过期，请重新选择保存位置".into()));
         }
-        Ok(grant.path)
+        Ok(grant.target)
     }
 }

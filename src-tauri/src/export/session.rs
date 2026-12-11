@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -12,11 +11,10 @@ use crate::db::repo_regions::list_page_regions;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::export::archive::{encode_image_bytes, stage_export_output};
-use crate::export::export_fs::validate_export_output_path;
 use crate::export::pdf_text::PdfTextRun;
 use crate::export::session_state::{ExportSession, InFlightGuard, SessionEntry};
 use crate::export::staging::write_owner_marker;
-use crate::export::types::{BeginExportInput, ExportResult, FinalizeJob, StagedExport, StoredExportPage, TargetSnapshot};
+use crate::export::types::{BeginExportInput, ExportResult, ExportTarget, FinalizeJob, StagedExport, StoredExportPage};
 
 const MAX_EXPORT_PAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -42,33 +40,33 @@ impl ExportManager {
 
     /// 仅供测试：不带导出锁开始会话。界面入口必须走 [`Self::begin_with_lease`]
     #[cfg(test)]
-    pub fn begin_session(&self, db: &DbManager, input: BeginExportInput) -> AppResult<String> {
-        self.begin_inner(db, input, None)
+    pub fn begin_session(&self, db: &DbManager, input: BeginExportInput, path: &std::path::Path) -> AppResult<String> {
+        self.begin_inner(db, input, ExportTarget::capture(path.to_path_buf())?, None)
     }
 
     /// 界面入口：调用方必须已持有导出锁（与流水线、精修写入互斥），锁随会话生存
-    pub(crate) fn begin_with_lease(&self, db: &DbManager, input: BeginExportInput, lease: crate::state::ExportLease) -> AppResult<String> {
-        self.begin_inner(db, input, Some(lease))
+    pub(crate) fn begin_with_lease(
+        &self, db: &DbManager, input: BeginExportInput, target_token: &str, lease: crate::state::ExportLease,
+    ) -> AppResult<String> {
+        let target = self.path_grants.take_write(target_token, Instant::now())?;
+        self.begin_inner(db, input, target, Some(lease))
     }
 
-    fn begin_inner(&self, db: &DbManager, input: BeginExportInput, lease: Option<crate::state::ExportLease>) -> AppResult<String> {
+    fn begin_inner(
+        &self, db: &DbManager, input: BeginExportInput, target: ExportTarget, lease: Option<crate::state::ExportLease>,
+    ) -> AppResult<String> {
         if !matches!(input.export_format.as_str(), "zip" | "pdf") {
             return Err(AppError::Validation(format!("不支持的导出格式: {}", input.export_format)));
         }
         if !matches!(input.image_format.as_str(), "png" | "jpeg" | "webp") {
             return Err(AppError::Validation(format!("不支持的导出图像编码: {}", input.image_format)));
         }
-        let out_trim = input.output_path.trim();
-        if out_trim.is_empty() {
-            return Err(AppError::Validation("导出目标路径不能为空".to_string()));
-        }
         if get_book_summary(db, &input.book_id)?.is_none() {
             return Err(AppError::NotFound("目标书籍不存在".to_string()));
         }
-        let output_path = validate_export_output_path(db, PathBuf::from(out_trim).as_path())?;
+        target.validate(db)?;
 
         let sid = Uuid::new_v4().to_string();
-        let target_snapshot = TargetSnapshot::capture(&output_path);
         let root = db.paths().root.canonicalize()?;
         let staging = root.join("export-staging");
         fs::create_dir_all(&staging)?;
@@ -81,8 +79,7 @@ impl ExportManager {
             book_id: input.book_id,
             export_format: input.export_format,
             image_format: input.image_format,
-            output_path,
-            target_snapshot,
+            target,
             tmp_dir,
             upscale_enabled: input.upscale_enabled,
             include_text: input.include_text,
@@ -231,7 +228,7 @@ impl ExportManager {
         // 只有成功取得封装权的调用负责移除会话。
         let job = self.begin_finalize(&entry)?;
         let result = (|| {
-            validate_export_output_path(db, &job.output_path)?;
+            job.target.validate(db)?;
             let staged = stage_export_output(&job)?;
             self.commit_staged(db, &entry, staged)
         })();
@@ -261,8 +258,7 @@ impl ExportManager {
         Ok(FinalizeJob {
             export_format: g.export_format.clone(),
             include_text: g.include_text,
-            output_path: g.output_path.clone(),
-            target_snapshot: g.target_snapshot.clone(),
+            target: g.target.clone(),
             pages: std::mem::take(&mut g.pages),
         })
     }

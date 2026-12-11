@@ -247,8 +247,8 @@ export const api = {
     invoke<IssueMarkerItem>('update_issue_marker', { input }),
   deleteIssueMarker: (id: string) => invoke<void>('delete_issue_marker', { id }),
 
-  beginExportSession: (input: BeginExportInput) =>
-    invoke<string>('begin_export_session', { input }),
+  beginExportSession: (input: BeginExportInput, targetToken: string) =>
+    invoke<string>('begin_export_session', { input, targetToken }),
   setExportPageText: (
     sessionId: string,
     pageIndex: number,

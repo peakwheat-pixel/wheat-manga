@@ -38,10 +38,14 @@ fn test_r7_p1_y_export_session_and_pipeline_exclude_each_other() {
     let state = app_state(&db);
     let input = || BeginExportInput {
         book_id: book.id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: root.join("out.zip").to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
+        upscale_enabled: false, include_text: true,
     };
     // 与命令层一致：取不到导出锁就不能开会话
-    let begin = || state.export_manager.begin_with_lease(&state.db, input(), state.acquire_export()?);
+    let begin = || {
+        let lease = state.acquire_export()?;
+        let token = state.export_manager.path_grants().issue_write(root.join("out.zip"), std::time::Instant::now())?;
+        state.export_manager.begin_with_lease(&state.db, input(), &token, lease)
+    };
 
     let sid = begin().expect("空闲时应能开始导出");
     let err = state.try_acquire_lock("流水线", "运行流水线").err().expect("导出期间不得启动流水线");
@@ -149,8 +153,8 @@ fn test_r7_p2_l_too_many_distinct_characters_is_reported_not_dropped() {
     let mgr = ExportManager::new();
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id.clone(), export_format: "pdf".into(), image_format: "png".into(),
-        output_path: root.join("out.pdf").to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
-    }).unwrap();
+        upscale_enabled: false, include_text: true,
+    }, &root.join("out.pdf")).unwrap();
     mgr.set_page_text(&db, &sid, 0, p.id.clone(), vec![run]).unwrap();
     mgr.append_page(&db, &sid, 0, p.id.clone(), 40, 40, read_page_raw(&db, &p.id).unwrap().bytes, None).unwrap();
     let err = mgr.finalize_session(&db, &sid).err().expect("字符种类超限的导出必须失败");

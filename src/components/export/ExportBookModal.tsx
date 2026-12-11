@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { save } from '@tauri-apps/plugin-dialog';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -90,12 +89,13 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     selecting.current = true;
     setNotice('');
     const ext = exportFormat === 'pdf' ? 'pdf' : 'zip';
-    let picked: string | null;
+    let picked: Awaited<ReturnType<typeof api.pickExportTarget>>;
     try {
-      picked = await save({
-      title: `导出 ${book.title}`,
-      defaultPath: `${book.title}.${ext}`,
-      filters: [{ name: exportFormat === 'pdf' ? '双层可检索 PDF' : 'ZIP 压缩包', extensions: [ext] }],
+      picked = await api.pickExportTarget({
+        title: `导出 ${book.title}`,
+        defaultFileName: `${book.title}.${ext}`,
+        filterName: exportFormat === 'pdf' ? '双层可检索 PDF' : 'ZIP 压缩包',
+        filterExts: [ext],
       });
     } catch (err) {
       setNotice(String(err));
@@ -114,10 +114,9 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         book_id: book.id,
         export_format: exportFormat,
         image_format: imageFormat,
-        output_path: picked,
         upscale_enabled: upscaleActive,
         include_text: includeText,
-      });
+      }, picked.token);
       sessionIdRef.current = sessionId;
       if (cancelFlagRef.current) throw new Error('导出已取消');
       const [pages, fonts, settingsMap] = await Promise.all([
@@ -165,7 +164,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       const res = await api.finalizeExportSession(sessionId);
       sessionId = null;
       sessionIdRef.current = null;
-      onNotify('info', `导出完成（${res.page_count} 页，${(res.total_bytes / 1024 / 1024).toFixed(2)} MB）：${res.output_path}`);
+      onNotify('info', `导出完成（${res.page_count} 页，${(res.total_bytes / 1024 / 1024).toFixed(2)} MB）：${picked.fileName}`);
       onClose();
     } catch (err) {
       if (sessionId) await api.cancelExportSession(sessionId).catch(() => undefined);

@@ -100,15 +100,15 @@ fn test_r5_p0_01_hardlink_and_mid_export_import_protection() {
     let mgr = ExportManager::new();
     let err = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id.clone(), export_format: "zip".into(), image_format: "png".into(),
-        output_path: alias_path.to_string_lossy().to_string(), upscale_enabled: false, include_text: false,
-    }).unwrap_err();
+        upscale_enabled: false, include_text: false,
+    }, &alias_path).unwrap_err();
     assert!(err.to_string().contains("覆盖") || err.to_string().contains("同一物理文件"));
 
     let mid_zip = root.join("mid_import.zip");
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id, export_format: "zip".into(), image_format: "png".into(),
-        output_path: mid_zip.to_string_lossy().to_string(), upscale_enabled: false, include_text: false,
-    }).unwrap();
+        upscale_enabled: false, include_text: false,
+    }, &mid_zip).unwrap();
     mgr.append_page(&db, &sid, 0, pages[0].id.clone(), 16, 16, png_bytes(16, 16, [44, 55, 66]), None).unwrap();
 
     // 在 finalize 前把目标路径先写成一个漫画 ZIP 并导入书架，commit 边界必须拦截覆盖
@@ -245,8 +245,8 @@ fn test_r5_p1_03_pdf_composite_rejection_and_p1_04_05_font_tounicode_extract() {
     let out_pdf = root.join("searchable_cjk.pdf");
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id, export_format: "pdf".into(), image_format: "png".into(),
-        output_path: out_pdf.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
-    }).unwrap();
+        upscale_enabled: false, include_text: true,
+    }, &out_pdf).unwrap();
     // 页面只有 32px（24pt）宽：步进要让全部字符落在页内，完全在页外的字不会进入文本层
     mgr.set_page_text(&db, &sid, 0, pages[0].id.clone(), vec![PdfTextRun {
         text: "你好世界東京ABC-123𠮷😀".into(), x: 0.1, y: 0.2, font_size: 16.0, rotation: 0.0, vertical: false, step_y: 20.0,

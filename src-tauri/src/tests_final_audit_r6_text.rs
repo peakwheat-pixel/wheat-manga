@@ -38,8 +38,8 @@ fn export(source: (u32, u32), disk: (u32, u32), runs: Vec<PdfTextRun>) -> (crate
     let mgr = ExportManager::new();
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book.id, export_format: "pdf".into(), image_format: "png".into(),
-        output_path: out.to_string_lossy().to_string(), upscale_enabled: false, include_text: true,
-    }).unwrap();
+        upscale_enabled: false, include_text: true,
+    }, &out).unwrap();
     mgr.set_page_text(&db, &sid, 0, page.id.clone(), runs).unwrap();
     mgr.append_page(&db, &sid, 0, page.id.clone(), source.0, source.1, white_png(disk.0, disk.1), None).unwrap();
     mgr.finalize_session(&db, &sid).unwrap();

@@ -70,17 +70,16 @@ export function TextExchangeModal({
   const handleExport = async (kind: 'json' | 'labelplus') => {
     if (busy || pages.length === 0) return;
     const ext = kind === 'json' ? 'json' : 'txt';
-    // 保存位置由 Rust 侧的对话框选定，这里只拿到一次性令牌与文件名
-    const picked = await api.pickExportTarget({
-      title: kind === 'json' ? '导出整书校对 JSON' : '导出整书 LabelPlus TXT',
-      defaultFileName: `${book.title}_校对文本.${ext}`,
-      filterName: kind === 'json' ? '校对 JSON' : 'LabelPlus TXT',
-      filterExts: [ext],
-    }).catch(() => null);
-    if (!picked) return;
-
     setBusy(true);
     try {
+      const picked = await api.pickExportTarget({
+        title: kind === 'json' ? '导出整书校对 JSON' : '导出整书 LabelPlus TXT',
+        defaultFileName: `${book.title}_校对文本.${ext}`,
+        filterName: kind === 'json' ? '校对 JSON' : 'LabelPlus TXT',
+        filterExts: [ext],
+      });
+      if (!picked) return;
+
       const regionsByPage = await loadAllRegions();
       const content = kind === 'json'
         ? exportBookToJson(book.title, pages, regionsByPage)
