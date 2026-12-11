@@ -22,6 +22,13 @@ pub fn resolve_input_size(inp: Option<&serde_json::Value>) -> u32 {
     inp.and_then(|v| v.get("size")).and_then(|v| v.as_u64()).unwrap_or(DEFAULT_SIZE as u64).clamp(320, 2048) as u32
 }
 
+pub(crate) fn resolve_tiling_ratio(inp: Option<&serde_json::Value>) -> f32 {
+    inp.and_then(|v| v.get("dynamic_tiling_ratio"))
+        .and_then(|v| v.as_f64())
+        .filter(|ratio| (1.5..=64.0).contains(ratio))
+        .unwrap_or(4.0) as f32
+}
+
 /// ogkalu RT-DETR-v2 可选检测适配器（classes: 0=bubble, 1=text_bubble, 2=text_free）
 pub struct RtDetrDetector {
     session: Mutex<Session>,
@@ -43,10 +50,6 @@ impl RtDetrDetector {
         let inp = info.input.as_ref();
         let def = info.defaults.as_ref();
         let input_size = resolve_input_size(inp);
-        let ratio = inp
-            .and_then(|v| v.get("dynamic_tiling_ratio"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(4.0) as f32;
         let overlap = inp
             .and_then(|v| v.get("tile_overlap"))
             .and_then(|v| v.as_u64())
@@ -60,7 +63,7 @@ impl RtDetrDetector {
         Ok(Self {
             session: Mutex::new(session),
             input_size,
-            tiling_ratio: ratio.max(1.5),
+            tiling_ratio: resolve_tiling_ratio(inp),
             tile_overlap: clamp_tile_overlap(Some(overlap as u64), input_size),
             conf_threshold: conf.clamp(0.1, 0.9),
         })

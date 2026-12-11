@@ -39,11 +39,11 @@ it('字号步进按钮停在同一个值域上，不再被旧上限 180 卡住',
   fireEvent.click(screen.getByTitle('字号 +2px'));
   expect(fontSizeInput().value).toBe('240');
   fireEvent.click(screen.getByTitle('字号 +2px'));
-  expect(fontSizeInput().value).toBe('240', '到上限后不能再加');
+  expect(fontSizeInput().value, '到上限后不能再加').toBe('240');
 
   fireEvent.change(fontSizeInput(), { target: { value: '7' } });
   fireEvent.click(screen.getByTitle('字号 -2px'));
   expect(fontSizeInput().value).toBe('6');
   fireEvent.click(screen.getByTitle('字号 -2px'));
-  expect(fontSizeInput().value).toBe('6', '到下限后不能再减');
+  expect(fontSizeInput().value, '到下限后不能再减').toBe('6');
 });

@@ -177,6 +177,11 @@ def evaluate_case(
     )
 
     mean_iou = sum(ious) / max(len(ious), 1) if ious else 1.0
+    # 辅助指标（N29）：没匹配上的参考框按 0 计入 mean_iou 会把漏检误读成位置偏移。
+    # 这里额外给出「只统计已匹配框」的均值与未匹配参考框个数；判定仍用 mean_iou，不改通过口径
+    matched_ious = [score for score, _ in matches.values()]
+    mean_iou_matched = round(sum(matched_ious) / len(matched_ious), 4) if matched_ious else None
+    unmatched_ref = sum(1 for i in range(len(ref_reg)) if i not in matches)
     char_cer = (total_edits / total_chars) if total_chars > 0 else 0.0
     box_cer_mean = sum(box_cers) / max(len(box_cers), 1) if box_cers else 0.0
     mask_path = rust_case / "mask.png"
@@ -198,6 +203,8 @@ def evaluate_case(
     return {
         "case": ref_case.name, "complete": complete, "ref_count": ref_n, "rust_count": rust_n,
         "count_match_rate": round(count_match_rate, 4), "mean_iou": round(mean_iou, 4),
+        # 辅助指标：只统计已匹配框的重合度均值 + 未匹配的参考框个数（漏检），不改 passed 判定
+        "mean_iou_matched": mean_iou_matched, "unmatched_ref": unmatched_ref,
         "cer_diff": round(char_cer, 4), "cer_box_mean": round(box_cer_mean, 4),
         "ocr_edits": total_edits, "ocr_chars": total_chars,
         "ocr_exact": exact_hits, "ocr_boxes": len(box_cers),
@@ -228,7 +235,8 @@ def main() -> None:
         if not (rust_case / "regions.json").is_file():
             cases.append({
                 "case": rc.name, "ref_count": 0, "rust_count": 0, "count_match_rate": 0.0,
-                "mean_iou": 0.0, "cer_diff": 1.0, "cer_box_mean": 1.0, "ocr_edits": 0,
+                "mean_iou": 0.0, "mean_iou_matched": None, "unmatched_ref": None,
+                "cer_diff": 1.0, "cer_box_mean": 1.0, "ocr_edits": 0,
                 "ocr_chars": 0, "ocr_exact": 0, "ocr_boxes": 0, "exact_match_ratio": 0.0,
                 "psnr": 0.0, "ssim": 0.0, "psnr_mask": 0.0, "ssim_mask": 0.0,
                 "preprocess_max_abs_diff": None, "preprocess_note": "Rust 侧没有输出", "preprocess_ok": False,

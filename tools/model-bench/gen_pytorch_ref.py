@@ -17,7 +17,7 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer
 from transformers import AutoImageProcessor, AutoModel, AutoModelForObjectDetection
 from bench import box_iou
-from detector_preprocess import detector_preprocess, export_preprocess_tensor
+from detector_preprocess import detector_preprocess, run_reference_detector
 warnings.filterwarnings("ignore")
 
 _APPDATA = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData/Roaming"))
@@ -265,12 +265,8 @@ def main() -> None:
         (case_out / "timing.json").write_text('{"complete": false}', encoding="utf-8")
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
-        # 送进检测模型的输入张量另存一份，供 bench.py 与 Rust 侧导出的逐元素比较（长图页不导出）
-        export_preprocess_tensor(img, case_out, detector=args.detector)
         _enforce_strict_fp32(dev)
-        t0 = time.perf_counter()
-        dets = detect_fn(img)
-        det_ms = int((time.perf_counter() - t0) * 1000)
+        dets, det_ms = run_reference_detector(detect_fn, img, case_out, args.detector, det_backend)
 
         t1 = time.perf_counter()
         ref_rows = []

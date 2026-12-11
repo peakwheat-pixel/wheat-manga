@@ -227,6 +227,12 @@ fn test_rle_bounds_guard_and_local_crop_context_uses_clean_base() {
 
     let root = crate::tests::TempDirGuard::new("nmv2-crop-ctx");
     let db = DbManager::open(AppPaths::from_root(root.clone(), false).unwrap()).unwrap();
+    // 擦除落盘前会校验页确实存在（N2）：补一条与下面 job 对应的真实页记录
+    insert_imported_book(&db, NewBookInput {
+        id: "b-ctx".into(), title: "ctx".into(), source_type: "folder".into(),
+        source_path: root.to_string_lossy().into(), language_hint: "ja".into(), sfx_policy: "skip".into(),
+        pages: vec![NewPageInput { id: "p-ctx".into(), page_index: 0, rel_path: "1.png".into(), width: 200, height: 200, is_webtoon_strip: false }],
+    }).unwrap();
     let clean_dir = db.paths().clean_cache_dir.join("b-ctx");
     fs::create_dir_all(&clean_dir).unwrap();
     RgbImage::from_pixel(200, 200, Rgb([210, 220, 230])).save(clean_dir.join("p-ctx.png")).unwrap();

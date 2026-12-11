@@ -43,12 +43,28 @@ class GateTests(unittest.TestCase):
         result = bench.evaluate_case(a, b, self.out)
         self.assertEqual(result["mean_iou"], 0.5)
         self.assertEqual(result["ocr_edits"], 1)
+        # 辅助指标（N29）：一个参考框没匹配上，单独给出「已匹配框的均值」与漏检数；mean_iou 与 passed 口径不变
+        self.assertEqual(result["unmatched_ref"], 1)
+        self.assertEqual(result["mean_iou_matched"], 1.0)
 
     def test_stale_clean_rejected(self):
         a, b = self.case()
         self.assertTrue(bench.evaluate_case(a, b, self.out)["passed"])
         (b / "timing.json").write_text('{"complete":false}', encoding="utf-8")
         self.assertFalse(bench.evaluate_case(a, b, self.out)["passed"])
+
+    def test_missing_rust_output_reports_unknown_unmatched_ref(self):
+        _, rust_case = self.case()
+        (rust_case / "regions.json").unlink()
+        argv = ["bench.py", "--ref-dir", str(self.ref), "--rust-dir", str(self.rust), "--out-dir", str(self.out)]
+        with patch("sys.argv", argv), patch("builtins.print"), self.assertRaises(SystemExit) as exc:
+            bench.main()
+        self.assertEqual(exc.exception.code, 1)
+        report = json.loads((self.out / "bench_report.json").read_text(encoding="utf-8"))
+        case = report["cases"][0]
+        self.assertTrue(case["missing_rust_output"])
+        self.assertIsNone(case["mean_iou_matched"])
+        self.assertIsNone(case["unmatched_ref"])
 
     def test_empty_ocr_fails_with_nonzero_exit(self):
         for i in range(15):

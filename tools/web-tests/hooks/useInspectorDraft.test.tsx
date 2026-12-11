@@ -70,7 +70,7 @@ it('普通输入：草稿与实时预览即时更新，停止输入一个防抖�
   expect(ui.onUpdateRegion).toHaveBeenCalledTimes(1);
   expect(ui.onUpdateRegion).toHaveBeenCalledWith(expect.objectContaining({
     id: 'r1', translated_text: '你好，世界', source_text: '原文', manual_edited: true,
-  }));
+  }), expect.any(Function));
   // 提交完成后清掉实时预览，画布回到数据库里的那一份
   expect(previewTexts(ui.onLivePreviewChange).at(-1)).toBe(null);
 });
@@ -197,7 +197,7 @@ it('越界的样式数值在提交完成后回写成保存时实际生效的值'
   act(() => { ui.result.current.updateStyle((draft) => ({ ...draft, lh: '-5' })); });
   expect(ui.result.current.draftStyle.lh).toBe('-5');
   await advance(400);
-  expect(ui.onUpdateRegion).toHaveBeenCalledWith(expect.objectContaining({ line_height: 0.8 }));
+  expect(ui.onUpdateRegion).toHaveBeenCalledWith(expect.objectContaining({ line_height: 0.8 }), expect.any(Function));
   expect(ui.result.current.draftStyle.lh).toBe('0.8');
 });
 

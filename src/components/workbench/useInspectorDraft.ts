@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StyleDraft } from '@/components/workbench/RegionStyleFields';
 import { buildPreviewRegion, clampStyleDraft } from '@/components/workbench/numericInput';
 import { createDraftScheduler, type DraftScheduler } from '@/components/workbench/draftScheduler';
+import type { RegionUpdate } from '@/components/workbench/regionPatch';
 import {
   DEFAULT_TYPESET_POLICY,
   resolveEffectiveRegionDraftDefaults,
@@ -38,7 +39,7 @@ function toStyleDraft(r: RegionItem | null, policy: TypesetPolicy = DEFAULT_TYPE
 interface UseInspectorDraftOptions {
   region: RegionItem | null;
   typesetPolicy?: TypesetPolicy;
-  onUpdateRegion: (next: RegionItem) => Promise<void> | void;
+  onUpdateRegion: RegionUpdate;
   onLivePreviewChange: (region: RegionItem | null) => void;
   registerFlush?: (fn: (() => Promise<void>) | null) => void;
 }
@@ -56,7 +57,7 @@ export function useInspectorDraft({
   const [draftStyle, setDraftStyle] = useState<StyleDraft>(() => toStyleDraft(null, typesetPolicy));
 
   const dirtyRef = useRef(false);
-  const pendingRef = useRef<RegionItem | null>(null);
+  const pendingRef = useRef<Parameters<RegionUpdate> | null>(null);
   const lastIdRef = useRef<string | null>(null);
   const regionRef = useRef(region);
   const onUpdateRef = useRef(onUpdateRegion);
@@ -80,7 +81,7 @@ export function useInspectorDraft({
     dirtyRef.current = false;
     pendingRef.current = null;
     try {
-      await onUpdateRef.current(candidate);
+      await onUpdateRef.current(...candidate);
       // 越界的数值已按后端值域保存，输入框同步回写成同一个值
       setDraftStyle((s) => clampStyleDraft(s));
     } finally {
@@ -107,7 +108,7 @@ export function useInspectorDraft({
         dirtyRef.current = false;
         pendingRef.current = null;
         // 组合还没结束就被切走：这份草稿是拼音串，不能落库
-        if (!scheduler.composing) void onUpdateRef.current(stale);
+        if (!scheduler.composing) void onUpdateRef.current(...stale);
         scheduler.compositionEnd();
       }
       onPreviewRef.current(null);
@@ -127,9 +128,10 @@ export function useInspectorDraft({
   const scheduleUpdate = useCallback((tr: string, src: string, st: StyleDraft) => {
     const cur = regionRef.current;
     if (!cur) return;
-    const preview = buildPreviewRegion(cur, tr, src, st);
+    const apply = (base: RegionItem) => buildPreviewRegion(base, tr, src, st);
+    const preview = apply(cur);
     dirtyRef.current = true;
-    pendingRef.current = preview;
+    pendingRef.current = [preview, apply];
     onPreviewRef.current(preview);
     scheduler.schedule();
   }, [flush]);

@@ -42,7 +42,7 @@ pub fn ensure_rgb_jpeg(bytes: &[u8]) -> AppResult<(u32, u32, Vec<u8>)> {
             return Ok((dim.width as u32, dim.height as u32, bytes.to_vec()));
         }
     }
-    let dyn_img = image::load_from_memory(bytes)
+    let dyn_img = crate::media::image_limits::decode_bounded(bytes)
         .map_err(|e| AppError::Pdf(format!("解析导出图片失败: {e}")))?;
     let rgb = if dyn_img.color().has_alpha() {
         let rgba = dyn_img.to_rgba8();

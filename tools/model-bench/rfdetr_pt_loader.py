@@ -9,6 +9,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from detector_preprocess import INPUT_SIZE, MEAN, STD
 from gen_pytorch_ref import _tiled_detect
 
 THRESHOLDS = (0.35, 0.20, 0.50, 0.50)
@@ -47,15 +48,18 @@ def load(device: torch.device):
     load_model = _import_load_model()
     wrapper = load_model(weights)
     model = wrapper.model.model.eval().to(device)
-    mean = torch.tensor((0.485, 0.456, 0.406), device=device).reshape(1, 3, 1, 1)
-    std = torch.tensor((0.229, 0.224, 0.225), device=device).reshape(1, 3, 1, 1)
+    mean = torch.tensor(MEAN, device=device).reshape(1, 3, 1, 1)
+    std = torch.tensor(STD, device=device).reshape(1, 3, 1, 1)
     th = torch.tensor(THRESHOLDS, device=device)
 
     @torch.inference_mode()
-    def infer_tile(tile):
-        t = torch.from_numpy(np.asarray(tile, dtype=np.float32)).permute(2, 0, 1)[None].to(device) / 255.0
-        x = F.interpolate(t, size=(1152, 1152), mode="bilinear", align_corners=False, antialias=True)
-        res = model((x - mean) / std)
+    def infer_tile(tile, capture_input):
+        pixels = torch.from_numpy(np.asarray(tile, dtype=np.float32)).permute(2, 0, 1)[None].to(device) / 255.0
+        resized = F.interpolate(pixels, size=(INPUT_SIZE, INPUT_SIZE), mode="bilinear", align_corners=False, antialias=True)
+        model_input = (resized - mean) / std
+        if capture_input is not None:
+            capture_input(model_input)
+        res = model(model_input)
         probs = res["pred_logits"][0, :, :4].sigmoid()
         score, cls_ids = probs.masked_fill(probs < th, -1).max(-1)
         out = []
@@ -69,4 +73,7 @@ def load(device: torch.device):
                 out.append((int(label), float(sc), [x0, y0, x1 - x0, y1 - y0]))
         return out
 
-    return lambda img: _tiled_detect(img, 1152, infer_tile)
+    def detect(img, *, capture_input=None):
+        return _tiled_detect(img, INPUT_SIZE, lambda tile: infer_tile(tile, capture_input))
+
+    return detect

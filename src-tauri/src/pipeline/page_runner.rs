@@ -22,6 +22,7 @@ use crate::pipeline::mask_utils::{decode_rgb_image, run_page_inpaint_filtered, P
 use crate::pipeline::page_stages::{run_detect_and_ocr, run_detect_only, run_ocr_stage};
 pub use crate::pipeline::page_stages::OnlyBranch;
 use crate::pipeline::page_translate::request_page_translation;
+use super::page_state_writes::{log_write_failure, report_write_outcome};
 use super::retry;
 use super::step_progress::{elapsed_ms_since, report_step};
 
@@ -83,7 +84,9 @@ pub async fn run_single_page(
             let db_c = db.clone();
             let pid = page.id.clone();
             let msg = e.to_string();
-            let _ = mark_page_failed(&db_c, pid, "detect".into(), msg);
+            if let Err(we) = mark_page_failed(&db_c, pid.clone(), "detect".into(), msg) {
+                log_write_failure(&pid, "detect", "页解码失败后状态未能写入", we);
+            }
             e
         })?,
     );
@@ -213,7 +216,9 @@ pub async fn run_single_page(
                 let (msg, db_c, pid) = (format!("翻译失败: {e}"), db.clone(), page.id.clone());
                 crate::logging::log_error("pipeline", "translate", &msg, serde_json::json!({ "book_id": cfg.book.id, "page_id": page.id, "page_index": page.page_index + 1 }));
                 report_step("translate", "failed", Some(elapsed_ms_since(tr_started)), Some(&page.id), &msg);
-                let _ = tokio::task::spawn_blocking(move || update_page_translate_result(&db_c, pid, BranchState::Failed, Some(msg))).await;
+                let pid_log = page.id.clone();
+                let write_res = tokio::task::spawn_blocking(move || update_page_translate_result(&db_c, pid, BranchState::Failed, Some(msg))).await;
+                report_write_outcome(&pid_log, "translate", "翻译失败状态未能写入", write_res);
                 Err(e)
             }
         }
@@ -262,7 +267,10 @@ pub async fn run_single_page(
                 Ok(rel) => update_page_inpaint_result(&db_c, pid, BranchState::Done, Some(rel), None),
                 Err(e) => {
                     crate::logging::log_error("pipeline", "inpaint", &e.to_string(), serde_json::json!({ "page_id": pid }));
-                    let _ = update_page_inpaint_result(&db_c, pid, BranchState::Failed, None, Some(format!("擦除失败: {e}")));
+                    // 擦除失败状态写不进去时，页面会停在 inpaint_status=pending；错误本身照样返回给调用方
+                    if let Err(we) = update_page_inpaint_result(&db_c, pid.clone(), BranchState::Failed, None, Some(format!("擦除失败: {e}"))) {
+                        log_write_failure(&pid, "inpaint", "擦除失败状态未能写入", we);
+                    }
                     Err(e)
                 }
             }
@@ -275,7 +283,9 @@ pub async fn run_single_page(
     if !ocr_failed_ids.is_empty() {
         let msg = format!("部分气泡 OCR 识别失败（共 {} 处，原像素已保护）：{}", ocr_failed_ids.len(), ocr_error_msg.as_deref().unwrap_or("未知错误"));
         let (db_c, pid, m) = (db.clone(), page.id.clone(), msg.clone());
-        let _ = tokio::task::spawn_blocking(move || repo_regions::mark_partial_ocr_failure(&db_c, pid, m)).await;
+        let pid_log = page.id.clone();
+        let write_res = tokio::task::spawn_blocking(move || repo_regions::mark_partial_ocr_failure(&db_c, pid, m)).await;
+        report_write_outcome(&pid_log, "ocr", "部分 OCR 失败状态未能写入", write_res);
         tr_res.and(inp_res)?;
         return Err(AppError::Validation(msg));
     }

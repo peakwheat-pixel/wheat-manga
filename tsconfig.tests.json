@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["src", "tools/web-tests/hooks", "tools/web-tests/ui"]
+}

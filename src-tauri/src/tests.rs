@@ -16,7 +16,8 @@ use crate::db::DbManager;
 use crate::media::importer::{import_archive, import_folder, import_images};
 use crate::media::reader::{pdf_placeholder_svg, read_clean_or_raw};
 
-/// 进程级全局日志目录的测试互斥锁：切换日志目录或断言日志内容的测试都要持有它
+/// 进程级全局日志目录的测试互斥锁：切换日志目录或断言日志内容的测试都要持有它。
+/// NM-089 改成按线程隔离日志文件后，日志断言已不依赖执行顺序，这把锁只剩保险作用（N32，保留不删）
 pub(crate) static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// 「一读就 panic」的凭据读取替身：用在「这段代码不该读凭据」的断言里，被调用即测试失败

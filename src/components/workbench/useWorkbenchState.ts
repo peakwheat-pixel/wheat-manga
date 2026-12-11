@@ -261,7 +261,8 @@ export function useWorkbenchState(
 
   const stepRegion = useCallback(async (delta: -1 | 1, crossPageOnEnd = false) => {
     await flushInspector();
-    if (currentActivity() === 'saving' || currentActivity() === 'region') return;
+    // 保存或单框任务进行中：等它结束再跳气泡，不丢弃这次 Tab / Alt+方向键（与 NM-055 翻页一致）
+    if (currentActivity() === 'saving' || currentActivity() === 'region') await whenIdle();
     if (regions.length === 0) {
       if (crossPageOnEnd && delta > 0 && activePageIdx < pages.length - 1) {
         autoSelectFirstRef.current = true;
@@ -285,6 +286,7 @@ export function useWorkbenchState(
     rightTab, selectedRegionIds, running, progressText,
     progressBoard: progressCtrl.board, dismissProgress: progressCtrl.dismiss,
     vramStatus, refreshVramStatus, busyRegionId,
+    canQueueLayout: ready && activity === 'saving' && edits.savingRegionEdits,
     blocked: !ready || !!activity, canUndo: history.canUndo(activePage?.id ?? null),
     canRedo: history.canRedo(activePage?.id ?? null), clearPageHistory: history.clearHistory,
     pushPageHistory: history.pushHistory, setLiveRegionOverride, registerInspectorFlush, flushInspector,

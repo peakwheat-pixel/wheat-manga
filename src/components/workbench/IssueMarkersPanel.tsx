@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CheckCircle2, MapPin, RotateCcw, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -41,6 +41,9 @@ export function IssueMarkersPanel(props: IssueMarkersPanelProps) {
   const [filter, setFilter] = useState<'open' | 'page' | 'all'>('open');
   const [kind, setKind] = useState<IssueKind>('translation');
   const [note, setNote] = useState('');
+  const noteRef = useRef('');
+  const submittingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const pageIndexMap = new Map(pages.map((p) => [p.id, p.page_index + 1]));
   const filtered = issues.filter((m) => {
@@ -49,18 +52,29 @@ export function IssueMarkersPanel(props: IssueMarkersPanelProps) {
     return true;
   });
 
-  const submitIssue = async () => {
-    const submitted = note.trim();
-    // 创建成功才清空备注：失败时留着，用户不用重打一遍
-    const ok = await onCreateIssue({
-      kind,
-      note: submitted || `${KIND_LABELS[kind]}待核查`,
-      posX: pendingPin ? pendingPin.posX : null,
-      posY: pendingPin ? pendingPin.posY : null,
-      regionId: pendingPin?.regionId ?? null,
-    });
-    // 等待保存期间又改过备注的话，保留新输入的内容
-    if (ok) setNote((cur) => (cur.trim() === submitted ? '' : cur));
+  const submitIssue = async (allowEmpty: boolean) => {
+    const submitted = noteRef.current.trim();
+    if (!activePageId || submittingRef.current || (!allowEmpty && !submitted)) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      // 创建成功才清空备注：失败时留着，用户不用重打一遍
+      const ok = await onCreateIssue({
+        kind,
+        note: submitted || `${KIND_LABELS[kind]}待核查`,
+        posX: pendingPin ? pendingPin.posX : null,
+        posY: pendingPin ? pendingPin.posY : null,
+        regionId: pendingPin?.regionId ?? null,
+      });
+      // 等待保存期间又改过备注的话，保留新输入的内容
+      if (ok && noteRef.current.trim() === submitted) {
+        noteRef.current = '';
+        setNote('');
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -86,11 +100,17 @@ export function IssueMarkersPanel(props: IssueMarkersPanelProps) {
           <Input
             value={note}
             placeholder={pendingPin ? '输入该坐标待修说明...' : '记录整页问题备注...'}
-            onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void submitIssue(); }}
+            onChange={(e) => {
+              noteRef.current = e.target.value;
+              setNote(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.repeat || e.nativeEvent.isComposing) return;
+              void submitIssue(false);
+            }}
           />
         </div>
-        <Button size="sm" variant="primary" disabled={!activePageId} onClick={() => void submitIssue()} className="w-full">
+        <Button size="sm" variant="primary" disabled={!activePageId || submitting} onClick={() => void submitIssue(true)} className="w-full">
           <MapPin className="h-3.5 w-3.5" />
           {pendingPin ? '确认保存坐标问题' : '添加整页问题标记'}
         </Button>

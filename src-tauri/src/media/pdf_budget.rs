@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use lopdf::Document;
+use lopdf::{Document, ObjectId};
 
 use crate::error::{AppError, AppResult};
 
@@ -17,6 +17,17 @@ const MAX_STREAM_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 1100;
 /// 内容流 `q`（保存图形状态）的嵌套深度上限；PDF 规范只要求阅读器支持 28 层
 pub(crate) const MAX_GSTATE_DEPTH: usize = 256;
+/// 一页全部内容流压缩长度的累计上限。单幅位图铺满整页的内容流只有几十字节
+/// （`q`、`cm`、`Do`、`Q`），64KB 已是任何正常页面的上百倍
+const MAX_CONTENT_COMPRESSED_BYTES: usize = 64 * 1024;
+/// 一页内容流解压后的累计长度上限。前置的压缩长度上限已把解压阶段的最坏分配
+/// 限制在 64KB × 1032 倍（Deflate 极限）以内；这里再把交给 `Content::decode` 的
+/// 字节数压到 1MB，避免「大量单字符操作符」在解析成 `Vec<Operation>` 时放大几十倍占用
+const MAX_CONTENT_OUTPUT_BYTES: usize = 1024 * 1024;
+/// 一页允许合并的内容流条数。`get_page_contents` 按 `Contents` 数组返回，正常 PDF 远少于这个数
+const MAX_CONTENT_STREAMS: usize = 64;
+/// 内容流里 `Do` 的次数上限，仅用于在校验中途止损；真正的判定仍是「恰好一次」
+pub(crate) const MAX_CONTENT_DRAWS: usize = 16;
 
 /// 带文件大小上限的 `Document::load`
 pub(crate) fn load_pdf_document(pdf_path: &Path) -> AppResult<Document> {
@@ -62,4 +73,52 @@ pub(crate) fn check_stream_budget(
         )));
     }
     Ok(())
+}
+
+/// 带输出上限的页面内容流读取，替代 `doc.get_page_content`。
+///
+/// lopdf 的 `get_page_content` 会把整页内容流完整解压后才返回，解压前后都没有长度上限：
+/// 一条极小的 FlateDecode 流就能解出几百 MB，事后检查拦不住分配。lopdf 没有带上限的解压 API，
+/// 所以这里先按**压缩长度**设卡：单条流 64KB、整页累计 64KB、段数 64 段。压缩长度有界后，
+/// 单条流的解压输出最坏只有 64KB × 1032（Deflate 极限）≈ 66MB，属有界分配；
+/// 解压完成后再按累计输出 1MB 上限拒绝，把交给 `Content::decode` 的规模压回正常量级。
+pub(crate) fn read_page_content_bounded(doc: &Document, page_id: ObjectId, page_num: u32) -> AppResult<Vec<u8>> {
+    let streams = doc.get_page_contents(page_id);
+    if streams.len() > MAX_CONTENT_STREAMS {
+        return Err(AppError::Validation(format!(
+            "PDF 第 {page_num} 页内容流由 {} 段拼接而成（上限 {MAX_CONTENT_STREAMS} 段），非单幅位图 PDF，请转为图片或 CBZ 后导入",
+            streams.len()
+        )));
+    }
+    // 先把所有流的压缩长度加起来：这一步决定了后面解压的最坏分配规模
+    let mut compressed_total = 0usize;
+    for stream_id in &streams {
+        if let Ok(stream) = doc.get_object(*stream_id).and_then(|o| o.as_stream()) {
+            compressed_total = compressed_total.saturating_add(stream.content.len());
+        }
+    }
+    if compressed_total > MAX_CONTENT_COMPRESSED_BYTES {
+        return Err(content_too_large(page_num, compressed_total));
+    }
+
+    let mut out: Vec<u8> = Vec::new();
+    for stream_id in streams {
+        let Ok(stream) = doc.get_object(stream_id).and_then(|o| o.as_stream()) else {
+            continue;
+        };
+        // 解压失败时与 lopdf 的处理一致：退回原始内容
+        let chunk = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
+        if out.len().saturating_add(chunk.len()) > MAX_CONTENT_OUTPUT_BYTES {
+            return Err(content_too_large(page_num, compressed_total));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+fn content_too_large(page_num: u32, compressed_len: usize) -> AppError {
+    AppError::Validation(format!(
+        "PDF 第 {page_num} 页内容流疑似解压炸弹（压缩长度 {compressed_len} 字节，解压后超出 {}KB 上限），已拒绝解压，请转为图片或 CBZ 后导入",
+        MAX_CONTENT_OUTPUT_BYTES / 1024
+    ))
 }

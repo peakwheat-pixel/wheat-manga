@@ -21,6 +21,7 @@ mod g16_lock_pipeline;
 mod g16_lock_translation;
 mod g16_registry;
 mod g16_test_isolation;
+mod g17_section6;
 mod pipeline_support;
 
 /// 把进程级全局日志目录切到临时目录，结束时恢复；调用方须持有 `crate::tests::LOG_TEST_LOCK`

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.tests.json",
     "test:web": "node --test \"tools/web-tests/**/*.test.ts\" && vitest run",
     "stage:win-crt": "node tools/stage_win_crt.mjs",
     "stage:win-cuda": "node tools/stage_win_crt.mjs --cuda",

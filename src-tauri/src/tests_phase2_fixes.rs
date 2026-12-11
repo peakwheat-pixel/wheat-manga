@@ -123,6 +123,12 @@ fn test_local_crop_inpaint_preserves_locked_pixels_and_utf8_preview() {
     let root = tmp_root("crop");
     let paths = AppPaths::from_root(root.clone(), false).unwrap();
     let db = DbManager::open(paths.clone()).unwrap();
+    // 擦除落盘前会校验页确实存在（N2）：补一条与下面 job 对应的真实页记录
+    insert_imported_book(&db, NewBookInput {
+        id: "b2".into(), title: "crop".into(), source_type: "folder".into(),
+        source_path: root.to_string_lossy().into(), language_hint: "ja".into(), sfx_policy: "skip".into(),
+        pages: vec![NewPageInput { id: "p2".into(), page_index: 0, rel_path: "1.png".into(), width: 800, height: 800, is_webtoon_strip: false }],
+    }).unwrap();
     let raw = ImageBuffer { width: 800, height: 800, rgb: vec![250u8; 800 * 800 * 3] };
 
     // 已有擦除底图，且左上角有人工精修锁定框像素 (10,20,30)

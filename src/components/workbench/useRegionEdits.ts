@@ -6,6 +6,7 @@ import { isStaleHistoryError, stripStaleHistoryPrefix } from '@/components/workb
 import { drainQueue, regionLabel } from '@/components/workbench/regionUpdateQueue';
 import { selectionHasLockedRegion } from '@/components/workbench/regionLockCheck';
 import type { PageSnapshot } from '@/components/workbench/regionJob';
+import type { RegionUpdate } from '@/components/workbench/regionPatch';
 import type { IssueMarkerItem, PageItem, RegionItem, WorkbenchToolMode } from '@/lib/types';
 import type { Snapshot, usePageHistory } from './usePageHistory';
 
@@ -40,9 +41,9 @@ export function useRegionEdits({
   issuesRef.current = issues;
 
   const pendingUpdatesRef = useRef<Map<string, RegionItem>>(new Map());
+  const inFlightUpdateRef = useRef<RegionItem | null>(null);
   const drainingRef = useRef(false);
   const drainWaitersRef = useRef<Array<() => void>>([]);
-
   const snapshotFrom = (p: PageItem, rows: RegionItem[]): Snapshot => ({
     regions: rows,
     links: issuesRef.current.filter((m) => m.page_id === p.id).map(({ id, region_id }) => ({ id, region_id })),
@@ -51,7 +52,6 @@ export function useRegionEdits({
     regions,
     links: issues.filter((m) => m.page_id === page?.id).map(({ id, region_id }) => ({ id, region_id })),
   });
-
   /** 外部变更（单框任务、应用排版、笔刷、流水线）开始前取当前页的快照 */
   const capturePageSnapshot = (): PageSnapshot | null => {
     const p = pageRef.current;
@@ -96,7 +96,6 @@ export function useRegionEdits({
     if (!drainingRef.current) { resolve(); return; }
     drainWaitersRef.current.push(resolve);
   });
-
   const drainRegionUpdates = async () => {
     drainingRef.current = true;
     setActivity('saving');
@@ -109,12 +108,14 @@ export function useRegionEdits({
         // 页面已锁定、已切到别的页、或气泡已被删掉：这一条无处可写
         if (!curPage || !readyRef.current || curPage.page_locked || curPage.id !== draft.page_id || !latest) return 'skipped';
         const prev = snapshotFrom(curPage, curRows);
+        inFlightUpdateRef.current = draft;
         const saved = await api.updateRegion({
           ...draft,
           updated_at: latest.updated_at,
           text_align: (draft.text_align as 'start' | 'center' | 'end') || 'center',
           inpaint_mode: (draft.inpaint_mode as 'lama' | 'auto' | 'solid_fill' | 'custom') || 'lama',
         } as RegionItem & { text_align: 'start' | 'center' | 'end'; inpaint_mode: 'lama' | 'auto' | 'solid_fill' | 'custom' });
+        inFlightUpdateRef.current = null;
         const nextRows = curRows.map((r) => (r.id === saved.id ? saved : r));
         regionsRef.current = nextRows;
         history.pushHistory(curPage.id, prev);
@@ -122,19 +123,19 @@ export function useRegionEdits({
         return 'saved';
       });
     } finally {
+      inFlightUpdateRef.current = null;
       drainingRef.current = false;
       setActivity(null);
       const waiters = drainWaitersRef.current.splice(0);
       waiters.forEach((resolve) => resolve());
     }
     if (failures.length > 0) {
-      // 失败的草稿还在队列里，下次编辑时会重试；提示里指明是哪个气泡
       const labels = failures.map(({ item }) => regionLabel(regionsRef.current, item.id, item.source_text ?? '')).join('、');
       notify('error', `${labels}保存失败（${failures.map(({ error }) => stripStaleHistoryPrefix(error)).join('；')}）。未保存的修改已保留，下次编辑时会重试`);
     }
   };
 
-  const handleUpdateRegion = (next: RegionItem): Promise<void> => {
+  const handleUpdateRegion = (next: RegionItem, apply?: Parameters<RegionUpdate>[1]): Promise<void> => {
     const curPage = pageRef.current;
     if (!curPage || !readyRef.current || curPage.page_locked) return Promise.resolve();
     const act = currentActivity();
@@ -145,6 +146,13 @@ export function useRegionEdits({
     if (act === 'saving' && !drainingRef.current) {
       notify('info', '正在保存上一步修改，请稍后重试');
       return Promise.resolve();
+    }
+    if (apply) {
+      const inFlight = inFlightUpdateRef.current;
+      const base = pendingUpdatesRef.current.get(next.id)
+        ?? (inFlight?.id === next.id ? inFlight : regionsRef.current.find((r) => r.id === next.id));
+      if (!base || base.page_id !== next.page_id || curPage.id !== next.page_id) return Promise.resolve();
+      next = apply(base);
     }
     pendingUpdatesRef.current.set(next.id, next);
     if (drainingRef.current) return waitForDrain();
@@ -276,8 +284,8 @@ export function useRegionEdits({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-
   return {
+    savingRegionEdits: drainingRef.current,
     handleUpdateRegion,
     handleApplyStyleToPage,
     handleCreateRegionBox,

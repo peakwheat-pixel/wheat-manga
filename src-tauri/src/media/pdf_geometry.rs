@@ -5,7 +5,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, ObjectId, Object};
 
 use crate::error::{AppError, AppResult};
-use crate::media::pdf_budget::MAX_GSTATE_DEPTH;
+use crate::media::pdf_budget::{read_page_content_bounded, MAX_CONTENT_DRAWS, MAX_GSTATE_DEPTH};
 
 /// 沿 Parent 链继承查找的层数上限（防环）
 const MAX_INHERIT_DEPTH: usize = 16;
@@ -226,9 +226,8 @@ pub fn verify_page_is_single_full_page_image(
     }
     let page_box = effective_page_box(doc, page_id, page_num)?;
     let xobjects = page_xobject_dict(doc, page_id, page_num)?;
-    let raw = doc
-        .get_page_content(page_id)
-        .map_err(|e| AppError::Pdf(format!("读取 PDF 第 {page_num} 页内容流失败: {e}")))?;
+    // 内容流解压带长度上限：lopdf 的 get_page_content 是完整解压后才返回，事后检查拦不住分配
+    let raw = read_page_content_bounded(doc, page_id, page_num)?;
     let content = Content::decode(&raw).map_err(|e| AppError::Pdf(format!("解析 PDF 第 {page_num} 页内容流失败: {e}")))?;
 
     let mut ctm_stack = vec![Matrix::IDENTITY];
@@ -265,6 +264,11 @@ pub fn verify_page_is_single_full_page_image(
                     .and_then(|o| o.as_name().ok())
                     .ok_or_else(|| reject(page_num, "的 Do 缺少资源名操作数"))?;
                 draws.push((name, *ctm_stack.last().unwrap_or(&Matrix::IDENTITY)));
+                // 内容流长度有界，但 Do 的条数仍可能很大（这条流里全是 Do）：中途止损，
+                // 正常页面一次 Do 就会在后面被「恰好一次」的判定放行
+                if draws.len() > MAX_CONTENT_DRAWS {
+                    return Err(reject(page_num, format!("执行了超过 {MAX_CONTENT_DRAWS} 次图像绘制（Do），非单次整页位图")));
+                }
             }
             "Tj" | "TJ" | "'" | "\"" if text_render != 3 => {
                 return Err(reject(page_num, "包含叠加可见文字（非单图或双层不可见检索层）"));

@@ -231,7 +231,7 @@ pub fn reorder_chapters(db: &DbManager, book_id: String, ordered_chapter_ids: Ve
 
 pub fn delete_chapter(db: &DbManager, chapter_id: String) -> AppResult<()> {
     let _guard = db.lock_source_commit();
-    let (book_id, clean_rels): (String, Vec<String>) = db.read(|conn| {
+    let (book_id, clean_rels, page_ids): (String, Vec<String>, Vec<String>) = db.read(|conn| {
         let book_id: String = conn
             .query_row("SELECT book_id FROM chapters WHERE id = ?1", params![chapter_id], |r| r.get(0))
             .optional()?
@@ -240,9 +240,14 @@ pub fn delete_chapter(db: &DbManager, chapter_id: String) -> AppResult<()> {
             "SELECT clean_image_path FROM pages WHERE chapter_id = ?1 AND clean_image_path IS NOT NULL",
         )?;
         let rows = stmt.query_map(params![chapter_id], |r| r.get::<_, String>(0))?;
-        Ok((book_id, rows.collect::<Result<Vec<_>, _>>()?))
+        let clean_rels = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut ids_stmt = conn.prepare("SELECT id FROM pages WHERE chapter_id = ?1")?;
+        let id_rows = ids_stmt.query_map(params![chapter_id], |r| r.get::<_, String>(0))?;
+        let page_ids = id_rows.collect::<Result<Vec<_>, _>>()?;
+        Ok((book_id, clean_rels, page_ids))
     })?;
     let cid_del = chapter_id.clone();
+    let bid_del = book_id.clone();
     // 与 delete_book / reset_quick_workspace 一致：删行与删文件之前先核对引用。
     // 库里有来源解析到缓存目录时（历史导入或外部改动），被当作原件引用的底图不得删除
     for rel in &clean_rels {
@@ -253,14 +258,27 @@ pub fn delete_chapter(db: &DbManager, chapter_id: String) -> AppResult<()> {
     db.write(move |conn| {
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM chapters WHERE id = ?1", params![cid_del])?;
-        reindex_book_pages_tx(&tx, &book_id)?;
+        reindex_book_pages_tx(&tx, &bid_del)?;
         tx.commit()?;
         Ok(())
     })?;
+    // 除了 pages 里记着的路径，还要按「书 id + 页 id」的确定路径再删一遍：擦除是先写文件、
+    // 后写 clean_image_path 的两步，文件已落盘但路径还没入库时，上面读不到它（N2）
+    let mut targets: Vec<std::path::PathBuf> = Vec::new();
     for rel in &clean_rels {
         if let Some(abs) = db.paths().resolve_clean_image(rel) {
-            remove_cache_file(&abs);
+            targets.push(abs);
         }
+    }
+    for pid in &page_ids {
+        if let Some(abs) = db.paths().resolve_clean_image(&format!("cache/clean/{book_id}/{pid}.png")) {
+            targets.push(abs);
+        }
+    }
+    targets.sort();
+    targets.dedup();
+    for abs in &targets {
+        remove_cache_file(abs);
     }
     db.invalidate_source_overlap();
     Ok(())

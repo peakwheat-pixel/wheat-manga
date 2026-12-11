@@ -174,7 +174,7 @@ impl ExportManager {
         }
 
         let final_bytes = if let Some(up) = upscaler {
-            let dyn_img = image::load_from_memory(&bytes)
+            let dyn_img = crate::media::image_limits::decode_bounded(&bytes)
                 .map_err(|e| AppError::Validation(format!("解码待超分导出页失败: {e}")))?;
             let rgb = dyn_img.to_rgb8();
             let buf = ImageBuffer { width: rgb.width(), height: rgb.height(), rgb: rgb.into_raw() };

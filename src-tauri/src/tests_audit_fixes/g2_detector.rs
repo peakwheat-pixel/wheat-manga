@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::ai::detector_bbox::expand_region_bbox;
 use crate::ai::detector_post::{check_rfdetr_output_shapes, check_rtdetr_output_shapes, clamp_tile_overlap};
-use crate::ai::detector_rtdetr::resolve_input_size;
+use crate::ai::detector_rtdetr::{resolve_input_size, resolve_tiling_ratio};
 use crate::ai::ocr_hayai::clamp_max_new_tokens;
 use crate::error::AppError;
 
@@ -93,4 +93,13 @@ fn plugin_defaults_are_clamped() {
     assert_eq!(steps(&over), 1024);
     assert_eq!(steps(&under), 64);
     assert_eq!(steps(&plain), 256);
+}
+
+#[test]
+fn invalid_rtdetr_tiling_ratio_falls_back_to_default() {
+    for (value, expected) in [(1.49, 4.0), (1.5, 1.5), (30.0, 30.0), (64.0, 64.0), (64.01, 4.0), (1e100, 4.0)] {
+        assert_eq!(resolve_tiling_ratio(Some(&json!({ "dynamic_tiling_ratio": value }))), expected);
+    }
+    assert_eq!(resolve_tiling_ratio(Some(&json!({ "dynamic_tiling_ratio": "64" }))), 4.0);
+    assert_eq!(resolve_tiling_ratio(None), 4.0);
 }

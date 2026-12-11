@@ -7,7 +7,7 @@ use crate::db::models_workbench::{
     UpdateRegionInput,
 };
 use crate::db::{repo_issues, repo_workbench, repo_workbench_sync};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::state::{AppState, PipelineLockGuard};
 
 fn ensure_pipeline_idle<'a>(state: &'a AppState) -> AppResult<PipelineLockGuard<'a>> {
@@ -21,9 +21,14 @@ pub fn create_region(state: State<'_, AppState>, input: CreateRegionInput) -> Ap
 }
 
 #[tauri::command]
-pub fn update_region(state: State<'_, AppState>, input: UpdateRegionInput) -> AppResult<RegionItem> {
-    let _guard = ensure_pipeline_idle(&state)?;
-    repo_workbench::update_region(&state.db, input)
+pub async fn update_region(state: State<'_, AppState>, input: UpdateRegionInput) -> AppResult<RegionItem> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = ensure_pipeline_idle(&state)?;
+        repo_workbench::update_region(&state.db, input)
+    })
+    .await
+    .map_err(|err| AppError::Channel(err.to_string()))?
 }
 
 #[tauri::command]

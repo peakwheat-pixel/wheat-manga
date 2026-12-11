@@ -53,7 +53,11 @@ fn test_r3_manual_edited_and_corrupt_or_missing_clean_guard() {
     insert_imported_book(&db, NewBookInput {
         id: "b-r3".into(), title: "R3".into(), source_type: "folder".into(),
         source_path: root.to_string_lossy().into(), language_hint: "ja".into(), sfx_policy: "skip".into(),
-        pages: vec![NewPageInput { id: "p-r3".into(), page_index: 0, rel_path: "1.png".into(), width: 64, height: 64, is_webtoon_strip: false }],
+        pages: vec![
+            NewPageInput { id: "p-r3".into(), page_index: 0, rel_path: "1.png".into(), width: 64, height: 64, is_webtoon_strip: false },
+            // 擦除落盘前会校验页确实存在：这一页只用于「原子保存无残留」那一步
+            NewPageInput { id: "p-r3-ok".into(), page_index: 1, rel_path: "2.png".into(), width: 64, height: 64, is_webtoon_strip: false },
+        ],
     }).unwrap();
 
     let regs = replace_unlocked_regions(&db, "p-r3".into(), vec![DetectedRegionInsert {

@@ -197,7 +197,7 @@ fn encode_mask_png(mask: &MaskBuffer) -> AppResult<Vec<u8>> {
 }
 
 fn decode_response_rgb(bytes: &[u8], expected_dims: Option<(u32, u32)>) -> AppResult<ImageBuffer> {
-    let dyn_img = image::load_from_memory(bytes)
+    let dyn_img = crate::media::image_limits::decode_bounded(bytes)
         .map_err(|e| AppError::Validation(format!("解码 HTTP 插件返回图像失败: {e}")))?;
     let rgb = dyn_img.to_rgb8();
     let (rw, rh) = (rgb.width(), rgb.height());

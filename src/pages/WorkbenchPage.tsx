@@ -249,9 +249,9 @@ export function WorkbenchPage({
             fonts={st.fonts} typesetPolicy={st.typesetPolicy} settingsMap={st.settingsMap}
             pages={st.pages} activePage={st.activePage} issues={st.issues}
             focusedIssueId={st.focusedIssueId} pendingPin={st.pendingIssuePin}
-            blocked={st.blocked} busyRegionId={st.busyRegionId} hasHttpInpaint={hasHttpInpaint}
+            blocked={st.blocked} canQueueLayout={st.canQueueLayout} busyRegionId={st.busyRegionId} hasHttpInpaint={hasHttpInpaint}
             onTabChange={st.setRightTab} onSelectRegions={st.setSelectedRegionIds}
-            onUpdateRegion={(next) => st.handleUpdateRegion(next)} onLivePreviewChange={st.setLiveRegionOverride}
+            onUpdateRegion={st.handleUpdateRegion} onLivePreviewChange={st.setLiveRegionOverride}
             registerInspectorFlush={st.registerInspectorFlush} onApplyStyleToPage={(r, incFs) => st.handleApplyStyleToPage(r, incFs)}
             onSmartBreak={(rid, stripOnly) => void st.handleSmartBreak(rid, stripOnly)}
             onReInpaint={(rid, engine) => void handleReInpaint(rid, engine)}

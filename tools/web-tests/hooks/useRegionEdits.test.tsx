@@ -3,7 +3,8 @@
 // 队列逐条提交的规则（drainQueue）由 workbenchHistory.test.ts 覆盖，不在这里重复。
 // 撤销、键盘与外部变更的历史见 useRegionEdits.undo.test.tsx：同一个 hook 的测试因 300 行上限按职责分成两个文件，夹具保持一致。
 // Tauri IPC 全部替换为 mock：测试环境里没有 Tauri，真实的 invoke 不会被执行到
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const { invokeMock } = vi.hoisted(() => ({
@@ -12,9 +13,10 @@ const { invokeMock } = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 
 import type { PageItem, RegionItem } from '../../../src/lib/types.ts';
+import { RegionInspector } from '../../../src/components/workbench/RegionInspector.tsx';
 import { usePageHistory } from '../../../src/components/workbench/usePageHistory.ts';
 import { useRegionEdits } from '../../../src/components/workbench/useRegionEdits.ts';
-import { currentActivity, setActivity } from '../../../src/lib/workbenchActivity.ts';
+import { currentActivity, setActivity, useActivity } from '../../../src/lib/workbenchActivity.ts';
 
 type Args = Parameters<typeof useRegionEdits>[0];
 
@@ -88,6 +90,53 @@ afterEach(() => {
   setActivity(null);
 });
 
+it.each([false, true])('保存译文时连点竖排和居中，最终写入三项修改（提前失焦：%s）', async (blurBeforeClick) => {
+  const initial = makeRegion('r1', '旧译文', { text_align: 'start' });
+  const gate = deferred<RegionItem>();
+  const noop = () => {};
+  invokeMock.mockImplementationOnce(() => gate.promise).mockImplementation(async (_cmd, args) => ({
+    ...(args?.input as RegionItem), updated_at: 'v3',
+  }));
+  function Harness() {
+    const [regions, setRegions] = useState([initial]);
+    const activity = useActivity();
+    const history = usePageHistory();
+    const edits = useRegionEdits({
+      page, regions, history, ready: true, issues: [], selected: ['r1'], publish: (_pageId, rows) => setRegions(rows),
+      refreshIssues: async () => {}, reload: async () => {}, select: noop, setToolMode: noop,
+      inspect: noop, escape: noop, notify: noop,
+    });
+    return <RegionInspector activeBook={null} hasActivePage regions={regions} selectedIds={['r1']} fonts={[]}
+      settingsMap={{}} pageLocked={false} running={activity !== null} busyRegionId={null} onUpdateRegion={edits.handleUpdateRegion}
+      canQueueLayout={activity === 'saving' && edits.savingRegionEdits}
+      onLivePreviewChange={noop} onApplyStyleToPage={noop} onSmartBreak={noop} onStripBreaks={noop}
+      onReInpaint={noop} onRetranslate={noop} onMergeSelected={noop} onDeleteSelected={noop} onUpdateSetting={noop}
+      onChangeFontSizeOffset={noop} onResetFontSizeOffset={noop} onChangeBoxPaddingPx={noop} onResetBoxPaddingPx={noop}
+      onApplyTypesetToAll={noop} />;
+  }
+  render(<Harness />);
+  const translation = screen.getByPlaceholderText(/Ctrl\+Enter/);
+  const vertical = screen.getByRole<HTMLButtonElement>('button', { name: '竖排' });
+  const center = screen.getByTitle<HTMLButtonElement>('居中');
+  act(() => setActivity('saving'));
+  expect(vertical.disabled).toBe(true);
+  expect(center.disabled).toBe(true);
+  act(() => setActivity(null));
+  fireEvent.change(translation, { target: { value: '新译文' } });
+  if (blurBeforeClick) fireEvent.blur(translation);
+  expect(vertical.disabled).toBe(false);
+  fireEvent.click(vertical);
+  expect(center.disabled).toBe(false);
+  fireEvent.click(center);
+  expect(savedTexts()).toEqual(['新译文']);
+
+  const first = lastCall()[1].input as RegionItem;
+  await act(async () => { gate.resolve({ ...first, updated_at: 'v2' }); });
+  expect(savedTexts()).toEqual(['新译文', '新译文']);
+  expect(lastCall()[1].input).toMatchObject({ writing_mode: 'vertical', text_align: 'center', updated_at: 'v2' });
+  expect((translation as HTMLTextAreaElement).value).toBe('新译文');
+});
+
 it('一次修改保存为一条 update_region：版本号取气泡列表里的最新值，留空的对齐与擦除模式补默认值，成功后发布并记一步可撤销的历史', async () => {
   const ui = setup();
   const saved = makeRegion('r1', '人工修改', { updated_at: 'v2' });
@@ -149,7 +198,7 @@ it('保存还没返回时到达的修改不会并发发出：等前一条写完�
     void ui.result.current.edits.handleUpdateRegion(makeRegion('r1', '第一个修改'));
     queued = ui.result.current.edits.handleUpdateRegion(makeRegion('r2', '排队中的修改'));
   });
-  expect(commands()).toEqual(['update_region'], '前一条还没返回时不并发发出第二条');
+  expect(commands(), '前一条还没返回时不并发发出第二条').toEqual(['update_region']);
   expect(currentActivity()).toBe('saving');
   const saved = (text: string) => makeRegion('r1', text, { updated_at: 'v2' });
   invokeMock.mockResolvedValueOnce(makeRegion('r2', '排队中的修改', { updated_at: 'v2' }));

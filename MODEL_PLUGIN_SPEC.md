@@ -3,7 +3,7 @@
 > 适用范围：阶段 2 接入 `ort`（ONNX CUDA）与 `candle`（SafeTensors CUDA）前先对齐此接口，确保所有模型热插拔、无硬编码、可量化对拍。
 
 ## 1. 外置 `models/` 目录结构
-默认位于 `%APPDATA%\NewMangaV2\models\`（便携模式位于程序同级 `models\`），启动时由 `src-tauri/src/ai/registry.rs` 自动扫描注册：
+默认位于 `%APPDATA%\NewMangaV2\models\`（便携模式位于程序同级 `data\models\`），启动时由 `src-tauri/src/ai/registry.rs` 自动扫描注册：
 
 ```text
 models/

@@ -154,7 +154,7 @@ fn test_translate_parse_fallbacks_and_error_logging() {
     assert_eq!(r4["id-0"], "编号零");
     assert_eq!(r4["id-1"], "编号一");
 
-    // 5. 彻底畸形文本返回原错误并在 errors.jsonl 记录 raw_preview
+    // 5. 彻底畸形文本返回原错误并在 errors.jsonl 记录 cleaned_preview（截到 200 字符；raw_preview 键已去掉）
     let malformed = "这段输出完全无法作为翻译结果解析 !!!";
     let err = parse_translation_json(malformed, &bubbles).unwrap_err();
     assert!(err.to_string().contains("解析翻译 JSON 失败（响应非合法键值对象）"));

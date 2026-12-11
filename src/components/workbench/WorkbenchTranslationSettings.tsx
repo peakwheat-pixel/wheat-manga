@@ -4,6 +4,7 @@ import { Input, Select } from '@/components/ui/Input';
 import { FontPicker } from '@/components/workbench/FontPicker';
 import { TypesetApplyFooter } from '@/components/workbench/TypesetApplyFooter';
 import { WorkbenchTranslationAdvanced } from '@/components/workbench/WorkbenchTranslationAdvanced';
+import { resolveSettingNumber } from '@/components/workbench/numericInput';
 import type { BookSummary, FontItem, LanguageHint, SfxPolicy } from '@/lib/types';
 import { TYPESET_DEFAULT_RANGES, type AlignMode, type TypesetPolicy, type WritingPref } from '@/lib/typesetPolicy';
 
@@ -45,8 +46,12 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
   const inpaintStrategy = String(settingsMap['inpaint.strategy'] ?? 'lama');
 
   const commitNum = (raw: string, range: { min: number; max: number; fallback: number }, key: string, setDraft: (s: string) => void) => {
-    const n = Number(raw);
-    const val = Number.isFinite(n) ? Math.min(range.max, Math.max(range.min, n)) : range.fallback;
+    // 清空或不是数字：保持原值，不把空串当 0 再钳到下限写进设置（N23）
+    const val = resolveSettingNumber(raw, range.min, range.max);
+    if (val === null) {
+      setDraft(String(settingsMap[key] ?? range.fallback));
+      return;
+    }
     setDraft(String(val));
     onUpdateSetting(key, val);
   };

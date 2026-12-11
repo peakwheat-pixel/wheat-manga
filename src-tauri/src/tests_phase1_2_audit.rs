@@ -142,6 +142,12 @@ fn test_phase2_narrow_pad_think_rle_color_and_lazy_lama() {
     // 5. 空目标惰性跳过 LaMa（PanicIfCalledInpainter 绝不触发）
     let root = tmp_dir("lazy");
     let db = DbManager::open(AppPaths::from_root(root.clone(), false).unwrap()).unwrap();
+    // 擦除落盘前会校验页确实存在（N2）：补一条与下面 job 对应的真实页记录
+    insert_imported_book(&db, NewBookInput {
+        id: "b3".into(), title: "lazy".into(), source_type: "folder".into(),
+        source_path: root.to_string_lossy().into(), language_hint: "ja".into(), sfx_policy: "skip".into(),
+        pages: vec![NewPageInput { id: "p3".into(), page_index: 0, rel_path: "1.png".into(), width: 32, height: 32, is_webtoon_strip: false }],
+    }).unwrap();
     let job = PageInpaintJob {
         book_id: "b3", page_id: "p3", existing_clean_rel: None,
         raw_rgb: &ImageBuffer { width: 32, height: 32, rgb: vec![255u8; 32 * 32 * 3] },

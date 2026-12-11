@@ -38,6 +38,16 @@ export function resolveStepperInput(raw: string, min: number, max: number, integ
   return Math.min(max, Math.max(min, integer ? Math.round(parsed) : parsed));
 }
 
+/**
+ * 设置项输入框失焦时的提交值（N23）。清空或不是数字返回 `null`，表示「保持原值」：
+ * 与 `resolveStepperInput` 同一口径，不再把空串当成 0 再钳到下限写进设置
+ */
+export function resolveSettingNumber(raw: string, min: number, max: number): number | null {
+  const parsed = parseNumberInput(raw);
+  if (parsed === null) return null;
+  return Math.min(max, Math.max(min, parsed));
+}
+
 export interface StyleNumbers {
   fontSize: number | null;
   lineHeight: number;

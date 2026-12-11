@@ -3,7 +3,6 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, State};
 
 use crate::ai::glossary;
-use crate::ai::registry::scan_models_dir;
 use crate::db::models::{PageItem, PromptTemplateItem};
 use crate::db::models_pipeline::{
     ApplyTypesetScopeInput, GlossaryTermItem, PipelineRunSummary, RegionItem, SaveGlossaryInput,
@@ -20,26 +19,7 @@ use crate::pipeline::orchestrator::{
 use crate::pipeline::page_runner::OnlyBranch;
 use crate::state::AppState;
 
-/// 取模型清单快照；后台扫描尚未完成时兜底按需扫描一次，确保启动后立即可用。
-/// 扫描要读完所有权重做 SHA-256（几个 GB、数秒），放进阻塞线程池，不占异步运行时线程
-pub(crate) async fn snapshot_registry(state: &AppState) -> AppResult<Vec<crate::ai::registry::ModelPluginInfo>> {
-    let cur = state
-        .model_registry
-        .read()
-        .map(|g| g.clone())
-        .map_err(|_| AppError::Channel("模型注册表锁异常".to_string()))?;
-    if !cur.is_empty() {
-        return Ok(cur);
-    }
-    let models_dir = state.db.paths().models_dir.clone();
-    let scanned = tauri::async_runtime::spawn_blocking(move || scan_models_dir(&models_dir))
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))??;
-    if let Ok(mut w) = state.model_registry.write() {
-        *w = scanned.clone();
-    }
-    Ok(scanned)
-}
+pub(crate) use super::registry_snapshot::snapshot_registry;
 
 #[tauri::command]
 pub fn list_page_regions(state: State<'_, AppState>, page_id: String) -> AppResult<Vec<RegionItem>> {

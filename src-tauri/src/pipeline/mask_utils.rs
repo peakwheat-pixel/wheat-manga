@@ -17,7 +17,7 @@ pub fn decode_rgb_image(bytes: &[u8]) -> AppResult<ImageBuffer> {
             "当前 PDF 页面为矢量占位图且不含位图流，暂不支持直接像素擦除/识别".to_string(),
         ));
     }
-    let dyn_img = image::load_from_memory(bytes)
+    let dyn_img = crate::media::image_limits::decode_bounded(bytes)
         .map_err(|e| AppError::Validation(format!("图像解码失败: {e}")))?;
     let rgb = dyn_img.to_rgb8();
     let (width, height) = rgb.dimensions();

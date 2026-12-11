@@ -3,6 +3,7 @@ import { Card } from '@/components/ui/Card';
 import { IssueMarkersPanel } from '@/components/workbench/IssueMarkersPanel';
 import { RegionInspector } from '@/components/workbench/RegionInspector';
 import { RegionListPanel } from '@/components/workbench/RegionListPanel';
+import type { RegionUpdate } from '@/components/workbench/regionPatch';
 import type { TypesetPolicy } from '@/lib/typesetPolicy';
 import type { BookSummary, FontItem, IssueKind, IssueMarkerItem, IssueState, LanguageHint, PageItem, RegionItem, SfxPolicy } from '@/lib/types';
 
@@ -20,11 +21,12 @@ interface WorkbenchRightPanelProps {
   focusedIssueId: string | null;
   pendingPin: { posX: number; posY: number; regionId?: string } | null;
   blocked: boolean;
+  canQueueLayout: boolean;
   busyRegionId: string | null;
   hasHttpInpaint: boolean;
   onTabChange: (tab: 'inspector' | 'list' | 'issues') => void;
   onSelectRegions: (ids: string[]) => void;
-  onUpdateRegion: (next: RegionItem) => Promise<void> | void;
+  onUpdateRegion: RegionUpdate;
   onLivePreviewChange: (region: RegionItem | null) => void;
   registerInspectorFlush: (fn: (() => Promise<void>) | null) => void;
   onApplyStyleToPage: (r: RegionItem, includeFontSize?: boolean) => Promise<void> | void;
@@ -53,7 +55,7 @@ interface WorkbenchRightPanelProps {
 export function WorkbenchRightPanel(props: WorkbenchRightPanelProps) {
   const {
     activeBook, rightTab, regions, selectedRegionIds, fonts, typesetPolicy, settingsMap, pages, activePage, issues, focusedIssueId,
-    pendingPin, blocked, busyRegionId, hasHttpInpaint, onTabChange, onSelectRegions,
+    pendingPin, blocked, canQueueLayout, busyRegionId, hasHttpInpaint, onTabChange, onSelectRegions,
     onUpdateRegion, onLivePreviewChange, registerInspectorFlush, onApplyStyleToPage,
     onSmartBreak, onReInpaint, onOcrRegion, onRetranslate, onMergeSelected, onDeleteSelected,
     onUpdateSetting, onChangeFontSizeOffset, onResetFontSizeOffset, onChangeBoxPaddingPx, onResetBoxPaddingPx,
@@ -83,6 +85,7 @@ export function WorkbenchRightPanel(props: WorkbenchRightPanelProps) {
           activeBook={activeBook} hasActivePage={activePage !== null}
           regions={regions} selectedIds={selectedRegionIds} fonts={fonts} typesetPolicy={typesetPolicy} settingsMap={settingsMap}
           pageLocked={pageLocked} running={blocked} busyRegionId={busyRegionId}
+          canQueueLayout={canQueueLayout}
           onUpdateRegion={onUpdateRegion} onLivePreviewChange={onLivePreviewChange}
           registerFlush={registerInspectorFlush} onApplyStyleToPage={onApplyStyleToPage}
           onSmartBreak={(rid) => onSmartBreak(rid, false)} onStripBreaks={(rid) => onSmartBreak(rid, true)}

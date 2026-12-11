@@ -266,7 +266,19 @@ pub(crate) fn save_clean_png_atomic(
     page_id: &str,
     buf: &ImageBuffer,
 ) -> AppResult<()> {
+    // 与删章节 / 删书共用同一把来源提交锁：删方在这把锁内读完路径、删完库行与文件，
+    // 这里在同一把锁内先确认页还在再落盘，两边不会交错出「库行已删、文件后来才写出」的孤儿底图（N2）
     let _guard = db.lock_source_commit();
+    let page_alive = db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pages WHERE id = ?1 AND book_id = ?2)",
+            rusqlite::params![page_id, book_id],
+            |r| r.get::<_, bool>(0),
+        )?)
+    })?;
+    if !page_alive {
+        return Err(AppError::Validation("页面已被删除，放弃写入擦除底图".to_string()));
+    }
     let dest = db.checked_clean_target(book_id, page_id)?;
     let img = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
         .ok_or_else(|| AppError::Validation("保存擦除图像缓冲区尺寸无效".to_string()))?;
