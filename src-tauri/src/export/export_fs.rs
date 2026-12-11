@@ -21,6 +21,7 @@ fn norm_key(p: &Path) -> String {
 
 #[cfg(windows)]
 pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
 
     #[repr(C)]
@@ -49,7 +50,9 @@ pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
         ) -> i32;
     }
 
-    let file = OpenOptions::new().read(true).open(p).ok()?;
+    // Windows 需要此标志才能以文件句柄读取文件夹来源的身份。
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).ok()?;
     let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::uninit();
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
     if ok == 0 {

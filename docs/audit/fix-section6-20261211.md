@@ -173,9 +173,9 @@
 | N12 | 待决定 | 旧导入已保存的 `page_index` 不会自动重算。CP437 的 256 个字节可以逐一往返。`insert_imported_book` 会拒绝同一来源路径的重复导入，先从书架删除再导入会丢失应用内译文、精修、问题打点和缓存。对已有精修的书，待决定是否提供保留页面 ID 和关联数据的页序修正。 |
 | N13 | 保持（已结案） | `find_archive_entry` 先用 `by_name` 查。旧导入保存的是 ZIP 库返回的名称，通常直接命中。新导入保存的重解码名称若与 ZIP 库的名称不同，直查失败后才逐条解码，匹配后立即返回，未命中时可能遍历全部条目。实际耗时尚无测量数据，条目索引暂不落库。 |
 | N17 | 保持（已结案） | 沿用 `AGENTS.md` §1 的 `thumb` 路由和 `Cache-Control: public, max-age=3600`。磁盘缩略图重新生成后，同一 URL 的 WebView 缓存仍可能沿用至过期。 |
-| N19 | 已修复 | 整卷 ZIP / PDF 复用 Rust 的 `pick_export_target`。`begin_export_session` 核销一次性令牌后使用用户选定的目标，输出路径留在 Rust 侧，完成提示显示文件名。整卷沿用选定时的目标快照和原件保护校验。 |
+| N19 | 已修复并桌面验收 | 整卷 ZIP / PDF 复用 Rust 的 `pick_export_target`。`begin_export_session` 核销一次性令牌后使用用户选定的目标，输出路径留在 Rust 侧，完成提示显示文件名。整卷沿用选定时的目标快照和原件保护校验。原生对话框结果见 [§6.5](#65-n19--n21-原生保存对话框验收)。 |
 | N20 | 保持（已结案） | 导入继续接收前端传入的来源路径。后端对源文件建立只读引用，源文件保持原样。 |
-| N21 | 已修复 | 单页 PNG 和校对 JSON / LabelPlus TXT 在保存对话框确认时记录目标的存在状态、文件身份、长度和修改时间。一次性令牌携带该快照，期限仍为 10 分钟。应用在写暂存文件前及最终替换前复核，发现目标变更时拒绝覆盖。最终复核与原件保护共用提交锁。 |
+| N21 | 已修复并桌面验收 | 单页 PNG 和校对 JSON / LabelPlus TXT 在保存对话框确认时记录目标的存在状态、文件身份、长度和修改时间。一次性令牌携带该快照，期限仍为 10 分钟。应用在写暂存文件前及最终替换前复核，发现目标变更时拒绝覆盖。最终复核与原件保护共用提交锁。原生对话框结果见 [§6.5](#65-n19--n21-原生保存对话框验收)。 |
 | N29 | 已按确认落地 | 辅助指标保留，`passed` 口径未改。若以后要改成「用 `mean_iou_matched` 判定」，需要重新标定 15–20 页的通过线，属另一轮 |
 | N31 | 已完成并验证 | 方案改为采集真实入模张量；GPU 复跑 13 页全部低于 `2e-3`，见 §6.2 |
 | N32 | 保持（已结案） | 测试日志目录由 `TEST_LOG_DIR` 按线程隔离。保留 `LOG_TEST_LOCK`，见第 2 节第 4 组。 |
@@ -297,3 +297,19 @@ N27 继续沿用同一气泡保存队列。纯气泡保存期间保留排版方�
 | W6 / N27 | 最终版在 #2 初始为 `horizontal/start` 时改译文，连续点击「竖排」「居中」。两次点击后的只读快照仍是旧译文和 `horizontal/start`，确认点击发生在首次保存落库前。写锁释放后，SQLite 同时保存 `N27 final queued and persisted`、`vertical`、`center`。`Ctrl+R` 后重开工作台，核对译文及两个高亮排版选项，三项均保留，期间未补点。 |
 
 两批数据均为独立便携库，验收数据和源图均保留。[W1 在途拒绝](../../src-tauri/target/desktop-w1-w6-recheck-1796953456161/W1-inflight-delete-blocked.json) · [W1 擦除完成、删除前](../../src-tauri/target/desktop-w1-w6-recheck-1796953456161/W1-after-inpaint-before-delete.json) · [W1 删除后](../../src-tauri/target/desktop-w1-w6-recheck-1796953456161/W1-after-delete.json) · [W6 两次点击后、落库前](../../src-tauri/target/desktop-w1-w6-final-1796953729177/W6-final-while-locked.json) · [W6 刷新后](../../src-tauri/target/desktop-w1-w6-final-1796953729177/W6-final-after-reload.json)
+
+### 6.5 N19 / N21 原生保存对话框验收
+
+2026-12-11 使用当前 Windows CPU 测试构建和独立便携库，测试书为包含两页合成图与译文的文件夹来源 `N19-N21 QA`。从书籍详情和工作台打开 Windows 原生保存对话框。目标变更用例仅在测试构建的 WebView 中暂停，暂停点位于原生对话框确认并由 Rust 签发令牌之后、前端提交导出之前。另一个进程在此时新建、改写或替换目标，再从界面恢复真实导出。
+
+| 入口 | 正常保存 | 原生对话框取消 | 选定后目标变更 |
+|---|---|---|---|
+| N19 整卷 ZIP | 原生确认覆盖既有测试文件，成品含两张可解码 WebP，ZIP CRC 校验通过 | 未创建 `cancel-book.zip` | 新建目标后拒绝覆盖，外部写入保留 |
+| N19 整卷 PDF | 成品共两页，两页均可提取对应的测试译文 | 未创建 `cancel-book.pdf` | 原生确认覆盖后，原地改写目标，应用拒绝覆盖并保留改写内容 |
+| N21 单页 PNG | 第 1 页成品为 `660 × 850` PNG，已叠加译文 | 未创建 `cancel-page.png` | 新建目标后拒绝覆盖，外部写入保留 |
+| N21 校对 JSON | `new-manga-text-v1` 包含两页的原有译文 | 未创建 `cancel-proof.json` | 原生确认覆盖后，换成同长度、同修改时间的另一文件，应用仍拒绝覆盖并保留替换文件 |
+| N21 LabelPlus TXT | 两页译文均可按顺序读回 | 未创建 `cancel-proof.txt` | 新建目标后拒绝覆盖，外部写入保留 |
+
+首次验收发现 Windows 原件校验无法打开文件夹来源的目录句柄，导致既有目标在快照核对前被拒绝。`file_identity` 加上 `FILE_FLAG_BACKUP_SEMANTICS` 后可读取目录身份。`test_phase4_zip_export_and_cancel_cleanup` 增加文件夹来源覆盖既有非原件目标的回归。修复后重跑上表 15 个用例，5 个外部变更目标的 SHA-256 在导出尝试后均与外部写入值一致，两个合成源图的 SHA-256 保持一致。SQLite 完整性和外键检查通过，导出目录与会话暂存目录均无临时成品残留。[本地验收结果及哈希](../../src-tauri/target/native-save-n19-n21-026cfc0/desktop-results.json)
+
+`cargo check`、`cargo check --features cuda --all-targets`、`npm run typecheck` 均通过。`cargo test --lib` 为 233 通过、0 失败、2 忽略。

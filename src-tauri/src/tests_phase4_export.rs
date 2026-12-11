@@ -56,6 +56,8 @@ fn test_phase4_zip_export_and_cancel_cleanup() {
     }, &db.paths().db_file).unwrap_err();
     assert!(err_db.to_string().contains("应用数据目录"));
 
+    // 文件夹来源也应允许用户覆盖选中且不属于原件的既有目标。
+    fs::write(&zip_path, b"old export").unwrap();
     let sid = mgr.begin_session(&db, BeginExportInput {
         book_id: book_id.clone(), export_format: "zip".into(), image_format: "png".into(),
         upscale_enabled: false, include_text: true,
