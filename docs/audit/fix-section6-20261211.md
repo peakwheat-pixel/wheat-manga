@@ -313,6 +313,27 @@ N27 继续沿用同一气泡保存队列。纯气泡保存期间保留排版方�
 
 `cargo check`、`cargo check --features cuda --all-targets`、`npm run typecheck` 均通过。`cargo test --lib` 为 233 通过、0 失败、2 忽略。
 
+#### CUDA 免安装便携版后台复验
+
+2026-12-11 使用 main 提交 `4d42971` 生成的 CUDA x64 免安装便携版。测试副本的 `new-manga-v2.exe` 与发布目录中的程序 SHA-256 一致。使用独立便携库，测试书 `N19-N21 QA` 包含两页合成图和译文 `Audit text 1`、`Audit text 2`。
+
+在当前 Windows 登录会话内创建独立的 Win32 桌面，在该桌面运行测试副本和 WinApp CLI 0.8.0。用 `winapp ui list-windows` 按测试进程 PID 找到所属原生对话框，再按窗口句柄定位 `FileNameControlHost` 下的「文件名」输入框。用 `set-value` 填入测试路径，用 `get-value` 确认读回一致，再用 `invoke` 触发「保存」「取消」或覆盖确认。所有原生对话框均在后台操作，前台键鼠保持可用。PDF 格式通过 WebView2 选择，导出状态通过 WebView2 读取。
+
+| 入口 | 正常保存 | 中文原生对话框取消 | 选定后目标变更 |
+|---|---|---|---|
+| N19 整卷 PDF | `saved-book.pdf` 共两页，两页均可提取对应译文 | 未创建 `cancel-book.pdf` | 原生确认覆盖后原地改写 `changed-book.pdf`，应用拒绝覆盖 |
+| N21 单页 PNG | `saved-page.png` 为 `660 × 850` PNG，已叠加译文 | 未创建 `cancel-page.png` | 选定后新建 `changed-page.png`，应用拒绝覆盖 |
+| N21 校对 JSON | `saved-proof.json` 格式为 `new-manga-text-v1`，两页译文均正确 | 未创建 `cancel-proof.json` | 原生确认覆盖后，用长度和修改时间相同、文件身份不同的文件替换 `changed-proof.json`，应用拒绝覆盖 |
+| N21 LabelPlus TXT | `saved-proof.txt` 中两页译文顺序正确 | 未创建 `cancel-proof.txt` | 选定后新建 `changed-proof.txt`，应用拒绝覆盖 |
+
+目标变更的复现步骤如下。
+
+1. **整卷 PDF 和单页 PNG。** 在测试库中将首张合成页的 `clean_image_path` 设为 `NULL`，触发缺少擦除底图的确认。PDF 选中预先创建的测试目标，在原生对话框确认覆盖。PNG 选中尚不存在的测试路径。原生对话框关闭后，应用会等待用户确认使用原图。在此期间，从另一个进程原地改写 PDF 目标或新建 PNG 目标。随后用 `winapp ui invoke` 触发「使用原图继续」或「使用原图导出」。
+2. **校对 JSON 和 LabelPlus TXT。** 在测试副本的 WebView2 调试会话中，通过 `Debugger.setBreakpointOnFunctionCall` 对 `window.__TAURI_INTERNALS__.invoke` 设置函数调用断点，条件为 `arguments[0] === 'write_exported_text_file'`。JSON 选中预先创建的测试目标并在原生对话框确认覆盖，TXT 选中尚不存在的测试路径。断点命中时，保存对话框已关闭、Rust 已签发令牌，写入命令尚未提交。在外部进程中替换 JSON 目标并保留原长度和修改时间，或新建 TXT 目标，再移除断点并恢复执行。
+3. **核对结果。** 每次外部变更后记录目标文件的 SHA-256，再在应用显示「导出目标在选择后发生变化，已拒绝覆盖」后复核。四个用例的哈希均与外部写入后的值一致。测试源图的 SHA-256 保持一致，SQLite 完整性和外键检查通过。测试进程和临时 WebView2 调试端口均已关闭。
+
+12 项均通过。[后台验收记录及文件哈希](../../src-tauri/target/portable-qa-4d42971/background-ui-release/acceptance.json)
+
 ### 6.6 N12 旧压缩包页序验收
 
 2026-12-11 在独立 Windows 便携测试库中载入两页合成旧 CBZ。书籍详情的预览显示 `あ.png` 从第 2 页移至第 1 页，`え.png` 从第 1 页移至第 2 页，两张原图均可预览。确认后再次检查显示「顺序一致」。SQLite 读回确认原页 ID、原读图键、译文、精修锁和问题打点均留在原图上，阅读位置与书签随 `page-e` 移至第 2 页。源 CBZ SHA-256、SQLite 完整性及外键检查通过。[本地桌面验收证据](../../src-tauri/target/n12-native-smoke/desktop-results.json)
