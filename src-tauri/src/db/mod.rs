@@ -30,6 +30,8 @@ pub use pool::DbManager;
 #[cfg(test)]
 mod backup_limit_tests;
 #[cfg(test)]
+mod restore_schema_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod source_guard_tests;

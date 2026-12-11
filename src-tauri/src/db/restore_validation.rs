@@ -190,7 +190,15 @@ fn builtin_templates(c: &Connection) -> AppResult<Vec<(String, String, String, S
 fn schema(c: &Connection) -> AppResult<Vec<(String, String, String)>> {
     let mut q=c.prepare("SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY type,name")?;
     let rows = q.query_map([], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?.replace("\r\n", "\n")))
+        let (kind, name, mut sql): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        // 旧库迁移重命名这两张表时，SQLite 会给 DDL 中的表名加双引号。
+        if kind == "table" && matches!(name.as_str(), "books" | "pages") {
+            let quoted_header = format!("CREATE TABLE \"{name}\" (");
+            if let Some(body) = sql.strip_prefix(&quoted_header) {
+                sql = format!("CREATE TABLE {name} ({body}");
+            }
+        }
+        Ok((kind, name, sql.replace("\r\n", "\n")))
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
