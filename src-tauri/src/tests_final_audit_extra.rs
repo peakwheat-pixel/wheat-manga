@@ -166,7 +166,7 @@ fn test_fa_p1_06_partial_ocr_and_p1_07_missing_trans_retry_and_p2_09_10() {
     let reg = mock_reg_3();
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("d"), Some(Arc::new(TwoDet)), Some("o"), Some(Arc::new(PartialFailOcr)), Some("i"), Some(Arc::new(Fill250Inp)));
-    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{la}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
+    let llm_cfg = LlmEndpointConfig { base_url: format!("http://{la}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15 };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let cli = reqwest::Client::new();
     let pcfg = PageRunConfig { book: &book, registry: &reg, hub: &hub, client: &cli, translation: crate::pipeline::page_runner::TranslationSource::Resolved(&llm_cfg, &tpl), glossary: &[], strategy: InpaintStrategy::Lama, mask_dilate_offset: 0, detector_conf_threshold: None, retry_only_failed_branch: false, only_branch: None, active_detector: Some("d"), active_ocr: Some("o"), active_inpaint: Some("i") };

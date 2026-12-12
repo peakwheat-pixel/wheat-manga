@@ -70,7 +70,7 @@ fn run_chat_sequence(
     });
     let cfg = LlmEndpointConfig {
         base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None,
-        vlm_enabled: false, disable_thinking, timeout_secs: 15,
+        vlm_enabled: false, disable_thinking, review_translation: false, timeout_secs: 15,
     };
     let res = rt.block_on(post_chat_completion(&reqwest::Client::new(), &cfg, &body));
     let reqs = recorded.lock().unwrap().clone();

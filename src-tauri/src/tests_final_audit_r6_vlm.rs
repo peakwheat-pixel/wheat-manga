@@ -49,7 +49,7 @@ fn translate_and_capture(vlm_enabled: bool, page_image: Option<&RgbImage>) -> (S
         }
     });
     let cfg = LlmEndpointConfig {
-        base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled, disable_thinking: false, timeout_secs: 15,
+        base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled, disable_thinking: false, review_translation: false, timeout_secs: 15,
     };
     let tpl = PromptTemplateItem {
         id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(),

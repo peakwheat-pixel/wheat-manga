@@ -41,9 +41,9 @@ export function PromptTemplatesSection({
   return (
     <Card className="p-5">
       <h2 className="text-base font-semibold text-[var(--ink)]">
-        Prompt 模板管理（内置 3 套 + 自定义）
+        翻译提示词模板
       </h2>
-      <div className="mt-3 grid gap-3 md:grid-cols-3">
+      <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {templates.map((t) => (
           <div
             key={t.id}

@@ -242,7 +242,7 @@ export function BookDetailModal({
             <div className="space-y-2">
               {chapters.map((ch, idx) => (
                 <div key={ch.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2.5">
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 basis-64 space-y-1">
                     {renamingId === ch.id ? (
                       <div className="flex items-center gap-1.5">
                         <Input className="h-7 text-xs" value={renameText} onChange={(e) => setRenameText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void handleRename(ch.id); }} />
@@ -250,18 +250,18 @@ export function BookDetailModal({
                         <Button size="sm" variant="ghost" onClick={() => setRenamingId(null)}>取消</Button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[var(--ink-muted)]">#{idx + 1}</span>
-                        <span className="truncate font-semibold text-[var(--ink)]">{ch.title}</span>
-                        <Badge tone="neutral">{ch.source_type}</Badge>
-                        <Badge tone="accent">{ch.page_count} 页</Badge>
-                        <span className="text-[11px] text-[var(--ink-muted)]">完成 {ch.done_count}/{ch.page_count}</span>
-                        {ch.failed_count > 0 && <Badge tone="danger">失败 {ch.failed_count}</Badge>}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="shrink-0 font-mono text-[var(--ink-muted)]">#{idx + 1}</span>
+                        <span className="min-w-0 flex-1 basis-24 truncate font-semibold text-[var(--ink)]" title={ch.title}>{ch.title}</span>
+                        <Badge className="shrink-0 whitespace-nowrap" tone="neutral">{ch.source_type}</Badge>
+                        <Badge className="shrink-0 whitespace-nowrap" tone="accent">{ch.page_count} 页</Badge>
+                        <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-muted)]">完成 {ch.done_count}/{ch.page_count}</span>
+                        {ch.failed_count > 0 && <Badge className="shrink-0 whitespace-nowrap" tone="danger">失败 {ch.failed_count}</Badge>}
                       </div>
                     )}
                     <p className="truncate text-[11px] text-[var(--ink-muted)]" title={ch.source_path}>{ch.source_path}</p>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <Button size="sm" variant="outline" disabled={ch.first_page_index == null} onClick={() => { onClose(); onOpenWorkbench(book.id, ch.first_page_index ?? 0); }}>
                       <Sparkles className="h-3 w-3" />工作台
                     </Button>

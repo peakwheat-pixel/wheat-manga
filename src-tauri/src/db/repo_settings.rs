@@ -57,9 +57,9 @@ pub fn list_prompt_templates(db: &DbManager) -> AppResult<Vec<PromptTemplateItem
         let mut stmt = conn.prepare(
             "SELECT id, name, category, system_prompt, user_prompt, is_builtin, updated_at
              FROM prompt_templates
-             ORDER BY is_builtin DESC, name ASC",
+             ORDER BY is_builtin DESC, id = ?1, name ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([super::schema::MATURE_TEMPLATE_ID], |row| {
             Ok(PromptTemplateItem {
                 id: row.get(0)?,
                 name: row.get(1)?,

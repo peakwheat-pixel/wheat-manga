@@ -59,20 +59,47 @@ pub(crate) struct ExportTarget {
     selected_path: PathBuf,
     path: PathBuf,
     snapshot: TargetSnapshot,
+    directory_parent_identity: Option<(u64, u64)>,
 }
 
 impl ExportTarget {
     pub(crate) fn capture(selected_path: PathBuf) -> AppResult<Self> {
         let path = canonical_with_filename(&selected_path)?;
         let snapshot = TargetSnapshot::capture(&path)?;
-        Ok(Self { selected_path, path, snapshot })
+        Ok(Self { selected_path, path, snapshot, directory_parent_identity: None })
+    }
+
+    pub(crate) fn capture_image_directory(parent: PathBuf, book_title: &str) -> AppResult<Self> {
+        let selected_path = parent.join(super::image_directory::folder_name(book_title));
+        let path = canonical_with_filename(&selected_path)?;
+        if TargetSnapshot::capture(&path)? != TargetSnapshot::Missing {
+            return Err(AppError::Validation("图片导出文件夹已存在，请选择其他保存位置".into()));
+        }
+        let identity = path.parent().and_then(file_identity)
+            .ok_or_else(|| AppError::Validation("无法确认图片导出位置的物理身份".into()))?;
+        Ok(Self { selected_path, path, snapshot: TargetSnapshot::Missing, directory_parent_identity: Some(identity) })
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
+    pub(crate) fn is_directory(&self) -> bool {
+        self.directory_parent_identity.is_some()
+    }
+
+    pub(super) fn validate_parent(&self) -> AppResult<()> {
+        if let Some(identity) = self.directory_parent_identity {
+            let parent = self.path.parent().unwrap_or(&self.path);
+            if parent.canonicalize().as_deref().ok() != Some(parent) || file_identity(parent) != Some(identity) {
+                return Err(AppError::Validation("图片导出位置在选择后发生变化，请重新选择".into()));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(&self, db: &DbManager) -> AppResult<()> {
+        self.validate_parent()?;
         let path = validate_export_output_path(db, &self.selected_path)?;
         if path != self.path || TargetSnapshot::capture(&path)? != self.snapshot {
             return Err(AppError::Validation(
@@ -111,6 +138,7 @@ pub(crate) struct StagedExport {
     tmp_path: PathBuf,
     target: ExportTarget,
     page_count: usize,
+    image_directory: Option<super::image_directory::StagedImageDirectory>,
 }
 
 impl StagedExport {
@@ -119,7 +147,14 @@ impl StagedExport {
             tmp_path,
             target,
             page_count,
+            image_directory: None,
         }
+    }
+
+    pub(super) fn new_images(
+        directory: super::image_directory::StagedImageDirectory, target: ExportTarget, page_count: usize,
+    ) -> Self {
+        Self { tmp_path: directory.path().to_path_buf(), target, page_count, image_directory: Some(directory) }
     }
 
     pub(crate) fn tmp_path(&self) -> &Path {
@@ -128,8 +163,13 @@ impl StagedExport {
 
     /// 在提交边界复验选定的目标，再替换为暂存的成品。
     pub(crate) fn commit(self, db: &DbManager) -> AppResult<ExportResult> {
-        let total_bytes = fs::metadata(&self.tmp_path)?.len();
-        commit_export_file(db, &self.tmp_path, &self.target)?;
+        let total_bytes = if let Some(directory) = &self.image_directory {
+            directory.commit(db, &self.target)?
+        } else {
+            let total_bytes = fs::metadata(&self.tmp_path)?.len();
+            commit_export_file(db, &self.tmp_path, &self.target)?;
+            total_bytes
+        };
         Ok(ExportResult {
             page_count: self.page_count,
             total_bytes,
@@ -140,6 +180,8 @@ impl StagedExport {
 impl Drop for StagedExport {
     fn drop(&mut self) {
         // 提交成功后临时文件已被重命名，此处删除落空属正常情况
-        let _ = std::fs::remove_file(&self.tmp_path);
+        if self.image_directory.is_none() {
+            let _ = fs::remove_file(&self.tmp_path);
+        }
     }
 }

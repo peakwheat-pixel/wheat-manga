@@ -161,7 +161,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 "#;
 
-/// 初始化建表与幂等内置数据（3 套 Prompt 模板 + 默认非敏感设置）
+pub(crate) const MATURE_TEMPLATE_ID: &str = "builtin-mature";
+
+/// 初始化建表与幂等内置数据（Prompt 模板和默认非敏感设置）
 pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
     super::schema_migrate::migrate_if_needed(conn)?;
     conn.execute_batch(SCHEMA_SQL)?;
@@ -188,6 +190,13 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
             "literal",
             "你是严谨的漫画校对译者，忠实还原原文语义、敬语层级与专有名词，便于后续精修润色。",
             "请逐句准确直译以下内容，保留原文重点信息并严格遵守禁翻表。",
+        ),
+        (
+            MATURE_TEMPLATE_ID,
+            "成人题材（18+）",
+            "custom",
+            "你是面向成年读者的漫画译者。译成自然的简体中文，准确保留成熟题材的语境、角色关系和语气。不补写原文没有的细节。",
+            "逐条翻译允许处理的气泡，遵守术语表。遇到无法处理的个别气泡，能中性概述时使用中性概述，否则标注【待人工校对】。保留对应序号，其他气泡照常翻译。",
         ),
     ];
 

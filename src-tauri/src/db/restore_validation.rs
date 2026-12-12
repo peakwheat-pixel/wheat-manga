@@ -112,7 +112,16 @@ pub(super) fn verify_staged_backup_db(
             "备份结构与应用不一致，拒绝附加触发器、视图或修改过的表".into(),
         ));
     }
-    let expected_builtins = builtin_templates(&expected)?;
+    let mut expected_builtins = builtin_templates(&expected)?;
+    // 早期备份没有成人题材模板，恢复后打开数据库时会补齐。
+    let has_mature_template: bool = check_conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM prompt_templates WHERE id = ?1)",
+        [super::schema::MATURE_TEMPLATE_ID],
+        |r| r.get(0),
+    )?;
+    if !has_mature_template {
+        expected_builtins.retain(|row| row.0 != super::schema::MATURE_TEMPLATE_ID);
+    }
     if builtin_templates(&check_conn)? != expected_builtins {
         return Err(AppError::Validation("备份篡改了内置 Prompt 模板，已拒绝恢复".into()));
     }

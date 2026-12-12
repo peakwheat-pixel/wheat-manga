@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::security::{credentials, endpoint};
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 38] = [
+    const ALLOWED: [&str; 39] = [
         "inpaint.strategy",
         "inpaint.mask_dilate_offset",
         "detector.conf_threshold",
@@ -14,6 +14,7 @@ pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
         "vram.kill_llm_on_idle",
         "translation.active_provider_id",
         "translation.active_template_id",
+        "translation.high_quality",
         "translation.timeout_secs",
         "model.active.detector",
         "model.active.ocr",
@@ -67,6 +68,7 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
         | "typeset.default_stroke_enabled"
         | "typeset.auto_bold"
         | "glossary.auto_extract_on_book_run"
+        | "translation.high_quality"
         | "workbench.default_show_text"
         | "workbench.default_show_boxes"
         | "workbench.default_show_issues" => {

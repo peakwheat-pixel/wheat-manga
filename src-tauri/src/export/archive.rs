@@ -61,8 +61,7 @@ fn stage_zip(job: &FinalizeJob) -> AppResult<StagedExport> {
     let mut zip = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (idx, p) in job.pages.iter().enumerate() {
-        let ext = p.file_path.extension().and_then(|s| s.to_str()).unwrap_or("png");
-        zip.start_file(format!("{:04}.{ext}", idx + 1), opts)?;
+        zip.start_file(numbered_page_name(idx, &p.file_path), opts)?;
         let mut src_file = File::open(&p.file_path)?;
         std::io::copy(&mut src_file, &mut zip)?;
     }
@@ -70,15 +69,23 @@ fn stage_zip(job: &FinalizeJob) -> AppResult<StagedExport> {
     Ok(staged)
 }
 
-/// 把会话页面写成成品临时文件（PDF / ZIP），全程不触碰目标路径。
+pub(super) fn numbered_page_name(index: usize, path: &Path) -> String {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("png");
+    format!("{:04}.{ext}", index + 1)
+}
+
+/// 暂存 PDF、ZIP 或独立图片，直到确认会话未取消才提交到目标。
 /// 提交由调用方在确认会话未被取消后进行
 pub(crate) fn stage_export_output(job: &FinalizeJob) -> AppResult<StagedExport> {
     if job.pages.is_empty() {
         return Err(AppError::Validation("导出会话内没有任何页面".to_string()));
     }
-    if job.export_format == "pdf" {
-        stage_pdf(job)
-    } else {
-        stage_zip(job)
+    match job.export_format.as_str() {
+        "pdf" => stage_pdf(job),
+        "images" => {
+            let dir = super::image_directory::StagedImageDirectory::stage(job)?;
+            Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
+        }
+        _ => stage_zip(job),
     }
 }

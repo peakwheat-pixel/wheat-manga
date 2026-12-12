@@ -55,8 +55,11 @@ impl ExportManager {
     fn begin_inner(
         &self, db: &DbManager, input: BeginExportInput, target: ExportTarget, lease: Option<crate::state::ExportLease>,
     ) -> AppResult<String> {
-        if !matches!(input.export_format.as_str(), "zip" | "pdf") {
+        if !matches!(input.export_format.as_str(), "zip" | "pdf" | "images") {
             return Err(AppError::Validation(format!("不支持的导出格式: {}", input.export_format)));
+        }
+        if target.is_directory() != (input.export_format == "images") {
+            return Err(AppError::Validation("导出目标与所选格式不匹配，请重新选择位置".into()));
         }
         if !matches!(input.image_format.as_str(), "png" | "jpeg" | "webp") {
             return Err(AppError::Validation(format!("不支持的导出图像编码: {}", input.image_format)));

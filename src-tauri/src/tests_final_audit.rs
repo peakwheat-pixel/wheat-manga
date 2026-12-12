@@ -90,7 +90,7 @@ fn test_fa_p1_01_secret_redaction_and_p1_02_restore_table_validation() {
     });
     let cfg = LlmEndpointConfig {
         base_url: format!("http://{addr}/v1"), model: "m".into(),
-        api_key: Some("SECRET_XYZ_999".into()), vlm_enabled: false, disable_thinking: false, timeout_secs: 15,
+        api_key: Some("SECRET_XYZ_999".into()), vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15,
     };
     let tpl = PromptTemplateItem { id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(), is_builtin: true, updated_at: String::new() };
     let client = reqwest::Client::new();

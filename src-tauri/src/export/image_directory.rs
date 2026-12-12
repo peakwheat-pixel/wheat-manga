@@ -1,0 +1,158 @@
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+
+use uuid::Uuid;
+
+use crate::db::DbManager;
+use crate::error::{AppError, AppResult};
+use crate::export::archive::numbered_page_name;
+use crate::export::export_fs::file_identity;
+use crate::export::types::{ExportTarget, FinalizeJob};
+
+pub(super) fn folder_name(title: &str) -> String {
+    let safe_title: String = title.trim().chars().take(80).map(|ch| {
+        if ch.is_control() || "<>:\"/\\|?*".contains(ch) { '_' } else { ch }
+    }).collect();
+    let safe_title = safe_title.trim_end_matches(['.', ' ']);
+    if safe_title.is_empty() { "图片".into() } else { format!("图片 - {safe_title}") }
+}
+
+pub(super) struct StagedImageDirectory {
+    path: PathBuf,
+    identity: (u64, u64),
+    total_bytes: u64,
+    cleanup: bool,
+}
+
+impl StagedImageDirectory {
+    fn create(path: PathBuf) -> AppResult<Self> {
+        fs::create_dir(&path)?;
+        let Some(identity) = file_identity(&path) else {
+            let _ = fs::remove_dir(&path);
+            return Err(AppError::Validation("无法确认图片暂存目录的物理身份".into()));
+        };
+        Ok(Self { path, identity, total_bytes: 0, cleanup: true })
+    }
+
+    pub(super) fn stage(job: &FinalizeJob) -> AppResult<Self> {
+        job.target.validate_parent()?;
+        let path = job.target.path().with_file_name(format!(".nmv2-images-{}", Uuid::new_v4()));
+        let mut staged = Self::create(path)?;
+        for (index, page) in job.pages.iter().enumerate() {
+            staged.ensure_owned()?;
+            let name = numbered_page_name(index, &page.file_path);
+            staged.total_bytes += copy_new_file(&page.file_path, &staged.path.join(name))?;
+        }
+        Ok(staged)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn is_owned(&self) -> bool {
+        self.path.canonicalize().as_deref().ok() == Some(self.path())
+            && file_identity(&self.path) == Some(self.identity)
+    }
+
+    fn ensure_owned(&self) -> AppResult<()> {
+        if !self.is_owned() {
+            return Err(AppError::Validation("图片暂存目录发生变化，已停止导出".into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit(&self, db: &DbManager, target: &ExportTarget) -> AppResult<u64> {
+        let _guard = db.lock_source_commit();
+        self.ensure_owned()?;
+        target.validate(db)?;
+        self.publish(target.path())?;
+        Ok(self.total_bytes)
+    }
+
+    #[cfg(windows)]
+    fn publish(&self, dest: &Path) -> AppResult<()> {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
+        }
+        let from: Vec<_> = self.path.as_os_str().encode_wide().chain([0]).collect();
+        let to: Vec<_> = dest.as_os_str().encode_wide().chain([0]).collect();
+        // MoveFileW 不覆盖已有目标，两条路径以 NUL 结尾且缓冲区在调用期间有效。
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn publish(&self, dest: &Path) -> AppResult<()> {
+        // create_dir 原子保留一个全新目录，避免 rename 替换并发创建的空目录。
+        let mut target = Self::create(dest.to_path_buf())?;
+        for entry in fs::read_dir(&self.path)? {
+            let entry = entry?;
+            target.ensure_owned()?;
+            copy_new_file(&entry.path(), &target.path.join(entry.file_name()))?;
+        }
+        target.cleanup = false;
+        Ok(())
+    }
+}
+
+impl Drop for StagedImageDirectory {
+    fn drop(&mut self) {
+        if self.cleanup && self.is_owned() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn copy_new_file(source: &Path, destination: &Path) -> AppResult<u64> {
+    let mut source = File::open(source)?;
+    let mut destination = OpenOptions::new().write(true).create_new(true).open(destination)?;
+    Ok(std::io::copy(&mut source, &mut destination)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::archive::stage_export_output;
+    use crate::export::types::StoredExportPage;
+    use crate::tests_final_audit::tmp_fa;
+
+    #[test]
+    fn image_directory_saves_ordered_pages_and_keeps_an_existing_target() {
+        let (root, _, db) = tmp_fa("image-directory-export");
+        let pages = ["first.png", "second.png"].into_iter().enumerate().map(|(i, name)| {
+            let file_path = root.join(name);
+            fs::write(&file_path, name.as_bytes()).unwrap();
+            StoredExportPage {
+                page_index: i, page_id: format!("p{i}"), source_width: 1, source_height: 1,
+                file_path, regions: Vec::new(), text_runs: None,
+            }
+        }).collect();
+        let target = ExportTarget::capture_image_directory(root.join("."), "合成测试").unwrap();
+        let job = FinalizeJob { export_format: "images".into(), include_text: false, target, pages };
+        let output = job.target.path();
+        let canceled = stage_export_output(&job).unwrap();
+        let temporary = canceled.tmp_path().to_path_buf();
+        drop(canceled);
+        assert!(!temporary.exists() && !output.exists());
+
+        let staged = stage_export_output(&job).unwrap();
+        fs::create_dir(output).unwrap();
+        fs::write(output.join("sentinel.txt"), b"keep").unwrap();
+        assert!(staged.commit(&db).is_err());
+        assert_eq!(fs::read(output.join("sentinel.txt")).unwrap(), b"keep");
+        assert!(!output.join("0001.png").exists());
+        fs::remove_file(output.join("sentinel.txt")).unwrap();
+        fs::remove_dir(output).unwrap();
+
+        let result = stage_export_output(&job).unwrap().commit(&db).unwrap();
+        assert_eq!(result.page_count, 2);
+        assert_eq!(result.total_bytes, 19);
+        assert_eq!(fs::read(output.join("0001.png")).unwrap(), b"first.png");
+        assert_eq!(fs::read(output.join("0002.png")).unwrap(), b"second.png");
+    }
+}

@@ -8,15 +8,50 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::ai::engine_hub::EngineHub;
+use crate::ai::translate::{translate_page_bubbles, TranslateBubbleInput};
 use crate::ai::translate_retry::{is_retryable_status, retry_delay};
 use crate::db::repo_regions::list_page_regions;
 use crate::db::repo_settings::set_setting;
 use crate::pipeline::retypeset::run_retypeset_page;
 
 use super::pipeline_support::{
-    llm, mark_translate_resume, only_page, run_staggered, setup_book, spawn_mock, OkInp,
+    llm, mark_translate_resume, only_page, run_staggered, setup_book, spawn_mock, tpl, OkInp,
     GLOSSARY_PROMPT_MARK, TRANSLATED, TRANSLATE_PROMPT_MARK,
 };
+
+#[test]
+fn high_quality_proofreads_draft_with_safe_partial_fallback() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let bubbles: Vec<_> = (0..3).map(|index| TranslateBubbleInput {
+        id: index.to_string(), index, source_text: format!("原文-{index}"),
+    }).collect();
+    let first = serde_json::json!({ "0": "初稿", "1": "保留初稿", "2": "【待人工校对】" });
+    let review = serde_json::json!({ "0": "校对译文", "2": "非候选" });
+    for (high_quality, invalid_review) in [(false, false), (true, false), (true, true)] {
+        let (first, review) = (first.clone(), review.clone());
+        let (url, requests) = spawn_mock(&rt, Arc::new(move |index, _| {
+            let content = match index {
+                0 => first.to_string(),
+                _ if invalid_review => "no translation".into(),
+                _ => review.to_string(),
+            };
+            let response = serde_json::json!({"choices": [{"message": {"content": content}}]});
+            (200, None, response.to_string(), 0)
+        }));
+        let cfg = crate::ai::translate::LlmEndpointConfig { review_translation: high_quality, ..llm(url) };
+        let result = rt.block_on(translate_page_bubbles(&reqwest::Client::new(), &cfg, &tpl(), &[], &[], &bubbles, None)).unwrap();
+        assert_eq!(result.translations["0"], if high_quality && !invalid_review { "校对译文" } else { "初稿" });
+        assert_eq!(result.translations["1"], "保留初稿");
+        assert_eq!(result.translations["2"], "【待人工校对】");
+        assert!(result.missing_indices.is_empty());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), if high_quality { 2 } else { 1 });
+        if high_quality {
+            assert!(requests[1].contains("待校对初稿") && requests[1].contains("原文-0"));
+            assert!(!requests[1].contains("待人工校对"));
+        }
+    }
+}
 
 #[test]
 fn pipeline_retypeset_keeps_manual_edited() {

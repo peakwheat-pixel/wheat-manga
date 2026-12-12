@@ -19,6 +19,7 @@ function persistPref(key: string, val: unknown) {
 export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: string) => void) {
   const [fonts, setFonts] = useState<FontItem[]>([]);
   const [settingsMap, setSettingsMap] = useState<Record<string, unknown>>({});
+  const [savingTranslationQuality, setSavingTranslationQuality] = useState(false);
   const [typesetPolicy, setTypesetPolicy] = useState<TypesetPolicy>(DEFAULT_TYPESET_POLICY);
   const [templates, setTemplates] = useState<PromptTemplateItem[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
@@ -77,6 +78,18 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
     },
     [onNotify],
   );
+
+  const setHighQuality = async (enabled: boolean) => {
+    setSavingTranslationQuality(true);
+    try {
+      await api.setSettingValue('translation.high_quality', enabled);
+      setSettingsMap((prev) => ({ ...prev, 'translation.high_quality': enabled }));
+    } catch (err) {
+      onNotify('error', String(err));
+    } finally {
+      setSavingTranslationQuality(false);
+    }
+  };
 
   const handleTemplateChange = useCallback((nextId: string) => {
     setTemplateId(nextId);
@@ -168,7 +181,7 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
     pageRangeText, brushRadiusNorm, toolMode, viewMode, compareMode, showText, showBoxes, showIssues,
     setTemplateId: handleTemplateChange, handleProviderChange, setPipelineMode, setPageRangeText, setBrushRadiusNorm,
     setToolMode, setViewMode, setCompareMode, toggleShowText, toggleShowBoxes, toggleShowIssues,
-    updateSetting, setFontSizeOffset, stepFontSizeOffset, resetFontSizeOffset,
+    updateSetting, setHighQuality, savingTranslationQuality, setFontSizeOffset, stepFontSizeOffset, resetFontSizeOffset,
     setBoxPaddingPx, resetBoxPaddingPx,
   };
 }

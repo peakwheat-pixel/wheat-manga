@@ -173,6 +173,7 @@ fn test_only_branch_step_modes_preserve_prior_state() {
         api_key: None,
         vlm_enabled: false,
         disable_thinking: false,
+        review_translation: false,
         timeout_secs: 15,
     };
     let tpl = PromptTemplateItem {

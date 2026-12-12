@@ -434,3 +434,20 @@ CUDA 便携版目录内 `new-manga-v2.exe` 的 SHA-256 为 `c61440a3f7d6d4e32832
 CPU 构建的 `beforeBuildCommand` 会清理 `target\release\` 中的 CUDA 和 ORT Provider DLL，并把 `gen\win-crt\` 重建为仅 MSVC CRT，因此全量口径先出 CUDA 便携版和 CUDA 安装包，最后出 CPU 安装包。CPU 构建之后执行 `node tools/build_portable.mjs --versioned --skip-build --dry-run` 会被运行库校验拦下，提示缺少 `onnxruntime_providers_cuda.dll`。
 
 本次为避免 WiX 误打包旧载荷，在构建 CUDA 安装包前清空了 `src-tauri\target\release\bundle\`，其中 `v0.1.0` 的两个本地安装包副本随之删除。`v0.1.0` 发布页上的资产未受影响。
+
+## 9. 章节布局、散图导出和翻译选项
+
+2026-12-12 在 CUDA 便携预览版上完成后台验收。预览程序的 SHA-256 为 `3ff2ffb8d6c8d82cd979912e2777d53b810dcae1cd947c9917c1e0be80519c71`。验收使用 WinApp CLI 0.8.0、独立 Win32 桌面、独立便携测试库和两页合成书。文件夹选择框和原有的保存框均未进入前台，测试结束后关闭测试进程及 WebView2 调试端口。
+
+| 改动 | 后台验收结果 |
+|---|---|
+| 章节列表布局 | 用长章节标题验证，来源类型、页数和完成进度保持单行，UI 实测三个元素均为 `white-space: nowrap`。 |
+| 整卷独立图片 | 在中文原生目录选择框中选择父目录，应用新建「图片 - 书名」子目录。PNG、JPEG 和 WebP 各保存两张 `660 × 850` 图片，文件名依次为 `0001`、`0002`，解码结果与所选格式匹配。目录选择取消后无产物。目录已选定、页面仍在等待「使用原图继续」确认时，由测试进程在目标位置新建同名目录并写入标记文件。继续导出后应用拒绝覆盖，标记文件的 SHA-256 保持一致，无残留暂存目录。 |
+| 成人题材模板 | 工作台可以显式从默认「日漫自然口语」切换到「成人题材（18+）」。模板要求翻译可处理的气泡，并标记需要人工校对的片段。测试覆盖模板注册与选择，云端服务商的内容限制仍按服务商规则执行。 |
+| 翻译质量 | 工作台默认显示「普通翻译」。切换到「高质量翻译」再切回，分别在测试库中读到 `translation.high_quality` 为 `true` 和 `false`。高质量模式向同一供应商增加一轮校对请求，未返回有效校对的气泡保留初稿。 |
+
+同一预览程序通过 N19、N21 原有 15 项回归。整卷 ZIP、整卷 PDF、单页 PNG、校对 JSON 和 LabelPlus TXT 分别验证了保存、取消、选定后目标变更时拒绝覆盖。测试源图哈希保持一致，测试库完整性检查通过。
+
+新增三项 Rust 回归，覆盖独立图片页序、取消清理及同名目录保留，旧备份缺少新模板时的兼容性及内置模板校验，以及普通与高质量模式的请求次数、部分校对与无效响应回退。`cargo check --locked` 和 `npm run typecheck` 通过，Rust 执行 248 项通过、2 项按默认配置忽略，前端 Node 74 项及 Vitest 58 项均通过。[散图回归](../../src-tauri/src/export/image_directory.rs) · [备份回归](../../src-tauri/src/db/backup_limit_tests.rs) · [翻译回归](../../src-tauri/src/tests_audit_fixes/g4_pipeline.rs)
+
+本机验收产物见 [新增功能验收记录](../../src-tauri/target/portable-release-qa-dcc693b/feedback-ur1nboqd/feedback-acceptance.json) 和 [N19、N21 回归记录](../../src-tauri/target/portable-export-qa/run-1l22l_0l/acceptance.json)。

@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod export_fs;
+mod image_directory;
 pub mod pdf_builder;
 pub mod pdf_font;
 pub mod pdf_text;

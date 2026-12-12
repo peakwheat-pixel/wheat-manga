@@ -30,6 +30,9 @@ interface WorkbenchToolbarProps {
   providers: ProviderConfig[];
   templateId: string;
   providerId: string;
+  highQuality: boolean;
+  savingQuality: boolean;
+  onQualityChange: (enabled: boolean) => void;
   pipelineMode: PipelineMode;
   pageRangeText: string;
   pageRangeError: string | null;
@@ -92,7 +95,7 @@ const MODE_LABELS: { value: PipelineMode; label: string }[] = [
 export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
   const {
     title, isQuickWorkspace = false, progressText, progressBoard, pages, vramStatus, templates, providers,
-    templateId, providerId, pipelineMode, pageRangeText, pageRangeError,
+    templateId, providerId, highQuality, savingQuality, onQualityChange, pipelineMode, pageRangeText, pageRangeError,
     hasActivePage, pageIndex, pageCount, regionCount, pageLocked, running, toolMode,
     brushRadiusNorm, canUndo, canRedo, selectedCount, selectionHasLock, onToolModeChange, onBrushRadiusChange,
     onUndo, onRedo, onMergeSelected, onTogglePageLock, onPrevPage, onNextPage,
@@ -141,6 +144,11 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           <Select className="h-7 max-w-44 text-xs" value={providerId} onChange={(e) => onProviderChange(e.target.value)} aria-label="翻译供应商">
             {providers.map((p) => <option key={p.provider_id} value={p.provider_id}>{p.name}</option>)}
           </Select>
+          <Select className="h-7 text-xs" aria-label="翻译质量" title="高质量模式会多请求一次校对，耗时和用量可能增加"
+            disabled={running || savingQuality} value={highQuality ? 'high' : 'standard'} onChange={(e) => onQualityChange(e.target.value === 'high')}>
+            <option value="standard">普通翻译</option>
+            <option value="high">高质量翻译</option>
+          </Select>
           <Select className="h-7 max-w-36 text-xs" disabled={running} value={pipelineMode} onChange={(e) => onPipelineModeChange(e.target.value as PipelineMode)} aria-label="流水线模式">
             {MODE_LABELS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
           </Select>
@@ -153,16 +161,16 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             title={pageRangeError ?? '留空整卷增量；如 1-5, 8 仅跑指定页'}
           />
 
-          <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" disabled={running || !!pageRangeError} onClick={onRunBook}>
+          <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" disabled={running || savingQuality || !!pageRangeError} onClick={onRunBook}>
             <Play className="h-3 w-3" />
             {pageRangeText.trim() ? '运行指定页' : '整卷运行'}
           </Button>
           {hasActivePage && (
-            <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" disabled={running} onClick={onRunPage}>
+            <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" disabled={running || savingQuality} onClick={onRunPage}>
               当前页
             </Button>
           )}
-          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running} onClick={onRetryFailed} title="仅重跑未完成分支或失败页">
+          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running || savingQuality} onClick={onRetryFailed} title="仅重跑未完成分支或失败页">
             <RotateCcw className="h-3 w-3" />
             重跑失败
           </Button>

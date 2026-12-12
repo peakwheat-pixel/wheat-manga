@@ -88,14 +88,16 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     if (!book || exporting || selecting.current) return;
     selecting.current = true;
     setNotice('');
+    const imageDirectory = exportFormat === 'images';
     const ext = exportFormat === 'pdf' ? 'pdf' : 'zip';
     let picked: Awaited<ReturnType<typeof api.pickExportTarget>>;
     try {
       picked = await api.pickExportTarget({
-        title: `导出 ${book.title}`,
-        defaultFileName: `${book.title}.${ext}`,
+        title: imageDirectory ? '选择图片导出的保存位置' : `导出 ${book.title}`,
+        defaultFileName: imageDirectory ? book.title : `${book.title}.${ext}`,
         filterName: exportFormat === 'pdf' ? '双层可检索 PDF' : 'ZIP 压缩包',
         filterExts: [ext],
+        imageDirectory,
       });
     } catch (err) {
       setNotice(String(err));
@@ -141,7 +143,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       for (let i = 0; i < pages.length; i += 1) {
         if (cancelFlagRef.current) throw new Error('导出已取消');
         const p = pages[i];
-        setProgress(`正在光栅化并打包第 ${i + 1} / ${pages.length} 页...`);
+        setProgress(`正在渲染第 ${i + 1} / ${pages.length} 页…`);
         const regions = await api.listPageRegions(p.id);
         const { bytes, width, height, textRuns } = await rasterizePageToBytes(
           p, regions, fonts as FontItem[], rasterFormat, includeText, whiteBg,
@@ -160,7 +162,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       }
       if (cancelFlagRef.current) throw new Error('导出已取消');
 
-      setProgress(exportFormat === 'pdf' ? '正在生成双层可检索 PDF...' : '正在封装 ZIP...');
+      setProgress(imageDirectory ? '正在保存图片…' : exportFormat === 'pdf' ? '正在生成可检索 PDF…' : '正在封装 ZIP…');
       const res = await api.finalizeExportSession(sessionId);
       sessionId = null;
       sessionIdRef.current = null;
@@ -185,27 +187,28 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       aria-labelledby={titleId}
       onCancel={(e) => { if (e.target === e.currentTarget && exporting) e.preventDefault(); }}
       onClose={(e) => { if (e.target === e.currentTarget) handleClose(); }}
-      className="m-auto w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-[var(--ink)] shadow-xl"
+      className="m-auto w-[calc(100%_-_2rem)] max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-[var(--ink)] shadow-xl"
     >
       <h1 id={titleId} className="text-base font-semibold text-[var(--ink)]">
         所见即所得导出 · {book?.title ?? ''}
       </h1>
-      <p className="mt-1 text-xs text-[var(--ink-muted)]">
-        复用工作台排版与外置字体光栅化成品，严格通过二进制通道传输（零 Base64）。
-      </p>
 
       <div className="mt-4 space-y-3 text-xs">
         <label className="block space-y-1">
-          <span className="font-medium text-[var(--ink-secondary)]">导出文件格式</span>
-          <Select disabled={exporting} value={exportFormat} onChange={(e) => setExportFormat(e.target.value as ExportFormat)}>
+          <span className="block font-medium text-[var(--ink-secondary)]">导出文件格式</span>
+          <Select className="w-full" disabled={exporting} value={exportFormat} onChange={(e) => setExportFormat(e.target.value as ExportFormat)}>
             <option value="zip">单图打包 ZIP 归档（适合阅读器/分发）</option>
             <option value="pdf">双层可检索 PDF（含透明中文检索层）</option>
+            <option value="images">独立图片（逐页保存到文件夹）</option>
           </Select>
+          {exportFormat === 'images' && (
+            <span className="block text-[var(--ink-muted)]">在所选位置新建「图片 - 书名」文件夹，按页码保存。</span>
+          )}
         </label>
 
         <label className="block space-y-1">
-          <span className="font-medium text-[var(--ink-secondary)]">图像编码质量</span>
-          <Select disabled={exporting} value={imageFormat} onChange={(e) => setImageFormat(e.target.value as ExportImageFormat)}>
+          <span className="block font-medium text-[var(--ink-secondary)]">图像编码质量</span>
+          <Select className="w-full" disabled={exporting} value={imageFormat} onChange={(e) => setImageFormat(e.target.value as ExportImageFormat)}>
             <option value="webp">WebP（q=90，高画质小体积推荐）</option>
             <option value="jpeg">JPEG（q=92，高兼容高质量）</option>
             <option value="png">PNG（无损像素归档）</option>

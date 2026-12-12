@@ -48,7 +48,7 @@ pub(super) fn tpl() -> PromptTemplateItem {
 }
 
 pub(super) fn llm(base_url: String) -> LlmEndpointConfig {
-    LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 }
+    LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15 }
 }
 
 /// 单气泡翻译请求的成功响应

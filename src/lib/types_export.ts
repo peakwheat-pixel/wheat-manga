@@ -1,4 +1,4 @@
-export type ExportFormat = 'zip' | 'pdf';
+export type ExportFormat = 'zip' | 'pdf' | 'images';
 export type ExportImageFormat = 'png' | 'jpeg' | 'webp';
 
 export interface BeginExportInput {

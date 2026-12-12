@@ -70,6 +70,7 @@ pub fn resolve_llm_config(db: &DbManager, provider_id: Option<&str>) -> AppResul
         api_key,
         vlm_enabled,
         disable_thinking,
+        review_translation: settings.get("translation.high_quality").and_then(|v| v.as_bool()).unwrap_or(false),
         timeout_secs,
     })
 }

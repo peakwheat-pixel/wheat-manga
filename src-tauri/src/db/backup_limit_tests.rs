@@ -91,3 +91,20 @@ fn restore_validation_rejects_bad_region_geometry_and_builtin_tamper() {
     let err = super::restore_validation::verify_staged_backup_db(&db_path, &manifest_path, false).unwrap_err().to_string();
     assert!(err.contains("内置 Prompt"), "{err}");
 }
+
+#[test]
+fn restore_accepts_backup_predating_mature_preset_but_rejects_preset_tamper() {
+    let dir = crate::tests::TempDirGuard::new("nmv2-restore-preset");
+    let db_path = dir.join("staged.sqlite");
+    let manifest = dir.join("manifest.json");
+    let verify = || super::restore_validation::verify_staged_backup_db(&db_path, &manifest, false);
+    let id = [super::schema::MATURE_TEMPLATE_ID];
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    super::schema::init_schema_and_seeds(&conn).unwrap();
+    verify().unwrap();
+    conn.execute("DELETE FROM prompt_templates WHERE id = ?1", id).unwrap();
+    verify().unwrap();
+    super::schema::init_schema_and_seeds(&conn).unwrap();
+    conn.execute("UPDATE prompt_templates SET is_builtin = 0 WHERE id = ?1", id).unwrap();
+    assert!(verify().unwrap_err().to_string().contains("内置 Prompt"));
+}

@@ -171,6 +171,8 @@ pub struct FileDialogSpec {
     pub default_file_name: String,
     pub filter_name: String,
     pub filter_exts: Vec<String>,
+    #[serde(default)]
+    pub image_directory: bool,
 }
 
 /// 保存对话框的结果：只交给前端一次性令牌与文件名，路径留在 Rust 侧
@@ -204,18 +206,22 @@ pub async fn pick_export_target(
     let app_state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let exts: Vec<&str> = spec.filter_exts.iter().map(String::as_str).collect();
-        let picked = window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title(&spec.title)
-            .set_file_name(&spec.default_file_name)
-            .add_filter(&spec.filter_name, &exts)
-            .blocking_save_file()
-            .and_then(|picked| picked.into_path().ok());
+        let dialog = window.dialog().file().set_parent(&window).set_title(&spec.title);
+        let picked = if spec.image_directory {
+            dialog.blocking_pick_folder()
+        } else {
+            dialog.set_file_name(&spec.default_file_name).add_filter(&spec.filter_name, &exts).blocking_save_file()
+        }.and_then(|picked| picked.into_path().ok());
         let Some(path) = picked else { return Ok(None) };
+        let grants = app_state.export_manager.path_grants();
+        if spec.image_directory {
+            let target = crate::export::types::ExportTarget::capture_image_directory(path, &spec.default_file_name)?;
+            let file_name = file_name_of(target.path());
+            let token = grants.issue_target(target, Instant::now())?;
+            return Ok(Some(PickedTarget { token, file_name }));
+        }
         let file_name = file_name_of(&path);
-        let token = app_state.export_manager.path_grants().issue_write(path, Instant::now())?;
+        let token = grants.issue_write(path, Instant::now())?;
         Ok(Some(PickedTarget { token, file_name }))
     })
     .await

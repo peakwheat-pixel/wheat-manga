@@ -69,6 +69,7 @@ export interface FileDialogSpec {
   defaultFileName: string;
   filterName: string;
   filterExts: string[];
+  imageDirectory?: boolean;
 }
 
 export const api = {

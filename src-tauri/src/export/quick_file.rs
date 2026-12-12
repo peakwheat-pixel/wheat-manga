@@ -19,6 +19,9 @@ pub(crate) fn write_safe_file_bytes(
     bytes: &[u8],
     max_bytes: usize,
 ) -> AppResult<usize> {
+    if target.is_directory() {
+        return Err(AppError::Validation("单文件导出需要从保存对话框选择文件".into()));
+    }
     if bytes.is_empty() {
         return Err(AppError::Validation("写入文件内容不能为空".to_string()));
     }

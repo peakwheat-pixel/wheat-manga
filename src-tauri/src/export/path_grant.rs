@@ -30,7 +30,10 @@ pub struct PathGrants {
 impl PathGrants {
     /// 记录保存对话框选中的目标及其快照，并签发一次性令牌。
     pub(crate) fn issue_write(&self, path: PathBuf, now: Instant) -> AppResult<String> {
-        let target = ExportTarget::capture(path)?;
+        self.issue_target(ExportTarget::capture(path)?, now)
+    }
+
+    pub(crate) fn issue_target(&self, target: ExportTarget, now: Instant) -> AppResult<String> {
         let token = Uuid::new_v4().to_string();
         let mut table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         table.retain(|_, grant| grant.expires > now);

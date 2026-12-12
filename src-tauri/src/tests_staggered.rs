@@ -127,7 +127,7 @@ fn test_staggered_releases_vram_between_visual_and_translate() {
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("d"), Some(Arc::new(SeqDet)), Some("o"), Some(Arc::new(FailSecondOcr(AtomicUsize::new(10)))), Some("i"), Some(Arc::new(OkInp)));
     let (base_url, unload_cnt, slots_at_chat, chat_bodies) = spawn_staggered_server(&rt, &hub);
-    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
+    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15 };
     let t = tpl();
     let mut events = Vec::new();
     let summary = rt.block_on(run_staggered_core(
@@ -155,7 +155,7 @@ fn test_staggered_skips_visual_failed_and_preserves_missing_clean_done_translati
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("d"), Some(Arc::new(SeqDet)), Some("o"), Some(Arc::new(FailSecondOcr(AtomicUsize::new(0)))), Some("i"), Some(Arc::new(OkInp)));
     let (base_url, _, _, chat_bodies) = spawn_staggered_server(&rt, &hub);
-    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
+    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15 };
     let t = tpl();
 
     let res = rt.block_on(run_staggered_core(
@@ -209,7 +209,7 @@ fn test_staggered_page_indices_filter_and_cancel_abort() {
     let hub = Arc::new(EngineHub::new());
     hub.seed_mock_engines(Some("d"), Some(Arc::new(SeqDet)), Some("o"), Some(Arc::new(FailSecondOcr(AtomicUsize::new(10)))), Some("i"), Some(Arc::new(OkInp)));
     let (base_url, _, _, chat_bodies) = spawn_staggered_server(&rt, &hub);
-    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
+    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15 };
     let t = tpl();
 
     let res = rt.block_on(run_staggered_core(
@@ -261,7 +261,7 @@ fn test_staggered_resumes_inpainted_page_without_unload_or_visual() {
     // 刻意不往 hub 注入任何视觉模型：若错峰误触发视觉阶段会因找不到权重报错
     let hub = Arc::new(EngineHub::new());
     let (base_url, unload_cnt, _, chat_bodies) = spawn_staggered_server(&rt, &hub);
-    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, timeout_secs: 15 };
+    let llm = LlmEndpointConfig { base_url, model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15 };
     let t = tpl();
     crate::db::repo_settings::set_setting(&db, "vram.auto_unload_llm_on_book_done".into(), serde_json::json!(false)).unwrap();
     let res = rt.block_on(run_staggered_core(

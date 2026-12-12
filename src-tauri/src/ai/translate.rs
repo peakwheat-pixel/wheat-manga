@@ -36,6 +36,7 @@ pub struct LlmEndpointConfig {
     /// 内置预设中云端端点默认关闭，仅用户手动开启时才发送
     pub vlm_enabled: bool,
     pub disable_thinking: bool,
+    pub review_translation: bool,
     pub timeout_secs: u64,
 }
 
@@ -101,17 +102,54 @@ pub async fn translate_page_bubbles(
         serde_json::json!({ "role": "user", "content": user_lines.join("\n") })
     };
 
+    let system = sys_parts.join("\n\n");
     let body = serde_json::json!({
         "model": cfg.model,
         "temperature": 0.3,
         "messages": [
-            { "role": "system", "content": sys_parts.join("\n\n") },
+            { "role": "system", "content": system },
             user_msg,
         ],
     });
 
     let raw_content = post_chat_completion(client, cfg, &body).await?;
-    parse_translation_json_detailed(&raw_content, bubbles)
+    let mut draft = parse_translation_json_detailed(&raw_content, bubbles)?;
+    if cfg.review_translation {
+        proofread_draft(client, cfg, &system, &user_lines, bubbles, &mut draft).await;
+    }
+    Ok(draft)
+}
+
+async fn proofread_draft(
+    client: &Client,
+    cfg: &LlmEndpointConfig,
+    system: &str,
+    user_lines: &[String],
+    bubbles: &[TranslateBubbleInput],
+    draft: &mut ParsedTranslation,
+) {
+    let candidates: Vec<_> = bubbles.iter().filter_map(|b| {
+        let text = draft.translations.get(&b.id)?;
+        (!text.contains("【待人工校对】")).then_some((b, text))
+    }).collect();
+    if candidates.is_empty() { return; }
+    let lines: Vec<_> = candidates.iter().map(|(b, text)| {
+        serde_json::json!({"index": b.index, "draft": text})
+    }).collect();
+    let body = serde_json::json!({
+        "model": cfg.model,
+        "temperature": 0.2,
+        "messages": [
+            { "role": "system", "content": format!("{system}\n\n现在进行译文校对。对照原文核查漏译、错译、术语和角色语气。只返回下方给出初稿的序号；已经准确的译文原样保留。") },
+            { "role": "user", "content": format!("{}\n\n【待校对初稿】\n{lines}", user_lines.join("\n"), lines = serde_json::Value::Array(lines)) }
+        ]
+    });
+    let inputs: Vec<_> = candidates.into_iter().map(|(b, _)| b.clone()).collect();
+    if let Ok(raw) = post_chat_completion(client, cfg, &body).await {
+        if let Ok(reviewed) = parse_translation_json_detailed(&raw, &inputs) {
+            draft.translations.extend(reviewed.translations);
+        }
+    }
 }
 
 pub(crate) fn is_local_loopback_endpoint(base_url: &str) -> bool {

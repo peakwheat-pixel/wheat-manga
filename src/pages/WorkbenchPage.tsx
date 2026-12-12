@@ -151,6 +151,7 @@ export function WorkbenchPage({
         title={activeBook.title} isQuickWorkspace={activeBook.is_quick_workspace}
         progressText={st.progressText} progressBoard={st.progressBoard} pages={st.pages} vramStatus={st.vramStatus}
         templates={st.templates} providers={st.providers} templateId={st.templateId} providerId={st.providerId}
+        highQuality={st.settingsMap['translation.high_quality'] === true} savingQuality={st.savingTranslationQuality} onQualityChange={st.setHighQuality}
         pipelineMode={st.pipelineMode} pageRangeText={st.pageRangeText} pageRangeError={parsedRange.error}
         hasActivePage={st.activePage !== null} pageIndex={st.activePageIdx} pageCount={st.pages.length}
         regionCount={st.regions.length} pageLocked={st.activePage?.page_locked ?? false}
