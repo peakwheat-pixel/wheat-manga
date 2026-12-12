@@ -451,3 +451,32 @@ CPU 构建的 `beforeBuildCommand` 会清理 `target\release\` 中的 CUDA 和 O
 新增三项 Rust 回归，覆盖独立图片页序、取消清理及同名目录保留，旧备份缺少新模板时的兼容性及内置模板校验，以及普通与高质量模式的请求次数、部分校对与无效响应回退。`cargo check --locked` 和 `npm run typecheck` 通过，Rust 执行 248 项通过、2 项按默认配置忽略，前端 Node 74 项及 Vitest 58 项均通过。[散图回归](../../src-tauri/src/export/image_directory.rs) · [备份回归](../../src-tauri/src/db/backup_limit_tests.rs) · [翻译回归](../../src-tauri/src/tests_audit_fixes/g4_pipeline.rs)
 
 本机验收产物见 [新增功能验收记录](../../src-tauri/target/portable-release-qa-dcc693b/feedback-ur1nboqd/feedback-acceptance.json) 和 [N19、N21 回归记录](../../src-tauri/target/portable-export-qa/run-1l22l_0l/acceptance.json)。
+
+### 9.1 最终 CUDA 便携包复验
+
+2026-12-12 从 `main` 提交 `0b2e0819910ca37a8f12362101ffb5245df21384` 执行 `npm run build:portable`，产物为 `src-tauri/target/release-dist/New-Manga-v2_x64_cuda_portable/`，含 28 个运行库 DLL。交付目录中的 `new-manga-v2.exe` 与 CUDA release 构建产物及两次后台验收副本的 SHA-256 一致。
+
+```text
+a4684eaa5429c8a274308078b2131ee0be29273db002f9b0819eda914c4d9392  new-manga-v2.exe
+```
+
+**原 `data` 目录保留。** 打包前采集目录清单，在组装完成和后台复验结束后分别重核。包含 `library.sqlite` 在内的 230 个文件 SHA-256 一致，1 个链接指向的目标一致，包含 `data` 根目录在内的 10 个目录文件系统身份一致。两轮复验使用程序副本及各自独立的便携测试库，在独立 Win32 桌面通过 WinApp CLI 0.8.0 运行。5 个原生目录选择框和 15 个原生保存框均未进入前台，测试程序和 WebView2 调试端口均已清理。[打包及数据核对记录](../../src-tauri/target/portable-release-qa-0b2e081/package-verification.json)
+
+| 功能 | 最终包复验结果 |
+|---|---|
+| 章节列表布局 | 长标题测试中，来源类型、页数与完成进度均保持单行，实际计算样式均为 `white-space: nowrap`。 |
+| 整卷独立图片 | PNG、JPEG、WebP 各成功导出两张 `660 × 850` 图片，文件名按页码排序，解码格式正确。取消未生成产物。选定父目录后，在「使用原图继续」确认前新建同名目标目录并写入标记文件，应用拒绝覆盖，标记文件哈希一致，暂存目录已清理。 |
+| 成人题材模板 | 工作台默认使用「日漫自然口语」，可切换到「成人题材（18+）」。 |
+| 翻译质量 | 「普通翻译 → 高质量翻译 → 普通翻译」切换成功，测试库分别保存 `translation.high_quality = true` 和 `false`。 |
+
+两页合成源图哈希一致，四项复验均通过。[最终包功能验收记录](../../src-tauri/target/portable-release-qa-dcc693b/feedback-67hasute/feedback-acceptance.json)
+
+| N19、N21 导出入口 | 保存 | 取消 | 选定后目标变更 |
+|---|---|---|---|
+| 整卷 ZIP | 两张按页码命名的 WebP | 无产物 | 新建目标后拒绝覆盖 |
+| 整卷 PDF | 两页均可提取对应译文 | 无产物 | 原地改写目标后拒绝覆盖 |
+| 单页 PNG | `660 × 850`，已叠加译文 | 无产物 | 新建目标后拒绝覆盖 |
+| 校对 JSON | `new-manga-text-v1`，两页译文正确 | 无产物 | 替换目标文件后拒绝覆盖 |
+| LabelPlus TXT | 两页译文顺序正确 | 无产物 | 新建目标后拒绝覆盖 |
+
+15 项全部通过。发生目标变更的五个用例均在原生保存框选定目标后由测试进程变更文件，并验证外部写入的目标文件 SHA-256 一致。测试源图哈希一致，测试库的 SQLite 完整性和外键检查均通过。[最终包 15 项导出回归记录](../../src-tauri/target/portable-export-qa/run-gnuy_dsr/acceptance.json)
