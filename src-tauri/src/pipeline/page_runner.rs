@@ -189,7 +189,7 @@ pub async fn run_single_page(
             return res;
         }
         update_page_translate_result(db,page.id.clone(),BranchState::Pending,None)?;
-        let result = request_page_translation(db, cfg, &raw_rgb, &target_regions, context_window).await;
+        let result = Box::pin(request_page_translation(db, cfg, &raw_rgb, &target_regions, context_window)).await;
         match result {
             Ok(parsed) => {
                 let missing_cnt=parsed.missing_indices.len();

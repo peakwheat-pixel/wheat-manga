@@ -1,8 +1,9 @@
-import { Archive, Blocks, BookOpenText, Languages, Monitor, ScanText, Search, Type, X } from 'lucide-react';
+import { Archive, Settings, Blocks, BookOpenText, Languages, Monitor, ScanText, Search, Type, X } from 'lucide-react';
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 
 export const sections = {
+  general: ['常规设置', Settings, 'p12', '托盘 关闭 窗口 退出 常驻 开机 启动 模型 服务 后台'],
   typeset: ['排版样式', Type, 'p12', '字号 字体 颜色 字色 粗体 描边 行高 气泡 方向 对齐 横排 竖排 旁白 拟声词'],
   canvas: ['工作台画布', Monitor, 'p12', '原图 擦除图 对照 译文层 气泡框 打点 问题 显示'],
   fonts: ['字体管理', BookOpenText, 'p12', '系统字体 字体目录 外置字体 扫描 fonts ttf otf'],

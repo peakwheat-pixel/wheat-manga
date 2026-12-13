@@ -197,7 +197,7 @@ impl TranslationRequest<'_> {
         };
         let body = serde_json::json!({"model":cfg.model,"temperature":if draft.is_some(){0.2}else{0.3},
         "messages":[{"role":"system","content":system},{"role":"user","content":content}]});
-        let raw = post_chat_completion(client, cfg, &body).await?;
+        let raw = Box::pin(post_chat_completion(client, cfg, &body)).await?;
         let mut result = parse_translation_json_detailed(&raw, &targets)?;
         for b in &targets {
             if result.translations.get(&b.id).is_some_and(|s| {

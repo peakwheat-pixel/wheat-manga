@@ -46,6 +46,17 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   };
 
   useEffect(() => {
+    if (!exporting) return;
+    const stop = () => {
+      requestCancel();
+      fallback?.resolve(false);
+      setFallback(null);
+    };
+    window.addEventListener('desktop:stop-export', stop);
+    return () => window.removeEventListener('desktop:stop-export', stop);
+  }, [exporting, fallback]);
+
+  useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
     let disposed = false;

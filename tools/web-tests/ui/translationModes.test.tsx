@@ -71,3 +71,21 @@ it.each([['仅校对已有译文','review'],['智能补译漏翻内容','fill'],
     {expected: st.providers[0],task,bookId:'book',pageIds:['a'],regionId:'b',providerId:'demo',templateId:'t'}));
   await screen.findByText(/处理 1 个/);
 });
+
+it('工作台提供未验证模型的测试入口，取消不会发出请求，验证后隐藏', () => {
+  const testVision = vi.fn();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const view = (capability:ProviderConfig['capability']) => {
+    const st = {providers:[{...p,capability}],providerId:'demo',pages:[],pageRangeText:'',selectedRegionIds:[],testVision} as unknown as ComponentProps<typeof TranslationAssist>['st'];
+    return <TranslationAssist st={st} bookId="book" notify={vi.fn()}/>;
+  };
+  try {
+    const {rerender}=render(view('unknown'));
+    fireEvent.click(screen.getByText('测试看图能力'));
+    expect(testVision).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('测试看图能力'));
+    expect(testVision).toHaveBeenCalledTimes(1);
+    rerender(view('verified'));
+    expect(screen.queryByText('测试看图能力')).toBeNull();
+  } finally {confirm.mockRestore();}
+});

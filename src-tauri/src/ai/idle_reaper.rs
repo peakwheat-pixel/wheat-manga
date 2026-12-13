@@ -31,6 +31,7 @@ pub fn read_idle_release_secs(db: &DbManager) -> u64 {
 pub fn read_kill_llm_on_idle(db: &DbManager) -> bool {
     repo_settings::get_all_settings(db)
         .ok()
+        .filter(|s| s.get("desktop.close_to_tray").and_then(|v|v.as_bool()) == Some(false))
         .and_then(|s| s.get("vram.kill_llm_on_idle").and_then(|v| v.as_bool()))
         .unwrap_or(false)
 }
@@ -71,10 +72,8 @@ pub async fn run_idle_release_tick(
         return false;
     }
     let max_idle = Duration::from_secs(secs);
+    let Ok(_guard) = pipeline_lock.try_lock() else {return false;};
     let (visual_released, mut expired_llms) = {
-        let Ok(_guard) = pipeline_lock.try_lock() else {
-            return false;
-        };
         (
             engine_hub.release_if_idle(max_idle),
             crate::ai::vram_reclaim::take_expired_idle_llms(max_idle),

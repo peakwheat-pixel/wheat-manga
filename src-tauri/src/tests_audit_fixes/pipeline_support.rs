@@ -164,15 +164,19 @@ pub(super) fn run_staggered(
     llm_cfg: &LlmEndpointConfig,
 ) -> (PipelineRunSummary, u128) {
     let started = Instant::now();
-    let summary = rt.block_on(run_staggered_core(
-        db, hub, &mock_reg(), cancel,
+    let (registry, template) = (mock_reg(), tpl());
+    let task = run_staggered_core(
+        db, hub, &registry, cancel,
         BookPipelineParams {
             book_id, only_page_id: None, page_indices: None, retry_failed_only: false,
             only_branch: None, staggered: true, template_id: None, provider_id: None,
         },
-        Some(TranslationSource::Resolved(llm_cfg, &tpl())),
+        Some(TranslationSource::Resolved(llm_cfg, &template)),
         |_| {},
-    )).unwrap();
+    );
+    let bytes = std::mem::size_of_val(&task);
+    assert!(bytes < 64 * 1024, "错峰任务栈占用过大：{bytes} bytes");
+    let summary = rt.block_on(task).unwrap();
     (summary, started.elapsed().as_millis())
 }
 

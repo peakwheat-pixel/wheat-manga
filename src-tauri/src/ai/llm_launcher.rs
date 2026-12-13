@@ -12,30 +12,20 @@
 //!    不经过 `cmd /C` / `sh -c`，因此 `&&`、`|`、`>` 等 shell 语法不会被解释。
 //! 3. 可执行文件后缀限定为 `.exe` / `.cmd` / `.bat` / `.com`，其余一律拒绝。
 
-use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 use serde_json::json;
 
 use crate::logging;
 
 /// 拉起后等待端口开始监听的时长上限
-const SPAWN_WAIT: Duration = Duration::from_secs(20);
+const SPAWN_WAIT: Duration = Duration::from_secs(90);
 /// 等待期间的重试间隔
 const SPAWN_POLL: Duration = Duration::from_millis(250);
-/// 同一个来源在这么短的时间内不重复拉起，避免多页并发时各拉一次
-const SPAWN_DEBOUNCE: Duration = Duration::from_secs(60);
-
-/// 记录最近一次拉起的时间与结果，用于去抖与状态查询
-struct SpawnRecord {
-    origin: String,
-    started: Instant,
-    ok: bool,
-}
-
-static LAST_SPAWN: Mutex<Vec<SpawnRecord>> = Mutex::new(Vec::new());
+// 启动期间其他调用等待。拿到锁后再探测，不能凭上次成功就假定服务仍在线。
+static START_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// 判断这台机器上是否已有服务在监听该 origin。只做 TCP 连接，不发业务请求
 pub async fn is_listening(origin: &str) -> bool {
@@ -47,22 +37,12 @@ pub async fn is_listening(origin: &str) -> bool {
     };
     // http 默认 80、https 默认 443；没写 scheme 的按 http 处理
     let port = url.port_or_known_default().unwrap_or(80);
-    tokio::net::TcpStream::connect((host.as_str(), port)).await.is_ok()
-}
-
-/// 最近一次拉起是否还在去抖窗口内
-fn recent_spawn(origin: &str) -> Option<bool> {
-    let guard = LAST_SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .iter()
-        .find(|r| r.origin == origin && r.started.elapsed() < SPAWN_DEBOUNCE)
-        .map(|r| r.ok)
-}
-
-fn record_spawn(origin: &str, ok: bool) {
-    let mut guard = LAST_SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|r| r.origin != origin && r.started.elapsed() < SPAWN_DEBOUNCE);
-    guard.push(SpawnRecord { origin: origin.to_string(), started: Instant::now(), ok });
+    tokio::time::timeout(
+        Duration::from_millis(600),
+        tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port)),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok())
 }
 
 /// 启动命令只接受本机回环地址。远程地址返回 false，调用方据此拒绝执行
@@ -72,7 +52,9 @@ pub fn is_loopback_origin(origin: &str) -> bool {
     };
     match url.host_str() {
         Some("localhost") | Some("127.0.0.1") | Some("[::1]") | Some("::1") => true,
-        Some(host) => host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()),
+        Some(host) => host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback()),
         None => false,
     }
 }
@@ -94,24 +76,18 @@ pub async fn ensure_running(origin: &str, command: Option<&str>) -> SpawnOutcome
         );
         return SpawnOutcome::RefusedRemote;
     }
+    let _guard = START_LOCK.lock().await;
     if is_listening(origin).await {
         return SpawnOutcome::AlreadyRunning;
     }
-    // 去抖：并发翻译多页时只拉一次，等它自己起来
-    if recent_spawn(origin) == Some(true) {
-        return SpawnOutcome::SpawnedAndReady;
-    }
-    match run_command(cmd) {
+    match run_command(origin, cmd) {
         Ok(pid) => {
-            // 记下这个 PID：应用退出时只结束自己拉起的实例
-            crate::ai::llm_process::record_child(origin, pid);
             logging::log_info(
                 "llm_launcher",
                 "spawn",
                 &format!("已启动本机翻译服务（pid {pid}），等待 {origin} 开始监听"),
             );
             let ready = wait_until_listening(origin).await;
-            record_spawn(origin, ready);
             if ready {
                 SpawnOutcome::SpawnedAndReady
             } else {
@@ -123,9 +99,8 @@ pub async fn ensure_running(origin: &str, command: Option<&str>) -> SpawnOutcome
                 "llm_launcher",
                 "spawn_failed",
                 &format!("启动本机翻译服务失败: {err}"),
-                json!({ "origin": origin, "command": cmd }),
+                json!({ "origin": origin }),
             );
-            record_spawn(origin, false);
             SpawnOutcome::Failed(err)
         }
     }
@@ -182,47 +157,72 @@ pub(crate) fn parse_argv(command: &str) -> Result<(String, Vec<String>), String>
 /// 可执行文件后缀白名单：不让配置项变成「随便执行一个文件」
 pub(crate) fn is_allowed_program(program: &str) -> bool {
     let lower = program.to_ascii_lowercase();
-    [".exe", ".cmd", ".bat", ".com"].iter().any(|ext| lower.ends_with(ext))
+    [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }
 
 /// 执行启动命令：解析成参数列表后直接启动，不经 shell。
 ///
 /// 不用 `cmd /C "<整条命令>"` 有两个原因：Windows 的引号规则会让 `cd /d X && app.exe`
 /// 这类复合命令解析错位（实测只开了个交互 shell 就退出）；把输入交给 shell 也带来注入面。
-fn run_command(command: &str) -> Result<u32, String> {
+fn run_command(origin: &str, command: &str) -> Result<u32, String> {
     let (program, args) = parse_argv(command)?;
     if !is_allowed_program(&program) {
-        return Err(format!("启动命令只接受 .exe / .cmd / .bat / .com，收到: {program}"));
+        return Err(format!(
+            "启动命令只接受 .exe / .cmd / .bat / .com，收到: {program}"
+        ));
     }
-    let mut child = Command::new(&program)
+    let mut process = Command::new(&program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut process,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW
+            | windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
+    );
+    let mut child = process
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("无法启动 {program}: {e}"))?;
 
+    #[cfg(windows)]
+    let job = {
+        let job = super::llm_job::attach(&child);
+        if let Err(e) = super::llm_job::resume(child.id()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("启动模型服务主线程失败: {e}"));
+        }
+        job
+    };
     let pid = child.id();
-    // 命令本身立刻失败时把 stderr 带进错误里，比只报「等待超时」有用得多。
     // 用 try_wait 快速探一次；还在跑就让它继续在后台运行（不 wait，否则会阻塞翻译）
     std::thread::sleep(Duration::from_millis(300));
-    match child.try_wait() {
-        Ok(Some(status)) => {
-            let mut err = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                let _ = stderr.read_to_string(&mut err);
-            }
-            let tail = err.trim();
-            let detail = if tail.is_empty() { String::new() } else { format!("：{tail}") };
-            Err(format!("启动命令立即退出（{status}）{detail}"))
+    let status = child.try_wait();
+    #[cfg(windows)]
+    let descendants = job.as_ref().is_some_and(super::llm_job::has_active_process);
+    #[cfg(not(windows))]
+    let descendants = false;
+    if let Ok(Some(code)) = &status {
+        if !descendants {
+            return Err(format!(
+                "启动命令立即退出（{code}），请检查服务配置与可用内存"
+            ));
         }
-        Ok(None) => {
-            // 还在跑：脱离父进程收尾，避免僵尸
-            std::mem::drop(child);
-            Ok(pid)
-        }
-        Err(e) => Err(format!("无法查询启动命令状态: {e}")),
     }
+    // 启动脚本可以先于服务退出。只要作业里还有进程，就继续等待端口并保留清理句柄。
+    super::llm_process::track(
+        origin,
+        child,
+        #[cfg(windows)]
+        job,
+    );
+    status
+        .map(|_| pid)
+        .map_err(|e| format!("无法查询启动命令状态: {e}"))
 }
 
 /// `ensure_running` 的结果。调用方只需要知道「能不能继续发请求」
@@ -245,6 +245,9 @@ pub enum SpawnOutcome {
 impl SpawnOutcome {
     /// 是否可以继续发翻译请求（由后续请求自己判断成败）
     pub fn can_proceed(&self) -> bool {
-        matches!(self, Self::AlreadyRunning | Self::SpawnedAndReady | Self::NotConfigured)
+        matches!(
+            self,
+            Self::AlreadyRunning | Self::SpawnedAndReady | Self::NotConfigured
+        )
     }
 }

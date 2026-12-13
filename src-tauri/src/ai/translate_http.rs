@@ -157,7 +157,7 @@ pub(crate) async fn post_chat_completion_with_launcher(
     body: &serde_json::Value,
     db: Option<&crate::db::DbManager>,
 ) -> AppResult<String> {
-    let (status, text) = crate::ai::llm_autostart::run_with_auto_spawn(db, &cfg.base_url, || async {
+    let (status, text) = crate::ai::llm_autostart::run_with_auto_spawn(db, cfg, || async {
         send_chat(client, cfg, body).await
     })
     .await?;

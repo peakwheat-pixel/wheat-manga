@@ -283,7 +283,7 @@ pub async fn retranslate_single_region(
     let job=Job{db,client:&client,cfg:&cfg,template:&template,glossary:&glossary,image:image.as_ref(),action:Action::Single};
     let index = super::retry::load(db, &target.page_id).await?.iter().position(|r| r.id == target.id)
         .ok_or_else(|| AppError::NotFound("目标气泡已不存在".into()))?;
-    let parsed=job.run(&[&target],&[index],&ctx).await?;
+    let parsed=Box::pin(job.run(&[&target],&[index],&ctx)).await?;
     if !parsed.review_missing.is_empty() {
         return Err(AppError::Validation(format!("校对未完成，已保留初稿。{}",parsed.review_error.unwrap_or_default())));
     }

@@ -8,6 +8,7 @@ pub mod media;
 pub mod pipeline;
 pub mod security;
 pub mod state;
+mod desktop;
 #[cfg(test)]
 mod tests;
 #[cfg(test)] mod tests_audit_round3;
@@ -118,7 +119,11 @@ pub fn run() {
     let _instance = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
         .open(paths.root.join(".instance.lock"))
         .unwrap_or_else(|e| fatal_exit("启动失败", format!("无法打开数据目录锁：{e}")));
-    _instance.try_lock().unwrap_or_else(|e| fatal_exit("启动失败", format!("数据目录正在使用或无法加锁：{e}")));
+    if let Err(e) = _instance.try_lock() {
+        if desktop::instance::activate(&paths.root) { return; }
+        fatal_exit("启动失败", format!("数据目录正在使用或无法加锁：{e}"));
+    }
+    let signal = desktop::instance::create(&paths.root);
     let models_dir = paths.models_dir.clone();
     let db = match DbManager::open(paths) {
         Ok(d) => Arc::new(d),
@@ -127,11 +132,8 @@ pub fn run() {
     logging::init(db.paths().logs_dir.clone());
     logging::log_info("app", "startup", &format!("New Manga v2 {} 启动", env!("CARGO_PKG_VERSION")));
     let db_bg = db.clone();
-    let db_exit = db.clone();
     let engine_hub = Arc::new(EngineHub::new());
-    let hub_exit = engine_hub.clone();
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let cancel_exit = cancel_flag.clone();
     if let Err(e) = recover_interrupted_pages(&db) {
         eprintln!("[startup] 恢复上次中断残留页面状态失败: {e}");
         logging::log_error("app", "startup_recover", &e.to_string(), serde_json::json!({}));
@@ -156,6 +158,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(move |_app| {
+            desktop::setup(_app, signal);
             // 启动阶段后台扫描外置模型目录（含 SHA-256 校验），不阻塞主窗口显示
             tauri::async_runtime::spawn(async move {
                 if let Ok(Ok(scanned)) = tauri::async_runtime::spawn_blocking(move || scan_models_dir(&models_dir)).await {
@@ -170,6 +173,7 @@ pub fn run() {
         })
         .register_uri_scheme_protocol("nm", media::protocol::handle_nm_protocol)
         .invoke_handler(tauri::generate_handler![
+            desktop::finish_quit,
             commands::books::list_books,
             commands::books::import_book_folder,
             commands::books::import_book_archive,
@@ -274,26 +278,5 @@ pub fn run() {
         Err(e) => fatal_exit("New Manga v2 运行异常", format!("Tauri 主程序启动失败: {e}")),
     };
 
-    let cleaned_on_exit = Arc::new(AtomicBool::new(false));
-    app.run(move |_app_handle, event| {
-        let should_cleanup = matches!(
-            event,
-            tauri::RunEvent::ExitRequested { .. }
-                | tauri::RunEvent::Exit
-                | tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. }
-        );
-        if should_cleanup && !cleaned_on_exit.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            cancel_exit.store(true, std::sync::atomic::Ordering::Relaxed);
-            tauri::async_runtime::block_on(async {
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_millis(3500),
-                    ai::vram_residency::unload_all_on_app_exit(&db_exit, &hub_exit),
-                )
-                .await;
-            });
-            // 卸载模型之后再结束本程序自己拉起的翻译服务进程。
-            // 只按自己记录的 PID 动手，手动启动的实例不会被误杀
-            let _ = ai::llm_process::kill_spawned_children();
-        }
-    });
+    app.run(desktop::on_event);
 }

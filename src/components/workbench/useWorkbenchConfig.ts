@@ -97,6 +97,20 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
     }
   };
 
+  const testVision = async () => {
+    const p = providers.find(item => item.provider_id === providerId);
+    if (!p || savingMode) return;
+    setSavingMode(true);
+    try {
+      await changeTranslation(p, {}, setProviders, 'test_vision');
+      onNotify('info', '看图验证通过，可以在翻译方式中选择图文翻译。');
+    } catch (err) {
+      onNotify('error', String(err));
+    } finally {
+      setSavingMode(false);
+    }
+  };
+
   const select = async (key: string, next: string, apply: () => void) => {
     setSavingMode(true);
     try { await savePreference(key, next); apply(); }
@@ -165,7 +179,7 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
     pageRangeText, brushRadiusNorm, toolMode, viewMode, compareMode, showText, showBoxes, showIssues,
     setTemplateId: handleTemplateChange, handleProviderChange, setPipelineMode, setPageRangeText, setBrushRadiusNorm,
     setToolMode, setViewMode, setCompareMode, toggleShowText, toggleShowBoxes, toggleShowIssues,
-    updateSetting, setTranslationMode, savingMode, setFontSizeOffset, stepFontSizeOffset, resetFontSizeOffset,
+    updateSetting, setTranslationMode, testVision, savingMode, setFontSizeOffset, stepFontSizeOffset, resetFontSizeOffset,
     setBoxPaddingPx, resetBoxPaddingPx,
   };
 }

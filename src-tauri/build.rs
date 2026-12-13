@@ -1,4 +1,8 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // WebView 在主线程同步构造 IPC future，给 Windows 主线程保留额外虚拟栈空间。
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     if std::env::var_os("CARGO_FEATURE_CUDA").is_some() {
         for var in ["CUDNN_PATH", "CUDNN_LIB"] {
             if let Ok(base) = std::env::var(var) {

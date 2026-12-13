@@ -1,7 +1,6 @@
 //! 记录本程序自己拉起的子进程，并在应用退出或闲置超时后结束它们。
 //!
-//! 只按自己记录的 PID 动手：同一个端口上是谁拉起的无法可靠区分，
-//! 手动启动的实例不在记录里，因此不会被误杀。
+//! 持有进程句柄并跟踪 Windows 作业对象，避免 PID 复用误伤手动启动的程序。
 //!
 //! 每条记录带一个「最后活跃时间」：拉起时置为当前时间，之后每次成功翻译都会刷新
 //! （`touch_origin`）。闲置结束进程时按它判断，避免「刚拉起就被杀」或
@@ -17,17 +16,59 @@ use crate::logging;
 struct ChildRecord {
     origin: String,
     pid: u32,
+    child: Option<std::process::Child>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
     /// 最后一次活跃时间（拉起或成功翻译时刷新）
     last_active: Instant,
 }
 
 static SPAWNED_PIDS: Mutex<Vec<ChildRecord>> = Mutex::new(Vec::new());
 
-/// 记下一个由本程序拉起的进程
-pub(crate) fn record_child(origin: &str, pid: u32) {
-    let mut guard = SPAWNED_PIDS.lock().unwrap_or_else(|e| e.into_inner());
+impl ChildRecord {
+    fn stop(mut self) -> bool {
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            use std::os::windows::io::AsRawHandle;
+            if unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.as_raw_handle(), 0) } != 0 {
+                return true;
+            }
+        }
+        // 无法创建作业时，只有原始句柄仍存活才允许按 PID 清理进程树。
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)) && kill_pid_tree(child.id()))
+    }
+}
+
+pub(super) fn track(
+    origin: &str,
+    child: std::process::Child,
+    #[cfg(windows)] job: Option<std::os::windows::io::OwnedHandle>,
+) {
+    let record = ChildRecord {
+        origin: origin.into(),
+        pid: child.id(),
+        child: Some(child),
+        #[cfg(windows)]
+        job,
+        last_active: Instant::now(),
+    };
+    SPAWNED_PIDS.lock().unwrap_or_else(|e| e.into_inner()).push(record);
+}
+
+#[cfg(test)]
+fn record_child(origin: &str, pid: u32) {
+    let mut guard = SPAWNED_PIDS.lock().unwrap();
     guard.retain(|c| c.pid != pid);
-    guard.push(ChildRecord { origin: origin.to_string(), pid, last_active: Instant::now() });
+    guard.push(ChildRecord {
+        origin: origin.into(),
+        pid,
+        child: None,
+        #[cfg(windows)]
+        job: None,
+        last_active: Instant::now(),
+    });
 }
 
 /// 刷新某个来源的活跃时间：翻译请求成功后调用
@@ -56,13 +97,15 @@ pub fn kill_idle_children(max_idle: std::time::Duration) -> (usize, usize) {
     let total = expired.len();
     let mut killed = 0;
     for c in expired {
-        if kill_pid_tree(c.pid) {
+        let label = format!("{} pid {}", c.origin, c.pid);
+        let stopped = c.stop();
+        if stopped {
             killed += 1;
         }
         logging::log_info(
             "llm_launcher",
-            "idle_kill_child",
-            &format!("闲置 {} 秒后结束本程序拉起的翻译服务进程 pid {}（{}）", max_idle.as_secs(), c.pid, c.origin),
+            "stop_owned",
+            &format!("{label} 结束服务进程树结果 {stopped}"),
         );
     }
     (killed, total)
@@ -70,9 +113,7 @@ pub fn kill_idle_children(max_idle: std::time::Duration) -> (usize, usize) {
 
 /// 结束本程序自己拉起的全部子进程。返回 (结束的数量, 尝试的数量)。
 ///
-/// Windows 上用 `taskkill /PID <pid> /T /F`：`/T` 连带结束派生的子进程
-/// （`cmd /C` 包裹时真正跑起来的服务常是孙进程），`/F` 强制结束。
-/// 参数全部来自本进程记录的数值 PID，不拼接任何外部字符串。
+/// Windows 优先使用独立作业对象，无法建立作业时才对持有句柄的存活进程使用 taskkill。
 pub fn kill_spawned_children() -> (usize, usize) {
     let children: Vec<ChildRecord> = {
         let mut guard = SPAWNED_PIDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -81,13 +122,15 @@ pub fn kill_spawned_children() -> (usize, usize) {
     let total = children.len();
     let mut killed = 0;
     for c in children {
-        if kill_pid_tree(c.pid) {
+        let label = format!("{} pid {}", c.origin, c.pid);
+        let stopped = c.stop();
+        if stopped {
             killed += 1;
         }
         logging::log_info(
             "llm_launcher",
-            "exit_kill_child",
-            &format!("退出时结束本程序拉起的翻译服务进程 pid {}（{}）", c.pid, c.origin),
+            "stop_owned",
+            &format!("{label} 结束服务进程树结果 {stopped}"),
         );
     }
     (killed, total)
@@ -95,7 +138,9 @@ pub fn kill_spawned_children() -> (usize, usize) {
 
 #[cfg(target_os = "windows")]
 fn kill_pid_tree(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
     Command::new("taskkill")
+        .creation_flags(0x08000000)
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -161,10 +206,16 @@ mod tests {
         record_child("http://127.0.0.1:8080", 999_003);
         // 把最后活跃时间推到很久以前，模拟闲置
         set_last_active_for_test(999_003, std::time::Duration::from_secs(600));
-        assert!(is_idle_for_test(999_003, std::time::Duration::from_secs(300)), "应已闲置");
+        assert!(
+            is_idle_for_test(999_003, std::time::Duration::from_secs(300)),
+            "应已闲置"
+        );
         // 成功翻译后刷新，重新变成活跃
         touch_origin("http://127.0.0.1:8080");
-        assert!(!is_idle_for_test(999_003, std::time::Duration::from_secs(300)), "刷新后不应再算闲置");
+        assert!(
+            !is_idle_for_test(999_003, std::time::Duration::from_secs(300)),
+            "刷新后不应再算闲置"
+        );
         clear_for_test();
     }
 
@@ -189,6 +240,8 @@ mod tests {
     #[cfg(test)]
     fn is_idle_for_test(pid: u32, max_idle: std::time::Duration) -> bool {
         let guard = SPAWNED_PIDS.lock().unwrap_or_else(|e| e.into_inner());
-        guard.iter().any(|c| c.pid == pid && c.last_active.elapsed() >= max_idle)
+        guard
+            .iter()
+            .any(|c| c.pid == pid && c.last_active.elapsed() >= max_idle)
     }
 }

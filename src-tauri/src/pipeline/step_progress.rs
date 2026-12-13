@@ -85,7 +85,7 @@ pub(crate) async fn run_page_streaming<F: FnMut(PipelineProgressEvent)>(
     let emitter: StepEmitFn = Arc::new(move |k, st, ms, pid, msg| {
         let _ = tx.send(make_step_event(&bid, "staggered", cur_idx, total, k, st, ms, pid, msg));
     });
-    let fut = with_step_emitter(emitter, crate::pipeline::page_runner::run_single_page(db, page, ctx, cfg));
+    let fut = with_step_emitter(emitter, Box::pin(crate::pipeline::page_runner::run_single_page(db, page, ctx, cfg)));
     tokio::pin!(fut);
     let res = loop {
         tokio::select! {

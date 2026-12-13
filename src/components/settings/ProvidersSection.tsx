@@ -80,7 +80,7 @@ export function ProvidersSection({
             API Key 由 Windows 凭据管理器保存。修改地址或看图授权后请先保存，再执行「测试连接」或「拉取模型」。
           </p>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
-            测试连接优先检查模型列表；端点不支持时会发送一次 max_tokens=1 的 ping 请求，可能产生少量费用。通过测试不代表真实翻译或看图能力已验证。
+            测试、拉取模型和翻译前会按已保存的启动命令启动离线的本机服务。测试连接优先检查模型列表；端点不支持时会发送一次 max_tokens=1 的 ping 请求，可能产生少量费用。通过测试不代表真实翻译或看图能力已验证。
           </p>
         </div>
         <Button size="sm" variant="outline" onClick={() => setAdding((v) => !v)}><Plus className="h-3.5 w-3.5" />新增供应商</Button>
@@ -244,7 +244,7 @@ export function ProvidersSection({
                   onChange={(e) => updateKey(p.provider_id, e.target.value)}
                   placeholder={p.has_secret && baseUrl.trim() === p.base_url ? '留空保留现有凭据，输入则更新' : p.has_secret ? '端点已变更，请重新输入 API Key' : '输入 API Key（本地服务可留空）'}
                 />
-                <Input disabled={!isLoopbackUrl(baseUrl)} aria-label="本机启动命令" value={launchCommand} onChange={(e) => updateLaunch(p.provider_id, e.target.value)} placeholder="启动命令（可选，仅回环地址执行；翻译前未监听则自动拉起）" />
+                <Input disabled={!isLoopbackUrl(baseUrl)} aria-label="本机启动命令" value={launchCommand} onChange={(e) => updateLaunch(p.provider_id, e.target.value)} placeholder="启动命令（可选，仅回环地址执行；测试或翻译前未监听则自动拉起）" />
               </div>
             </div>
           );

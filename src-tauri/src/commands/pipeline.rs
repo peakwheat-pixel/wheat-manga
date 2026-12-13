@@ -55,10 +55,10 @@ async fn execute_pipeline_run(
     }
     state.pipeline_cancel.store(false, Ordering::Relaxed);
     let registry = snapshot_registry(state).await?;
-    crate::pipeline::translation_stats::collect(run_book_pages(
+    crate::pipeline::translation_stats::collect(Box::pin(run_book_pages(
         app, &state.db, &state.engine_hub, &registry, &state.pipeline_cancel,
         BookPipelineParams { book_id, only_page_id, page_indices, retry_failed_only, only_branch, staggered, template_id, provider_id },
-    )).await
+    ))).await
 }
 
 #[tauri::command]
@@ -67,10 +67,10 @@ pub async fn run_book_pipeline(
     template_id: Option<String>, provider_id: Option<String>, expected: Option<ExpectedProvider>, mode: Option<String>, page_indices: Option<Vec<usize>>,
 ) -> AppResult<PipelineRunSummary> {
     let (branch, staggered) = parse_pipeline_mode(mode.as_deref())?;
-    execute_pipeline_run(
+    Box::pin(execute_pipeline_run(
         &app, &state, &book_id, None, page_indices.as_deref(), false, branch, staggered,
         template_id.as_deref(), provider_id.as_deref(), expected,
-    ).await
+    )).await
 }
 
 #[tauri::command]
@@ -79,17 +79,17 @@ pub async fn run_page_pipeline(
     only_branch: Option<String>, template_id: Option<String>, provider_id: Option<String>, expected: Option<ExpectedProvider>,
 ) -> AppResult<PipelineRunSummary> {
     let (branch, staggered) = parse_pipeline_mode(only_branch.as_deref())?;
-    execute_pipeline_run(
+    Box::pin(execute_pipeline_run(
         &app, &state, &book_id, Some(&page_id), None, false, branch, staggered,
         template_id.as_deref(), provider_id.as_deref(), expected,
-    ).await
+    )).await
 }
 
 #[tauri::command]
 pub async fn retry_failed_pages(
     app: AppHandle, state: State<'_, AppState>, book_id: String, template_id: Option<String>, provider_id: Option<String>, expected: Option<ExpectedProvider>,
 ) -> AppResult<PipelineRunSummary> {
-    execute_pipeline_run(&app, &state, &book_id, None, None, true, None, false, template_id.as_deref(), provider_id.as_deref(), expected).await
+    Box::pin(execute_pipeline_run(&app, &state, &book_id, None, None, true, None, false, template_id.as_deref(), provider_id.as_deref(), expected)).await
 }
 
 #[tauri::command]

@@ -18,6 +18,7 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
   const idleAutoRelease = rawIdleSecs === undefined ? true : Number(rawIdleSecs) > 0;
   const idleReleaseSecs = Number(rawIdleSecs || 300);
   const autoUnloadOnBookDone = Boolean(settingsMap['vram.auto_unload_llm_on_book_done'] ?? false);
+  const tray = settingsMap['desktop.close_to_tray'] !== false;
   const killLlmOnIdle = Boolean(settingsMap['vram.kill_llm_on_idle'] ?? false);
   const autoExtractGlossary = Boolean(settingsMap['glossary.auto_extract_on_book_run'] ?? true);
 
@@ -121,8 +122,8 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
           <span>整卷任务完成后立即释放模型<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">释放应用内推理模型；使用本机翻译服务时也会尝试卸载对应模型，云端 API 不受影响。</span></span>
         </label>
         <label className={`flex items-start gap-2 text-xs text-[var(--ink-secondary)] ${idleAutoRelease ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}>
-          <input className="mt-0.5" type="checkbox" aria-label="闲置释放时结束本软件启动的本机翻译服务" checked={killLlmOnIdle} disabled={!idleAutoRelease} onChange={(event) => void onSetSetting('vram.kill_llm_on_idle', event.target.checked)} />
-          <span>闲置释放时结束本软件启动的本机翻译服务<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">需要开启上方闲置释放。手动启动的服务不会被结束，关闭软件时本软件启动的服务仍会退出。</span></span>
+          <input className="mt-0.5" type="checkbox" aria-label="闲置释放时结束本软件启动的本机翻译服务" checked={!tray && killLlmOnIdle} disabled={!idleAutoRelease || tray} onChange={(event) => void onSetSetting('vram.kill_llm_on_idle', event.target.checked)} />
+          <span>闲置释放时结束本软件启动的本机翻译服务<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">{tray ? '托盘常驻时只卸载权重，保留服务进程。' : '需开启闲置释放。仅结束本软件自动启动的服务。'}</span></span>
         </label>
       </section>
     </Card>

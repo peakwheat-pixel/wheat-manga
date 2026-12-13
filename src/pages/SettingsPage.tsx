@@ -2,6 +2,7 @@ import { changeTranslation } from '@/lib/translation';
 import { isLoopbackUrl } from '@/components/settings/providerDraft';
 import { useEffect, useRef, useState } from 'react';
 import { BackupSection } from '@/components/settings/BackupSection';
+import { GeneralSettings } from '@/components/settings/GeneralSettings';
 import { FontsManageCard } from '@/components/settings/FontsManageCard';
 import { ModelsSection } from '@/components/settings/ModelsSection';
 import { PipelineDefaultsCard } from '@/components/settings/PipelineDefaultsCard';
@@ -17,7 +18,7 @@ import type { AppInfo } from '@/lib/types';
 import { SettingsNav, sections, type Section } from '@/components/settings/SettingsNav';
 
 const resources = {
-  typeset: ['settings', 'fonts'], fonts: ['fonts'], canvas: ['settings'],
+  general: ['settings'], typeset: ['settings', 'fonts'], fonts: ['fonts'], canvas: ['settings'],
   pipeline: ['settings'], models: ['settings', 'models'], translation: ['settings', 'providers'],
   templates: ['settings', 'templates'], backup: ['backups'],
 } as const;
@@ -83,6 +84,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
                 <button className="text-[var(--accent)] underline" onClick={() => data.request(error, true)}>重试</button>
               </div>
             : <p className="p-4 text-sm" role="status">正在加载{sections[tab][0]}…</p>)}
+          {tab === 'general' && ready(tab) && <GeneralSettings values={data.settingsMap} save={data.handleSetSetting} />}
           {tab === 'typeset' && ready(tab) &&
             <TypesetDefaultsCard saveRevision={data.saveRevision} settingsMap={data.settingsMap} fonts={data.fonts} onSetSetting={data.handleSetSetting} />
           }

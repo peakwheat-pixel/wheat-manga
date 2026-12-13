@@ -1,5 +1,4 @@
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use reqwest::Url;
@@ -7,9 +6,6 @@ use reqwest::Url;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::idle_reaper::read_idle_release_secs;
 use crate::ai::translate::is_local_loopback_endpoint;
-use crate::ai::vram_reclaim::{
-    resolve_loopback_target, shrink_host_memory, unload_loopback_llm_with_timeout,
-};
 use crate::db::models_pipeline::VramResidencyStatus;
 use crate::db::DbManager;
 
@@ -68,10 +64,6 @@ pub fn clear_local_llm_activity(origin: &str) {
         .retain(|a| a.origin.trim_end_matches('/') != clean);
 }
 
-pub(crate) fn take_all_active_local_llms() -> Vec<(String, Option<String>)> {
-    let mut guard = LAST_LOCAL_LLMS.lock().unwrap_or_else(|e| e.into_inner());
-    guard.drain(..).map(|a| (a.origin, a.model)).collect()
-}
 
 /// 查询当前视觉引擎槽位与本地大模型驻留情况及距自动回收的剩余秒数
 pub fn get_vram_residency_status(db: &DbManager, hub: &EngineHub) -> VramResidencyStatus {
@@ -104,28 +96,6 @@ pub fn get_vram_residency_status(db: &DbManager, hub: &EngineHub) -> VramResiden
     }
 }
 
-/// 软件窗口关闭 / 应用退出时同步执行：释放本机视觉显存并以短超时通知活跃的本机回环大模型卸载
-pub async fn unload_all_on_app_exit(db: &Arc<DbManager>, hub: &Arc<EngineHub>) {
-    hub.release_all();
-    let mut targets = take_all_active_local_llms();
-    let db_c = db.clone();
-    let fallback = tokio::task::spawn_blocking(move || {
-        shrink_host_memory(Some(&db_c));
-        resolve_loopback_target(&db_c, None)
-    })
-    .await
-    .ok()
-    .flatten();
-    let mut seen: HashSet<String> = targets.iter().map(|(o, _)| o.clone()).collect();
-    if let Some((ori, model)) = fallback {
-        if seen.insert(ori.clone()) {
-            targets.push((ori, model));
-        }
-    }
-    for (origin, model) in targets {
-        let _ = unload_loopback_llm_with_timeout(&origin, model.as_deref(), 3).await;
-    }
-}
 
 #[cfg(test)]
 pub(crate) fn set_local_llm_activity_for_test(origin: &str, model: Option<&str>, last_used: Instant) {

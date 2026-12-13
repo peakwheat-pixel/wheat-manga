@@ -1,3 +1,4 @@
+import { useDesktopDraft } from '@/lib/desktop';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePageHistory } from '@/components/workbench/usePageHistory';
 import { usePipelineProgress, usePipelineProgressFeed } from '@/components/workbench/usePipelineProgress';
@@ -46,9 +47,8 @@ export function useWorkbenchState(
     flushInspectorRef.current = fn;
   }, []);
 
-  const flushInspector = useCallback(async () => {
-    await flushInspectorRef.current?.();
-  }, []);
+  const flushInspector = useCallback(async () => { await flushInspectorRef.current?.(); }, []);
+  useDesktopDraft(flushInspector);
 
   const setActivePageIdx = useCallback((idx: number) => {
     void (async () => {

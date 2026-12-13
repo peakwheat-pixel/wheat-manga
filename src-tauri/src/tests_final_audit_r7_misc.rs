@@ -17,7 +17,7 @@ use crate::state::AppState;
 use crate::tests_final_audit::tmp_fa;
 use crate::tests_final_audit_r7::{imported_book, page};
 
-fn app_state(db: &Arc<crate::db::DbManager>) -> AppState {
+pub(crate) fn app_state(db: &Arc<crate::db::DbManager>) -> AppState {
     AppState {
         db: db.clone(),
         model_registry: Arc::new(RwLock::new(Vec::new())),

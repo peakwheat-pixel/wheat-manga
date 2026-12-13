@@ -30,7 +30,7 @@ export function ProviderVision({p, dirty, update, notify}: {
     </Select>
     <TranslationModeSelect provider={p} disabled={dirty || !!busy} onChange={mode => void save({mode})} />
     {busy === 'test_vision' ?
-      <Button size="sm" onClick={() => void invoke('cancel_vision_test').catch(e => notify('error', String(e)))}>取消测试</Button> :
+      <Button size="sm" onClick={() => void invoke('cancel_vision_test').catch(e => notify('error', String(e)))}>正在启动或验证 · 取消测试</Button> :
       <Button size="sm" variant="outline" disabled={dirty || !!busy} title="仅发送随机色块，不使用漫画"
         onClick={() => void save({}, 'test_vision')}>测试看图能力</Button>}
     {p.vlm_enabled && <Button size="sm" variant="outline" disabled={dirty || !!busy}

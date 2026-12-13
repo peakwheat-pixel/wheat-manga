@@ -9,6 +9,7 @@ mod g2_detector_input;
 mod g3_db;
 mod g4_pipeline;
 mod translation_modes;
+mod provider_start;
 mod translation_assist;
 mod translation_recovery;
 mod g5_upscale_vram;

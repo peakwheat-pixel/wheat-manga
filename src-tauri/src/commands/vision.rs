@@ -83,7 +83,11 @@ fn challenge() -> AppResult<(String, String)> {
     let values = &random.as_bytes()[..6];
     let answer = values.iter().map(|v| colors[(v % 4) as usize].1).collect();
     let image = image::RgbImage::from_fn(600, 100, |x, _| {
-        image::Rgb(colors[(values[x as usize / 100] % 4) as usize].0)
+        if x % 100 < 3 || x % 100 >= 97 {
+            image::Rgb([255,255,255])
+        } else {
+            image::Rgb(colors[(values[x as usize / 100] % 4) as usize].0)
+        }
     });
     Ok((encode_vlm_preview_jpeg(&image)?, answer))
 }
@@ -94,6 +98,12 @@ pub async fn test_vision(
     provider_id: String,
     url: String,
     model: String,
+) -> AppResult<Vec<ProviderConfig>> {
+    run_vision_test(&state, provider_id, url, model).await
+}
+
+pub(crate) async fn run_vision_test(
+    state: &AppState, provider_id: String, url: String, model: String,
 ) -> AppResult<Vec<ProviderConfig>> {
     let _guard = state.try_acquire_lock("看图能力测试", "测试看图")?;
     state.pipeline_cancel.store(false, Ordering::Relaxed);
@@ -112,12 +122,17 @@ pub async fn test_vision(
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     };
+    let request = async {
+        crate::ai::llm_autostart::prepare(&state.db, &cfg).await?;
+        Box::pin(post_chat_completion(&client, &cfg, &body)).await
+    };
     let result = tokio::select! {
         _=cancel=>return Err(AppError::Validation("看图测试已取消".into())),
-        res=tokio::time::timeout(std::time::Duration::from_secs(60),post_chat_completion(&client,&cfg,&body))=>
-            res.map_err(|_|AppError::Validation("看图测试超时".into()))??,
+        res=Box::pin(request)=>res?,
     };
-    if !result.trim().eq_ignore_ascii_case(&answer) {
+    let cleaned = crate::ai::translate::strip_think_blocks(&result);
+    let letters: String = cleaned.chars().filter(|c| !c.is_whitespace() && !matches!(c, ',' | '，' | '-' | '、')).collect();
+    if !letters.eq_ignore_ascii_case(&answer) {
         return Err(AppError::Validation("随机色块识别不正确，未通过本次看图测试".into()));
     }
     update_preference(&state.db, &provider_id, &url, &model, None, Some(Capability::Verified))

@@ -13,7 +13,7 @@ export type Capability = 'unknown' | 'text_only' | 'vision' | 'verified';
 export function unavailable(p: ProviderConfig, mode = p.mode ?? 'text') {
   if (!mode.startsWith('vision')) return '';
   if (p.capability === 'text_only') return '当前模型仅支持文字';
-  if (!['vision', 'verified'].includes(p.capability ?? 'unknown')) return '请在设置中测试看图能力';
+  if (!['vision', 'verified'].includes(p.capability ?? 'unknown')) return '请在设置中测试看图能力或手动指定图文能力';
   return p.vlm_enabled ? '' : '未授权发送图片';
 }
 

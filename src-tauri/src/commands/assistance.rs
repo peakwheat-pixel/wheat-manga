@@ -203,7 +203,7 @@ pub(crate) async fn run(
                 action,
             };
             let out = tokio::select! {
-                res=job.run(&rows,&indices,&ctx)=>res,
+                res=Box::pin(job.run(&rows,&indices,&ctx))=>res,
                 _=async {while !state.pipeline_cancel.load(Ordering::Relaxed){
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }}=>Err(AppError::Validation("已取消，已保存的初稿保留".into()))

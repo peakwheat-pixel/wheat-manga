@@ -82,6 +82,7 @@ impl Job<'_> {
         if rows.len() != indices.len() {
             return Err(AppError::Validation("气泡与编号不匹配".into()));
         }
+        crate::ai::llm_autostart::prepare(self.db, self.cfg).await?;
         let mut result = ParsedTranslation::default();
         let image = self.image.filter(|_| self.cfg.mode.vision());
         let mut history = context.to_vec();
@@ -139,7 +140,7 @@ impl Job<'_> {
                 }
             } else {
                 report_step("translate", "started", None, Some(pid), &message);
-                let mut first = request.round(None).await?;
+                let mut first = Box::pin(request.round(None)).await?;
                 for (r, index) in part.iter().zip(ids) {
                     if first
                         .translations
@@ -179,7 +180,7 @@ impl Job<'_> {
                     &format!("正在进行{label} · 第 {}/{} 批", i + 1, batches.len()),
                 );
                 let mut good = HashMap::new();
-                match request.round(Some(&drafts)).await {
+                match Box::pin(request.round(Some(&drafts))).await {
                     Ok(out) => { good = out.translations; result.review_error = out.review_error; },
                     Err(e) => result.review_error = Some(e.to_string()),
                 }

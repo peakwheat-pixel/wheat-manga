@@ -69,6 +69,12 @@ export function TranslationAssist({ st, bookId, notify, ref }: {
     }
   };
   return <>
+    {p?.vlm_enabled && p.capability === 'unknown' && <Button size="sm" variant="outline"
+      title="只发送随机色块，不使用漫画，可能产生费用。回环服务会按保存的启动命令启动。"
+      disabled={st.blocked || st.savingMode}
+      onClick={() => {
+        if (window.confirm('向 ' + p.model + ' 发送测试色块？不会发送漫画，可能产生费用。本机服务未运行时将按已保存的命令启动。')) void st.testVision();
+      }}>{st.savingMode ? '处理中…' : '测试看图能力'}</Button>}
     <Button size="sm" variant="outline" disabled={st.blocked || st.savingMode}
       onClick={() => { setScope('page'); setReport(undefined); setError(''); dialog.current?.showModal(); }}>翻译辅助</Button>
     <dialog ref={dialog} aria-label="翻译辅助" onCancel={e => { if (busy) e.preventDefault(); }}

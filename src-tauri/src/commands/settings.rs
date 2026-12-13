@@ -83,11 +83,15 @@ pub async fn list_fonts(state: State<'_, AppState>) -> AppResult<Vec<FontItem>> 
 pub fn get_settings_map(state: State<'_, AppState>) -> AppResult<HashMap<String, serde_json::Value>> {
     let mut settings = repo_settings::get_all_settings(&state.db)?;
     settings.remove("translation.providers");
+    crate::desktop::startup::read(&mut settings);
     Ok(settings)
 }
 
 #[tauri::command]
 pub fn set_setting_value(state: State<'_, AppState>, key: String, value: serde_json::Value) -> AppResult<()> {
+    if key == "desktop.autostart" {
+        return crate::desktop::startup::set(value.as_bool().ok_or_else(|| AppError::Validation("开机启动需要布尔值".into()))?);
+    }
     let _guard = if key.starts_with("translation.") {
         Some(state.try_acquire_lock("保存翻译偏好", "修改翻译偏好")?)
     } else { None };
@@ -221,12 +225,14 @@ pub fn delete_provider_secret(state: State<'_, AppState>, provider_id: String) -
 
 #[tauri::command]
 pub async fn test_provider_connection(state: State<'_, AppState>, provider_id: String) -> AppResult<String> {
-    probe_provider_connection(&state.db, &provider_id).await
+    let _guard = state.try_acquire_lock("测试连接", "测试连接")?;
+    crate::ai::provider_probe::cancellable_probe(&state.pipeline_cancel, probe_provider_connection(&state.db, &provider_id)).await
 }
 
 #[tauri::command]
 pub async fn fetch_provider_models(state: State<'_, AppState>, provider_id: String) -> AppResult<Vec<String>> {
-    fetch_provider_model_ids(&state.db, &provider_id).await
+    let _guard = state.try_acquire_lock("拉取模型", "拉取模型")?;
+    crate::ai::provider_probe::cancellable_probe(&state.pipeline_cancel, fetch_provider_model_ids(&state.db, &provider_id)).await
 }
 
 #[tauri::command]

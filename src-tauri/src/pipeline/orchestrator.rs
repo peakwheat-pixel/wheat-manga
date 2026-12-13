@@ -122,9 +122,9 @@ pub async fn run_book_pages(
     params: BookPipelineParams<'_>,
 ) -> AppResult<PipelineRunSummary> {
     if params.staggered {
-        return crate::pipeline::staggered::run_staggered_book_pages(
+        return Box::pin(crate::pipeline::staggered::run_staggered_book_pages(
             app, db, hub, registry, cancel_flag, params,
-        ).await;
+        )).await;
     }
     let snapshot = if matches!(params.only_branch,Some(OnlyBranch::Inpaint|OnlyBranch::Detect|OnlyBranch::Retypeset|OnlyBranch::VisualOnly)) {
         None
@@ -236,7 +236,7 @@ pub async fn run_book_pages(
         });
         let run_page = cancel_scope::with_cancel_flag(
             Some(cancel_flag.clone()),
-            run_single_page(db, page, &ctx_slice, &page_cfg),
+            Box::pin(run_single_page(db, page, &ctx_slice, &page_cfg)),
         );
         match with_step_emitter(emitter, run_page).await {
             Ok(lines) => {

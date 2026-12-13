@@ -19,7 +19,7 @@ impl TranslationRequest<'_> {
                 context_window: history,
                 ..*self
             };
-            match part.send_round(draft).await {
+            match Box::pin(part.send_round(draft)).await {
                 Err(AppError::ContextLimit) if !history.is_empty() => {
                     history = &[];
                     parts.push((rows, depth));

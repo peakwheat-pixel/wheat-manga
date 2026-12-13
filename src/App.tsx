@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell, type ToastItem } from '@/components/AppShell';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { useDesktop } from '@/lib/desktop';
 import { currentActivity } from '@/lib/workbenchActivity';
 import { api } from '@/lib/tauri';
 import type { AppInfo, BookSummary, NavTab } from '@/lib/types';
@@ -22,6 +23,8 @@ export default function App() {
   const notify = useCallback((kind: 'info' | 'error', text: string) => {
     setToast({ id: ++toastSeqRef.current, kind, text });
   }, []);
+
+  useDesktop(notify);
 
   const refreshAll = useCallback(async () => {
     try {
