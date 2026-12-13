@@ -1,3 +1,5 @@
+import { ProviderVision } from './ProviderVision';
+import { isLoopbackUrl } from './providerDraft';
 import { useState } from 'react';
 import { Check, KeyRound, ListFilter, Plus, Save, Trash2, Wifi } from 'lucide-react';
 import { ProviderAddForm } from '@/components/settings/ProviderAddForm';
@@ -6,11 +8,13 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input, Select } from '@/components/ui/Input';
+import { hasUnsavedProviderChanges, useProviderDrafts } from '@/components/settings/providerDraft';
 import { api } from '@/lib/tauri';
 import type { ProviderConfig, SaveProviderInput } from '@/lib/types';
 
 interface ProvidersSectionProps {
   providers: ProviderConfig[];
+  onProviders?: (next: ProviderConfig[]) => void;
   activeProviderId: string;
   onSelectActiveProvider: (providerId: string) => Promise<void>;
   onSaveProvider: (input: SaveProviderInput) => Promise<boolean>;
@@ -19,20 +23,13 @@ interface ProvidersSectionProps {
   onNotify: (kind: 'info' | 'error', text: string) => void;
 }
 
-/** 开启「VLM 看图」的实际行为，供手动开启前知情 */
+/** 开启「允许发送漫画预览图」的实际行为，供手动开启前知情 */
 const VLM_SEND_NOTE =
-  '「VLM 看图」开启后，翻译时会把当前页缩放后的预览图（长边不超过 1024px 的 JPEG）随请求发送给该翻译端点；云端端点默认关闭，请按需手动开启。';
+  '仅图文方式会发送带编号的 JPEG 预览图，长边最多 1024px。图文校对两轮均发图，分段和重试可能增加费用。云端默认关闭，文字方式全程不发图。';
 const THINKING_NOTE = '附带 reasoning_effort=off 跳过思考过程以提速（后端不支持时自动降级）。';
 
-function isLoopbackUrl(raw: string): boolean {
-  try {
-    const host = new URL(raw.trim()).hostname.toLowerCase();
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
-  } catch { return false; }
-}
-
 export function ProvidersSection({
-  providers,
+  providers, onProviders,
   activeProviderId,
   onSelectActiveProvider,
   onSaveProvider,
@@ -40,84 +37,53 @@ export function ProvidersSection({
   onDeleteSecret,
   onNotify,
 }: ProvidersSectionProps) {
-  const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
-  const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
-  const [draftModels, setDraftModels] = useState<Record<string, string>>({});
-  const [draftVlms, setDraftVlms] = useState<Record<string, boolean>>({});
-  const [draftDisableThinkings, setDraftDisableThinkings] = useState<Record<string, boolean>>({});
-  const [draftLaunchCommands, setDraftLaunchCommands] = useState<Record<string, string>>({});
-  const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
-  const [probeStatus, setProbeStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
-  const [busyProbePid, setBusyProbePid] = useState<string | null>(null);
-  const [busyModelsPid, setBusyModelsPid] = useState<string | null>(null);
+  const drafts = useProviderDrafts(providers.map((p) => p.provider_id));
+  const {
+    draftKeys, draftUrls, draftModels, draftVlms, draftDisableThinkings, draftLaunchCommands,
+    fetchedModels, probeStatus, busyProbePids, busyModelsPids, clearDraft,
+    updateUrl, updateModel, updateKey, updateVlm, updateThinking, updateLaunch,
+    beginProbe, finishProbe, beginModelFetch, finishModelFetch, failModelFetch,
+  } = drafts;
   const [deletingPid, setDeletingPid] = useState<string | null>(null);
   const [clearingSecretPid, setClearingSecretPid] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
-  const clearDraft = (id: string) => {
-    for (const set of [setDraftKeys, setDraftUrls, setDraftModels, setDraftLaunchCommands]) {
-      set((cur: Record<string, string>) => { const next = { ...cur }; delete next[id]; return next; });
-    }
-    for (const set of [setDraftVlms, setDraftDisableThinkings]) {
-      set((cur: Record<string, boolean>) => { const next = { ...cur }; delete next[id]; return next; });
-    }
-  };
-
-  const hasUnsavedEndpoint = (p: ProviderConfig) =>
-    (draftUrls[p.provider_id] !== undefined && draftUrls[p.provider_id].trim() !== p.base_url) ||
-    Boolean(draftKeys[p.provider_id]?.trim());
+  const hasUnsavedChanges = (p: ProviderConfig) => hasUnsavedProviderChanges(p, {
+    url: draftUrls[p.provider_id], model: draftModels[p.provider_id], key: draftKeys[p.provider_id],
+    vlm: draftVlms[p.provider_id], thinking: draftDisableThinkings[p.provider_id], launch: draftLaunchCommands[p.provider_id],
+  });
 
   const handleTest = async (p: ProviderConfig) => {
-    if (hasUnsavedEndpoint(p)) {
-      onNotify('info', '端点或密钥有未保存修改，请先点击「保存」后再测试连接');
-      return;
-    }
-    setBusyProbePid(p.provider_id);
+    if (hasUnsavedChanges(p)) { onNotify('info', '此供应商有未保存修改，请先点击「保存」后再测试连接'); return; }
+    const epoch = beginProbe(p.provider_id);
     try {
       const msg = await api.testProviderConnection(p.provider_id);
-      setProbeStatus((prev) => ({ ...prev, [p.provider_id]: { ok: true, text: msg } }));
-      onNotify('info', `${p.name}：${msg}`);
-    } catch (err) {
-      const text = String(err);
-      setProbeStatus((prev) => ({ ...prev, [p.provider_id]: { ok: false, text } }));
-      onNotify('error', text);
-    } finally {
-      setBusyProbePid(null);
-    }
+      if (finishProbe(p.provider_id, epoch, { ok: true, text: msg })) onNotify('info', `${p.name}：${msg}`);
+    } catch (err) { const text = String(err); if (finishProbe(p.provider_id, epoch, { ok: false, text })) onNotify('error', text); }
   };
 
   const handleFetchModels = async (p: ProviderConfig) => {
-    if (hasUnsavedEndpoint(p)) {
-      onNotify('info', '端点或密钥有未保存修改，请先点击「保存」后再拉取模型');
-      return;
-    }
-    setBusyModelsPid(p.provider_id);
+    if (hasUnsavedChanges(p)) { onNotify('info', '此供应商有未保存修改，请先点击「保存」后再拉取模型'); return; }
+    const epoch = beginModelFetch(p.provider_id);
     try {
       const list = await api.fetchProviderModels(p.provider_id);
-      setFetchedModels((prev) => ({ ...prev, [p.provider_id]: list }));
-      onNotify('info', list.length > 0 ? `已拉取 ${list.length} 个模型，可在下方下拉快捷选择` : '端点连通，但未返回模型列表');
-    } catch (err) {
-      onNotify('error', String(err));
-    } finally {
-      setBusyModelsPid(null);
-    }
+      if (finishModelFetch(p.provider_id, epoch, list)) onNotify('info', list.length > 0 ? `已拉取 ${list.length} 个模型，可在下方下拉快捷选择` : '端点连通，但未返回模型列表');
+    } catch (err) { if (failModelFetch(p.provider_id, epoch)) onNotify('error', String(err)); }
   };
 
   return (
     <Card className="p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold text-[var(--ink)]">
-            翻译 API 与 Windows 凭据管理（keyring）
-          </h2>
+          <h2 className="text-base font-semibold text-[var(--ink)]">翻译 API 与 Windows 凭据管理（keyring）</h2>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
             API Key 由 Windows 凭据管理器保存。修改地址或看图授权后请先保存，再执行「测试连接」或「拉取模型」。
           </p>
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
+            测试连接优先检查模型列表；端点不支持时会发送一次 max_tokens=1 的 ping 请求，可能产生少量费用。通过测试不代表真实翻译或看图能力已验证。
+          </p>
         </div>
-        <Button size="sm" variant="outline" onClick={() => setAdding((v) => !v)}>
-          <Plus className="h-3.5 w-3.5" />
-          新增供应商
-        </Button>
+        <Button size="sm" variant="outline" onClick={() => setAdding((v) => !v)}><Plus className="h-3.5 w-3.5" />新增供应商</Button>
       </div>
 
       {adding && (
@@ -130,6 +96,20 @@ export function ProvidersSection({
       )}
 
       <p className="mt-4 text-[11px] leading-relaxed text-[var(--ink-muted)]">{VLM_SEND_NOTE}</p>
+
+      {!providers.some((p) => p.provider_id === activeProviderId) && (
+        <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-[var(--ink-secondary)]">
+          <span>当前默认翻译服务「{activeProviderId || '未设置'}」不存在，请重新选择。</span>
+          {providers.length > 0 ? (
+            <Select aria-label="重新选择默认翻译服务" value="" onChange={(e) => { if (e.target.value) void onSelectActiveProvider(e.target.value); }}>
+              <option value="">选择已配置服务…</option>
+              {providers.map((p) => <option key={p.provider_id} value={p.provider_id}>{p.name}</option>)}
+            </Select>
+          ) : (
+            <Button size="sm" variant="outline" onClick={() => setAdding(true)}>添加翻译服务</Button>
+          )}
+        </div>
+      )}
 
       <div className="mt-2 space-y-3">
         {providers.map((p) => {
@@ -154,22 +134,23 @@ export function ProvidersSection({
                     {p.has_secret ? '凭据已存入' : '未设置 Key'}
                   </Badge>
                   <label className="flex items-center gap-1 text-xs text-[var(--ink-muted)] cursor-pointer" title={VLM_SEND_NOTE}>
-                    <input type="checkbox" checked={vlm} onChange={(e) => setDraftVlms((prev) => ({ ...prev, [p.provider_id]: e.target.checked }))} />
-                    VLM 看图
+                    <input type="checkbox" checked={vlm} onChange={(e) => updateVlm(p.provider_id, e.target.checked)} />
+                    允许发送漫画预览图
                   </label>
                   <label className="flex items-center gap-1 text-xs text-[var(--ink-muted)] cursor-pointer" title={THINKING_NOTE}>
-                    <input type="checkbox" checked={disableThinking} onChange={(e) => setDraftDisableThinkings((prev) => ({ ...prev, [p.provider_id]: e.target.checked }))} />
+                    <input type="checkbox" checked={disableThinking} onChange={(e) => updateThinking(p.provider_id, e.target.checked)} />
                     关闭思考链
                   </label>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  <Button size="sm" variant="outline" disabled={busyProbePid === p.provider_id} onClick={() => void handleTest(p)}>
+                  {onProviders && <ProviderVision p={p} dirty={hasUnsavedChanges(p)} update={onProviders} notify={onNotify} />}
+                  <Button size="sm" variant="outline" disabled={busyProbePids[p.provider_id]} onClick={() => void handleTest(p)}>
                     <Wifi className="h-3.5 w-3.5" />
-                    {busyProbePid === p.provider_id ? '探测中...' : '测试连接'}
+                    {busyProbePids[p.provider_id] ? '探测中...' : '测试连接'}
                   </Button>
-                  <Button size="sm" variant="outline" disabled={busyModelsPid === p.provider_id} onClick={() => void handleFetchModels(p)}>
+                  <Button size="sm" variant="outline" disabled={busyModelsPids[p.provider_id]} onClick={() => void handleFetchModels(p)}>
                     <ListFilter className="h-3.5 w-3.5" />
-                    {busyModelsPid === p.provider_id ? '拉取中...' : '拉取模型'}
+                    {busyModelsPids[p.provider_id] ? '拉取中...' : '拉取模型'}
                   </Button>
                   {!isActive && (
                     <Button size="sm" variant="outline" onClick={() => void onSelectActiveProvider(p.provider_id)}>
@@ -188,6 +169,14 @@ export function ProvidersSection({
                       <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
                       删除
                     </Button>
+                  )}
+                  {isActive && (
+                    <span title="先将其他服务设为默认，之后才能删除此服务">
+                      <Button size="sm" variant="ghost" disabled>
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                        删除
+                      </Button>
+                    </span>
                   )}
                   <Button
                     size="sm"
@@ -221,20 +210,17 @@ export function ProvidersSection({
 
               <div className="mt-3 grid gap-2 md:grid-cols-3">
                 <Input
-                  value={baseUrl}
+                  aria-label="接口地址" value={baseUrl}
                   onChange={(e) => {
                     const nextUrl = e.target.value;
-                    setDraftUrls((prev) => ({ ...prev, [p.provider_id]: nextUrl }));
-                    setDraftVlms((prev) => ({ ...prev, [p.provider_id]: false }));
-                    setDraftDisableThinkings((prev) => ({ ...prev, [p.provider_id]: isLoopbackUrl(nextUrl) }));
-                    setDraftKeys((prev) => ({ ...prev, [p.provider_id]: '' }));
+                    updateUrl(p.provider_id, nextUrl);
                   }}
                   placeholder="Base URL"
                 />
                 <div className="space-y-1.5">
                   <Input
-                    value={model}
-                    onChange={(e) => setDraftModels((prev) => ({ ...prev, [p.provider_id]: e.target.value }))}
+                    aria-label="模型名" value={model}
+                    onChange={(e) => updateModel(p.provider_id, e.target.value)}
                     placeholder="模型名"
                   />
                   {modelList.length > 0 && (
@@ -243,7 +229,7 @@ export function ProvidersSection({
                       value={modelList.includes(model) ? model : ''}
                       onChange={(e) => {
                         if (e.target.value) {
-                          setDraftModels((prev) => ({ ...prev, [p.provider_id]: e.target.value }));
+                          updateModel(p.provider_id, e.target.value);
                         }
                       }}
                     >
@@ -254,11 +240,11 @@ export function ProvidersSection({
                 </div>
                 <Input
                   type="password"
-                  value={apiKey}
-                  onChange={(e) => setDraftKeys((prev) => ({ ...prev, [p.provider_id]: e.target.value }))}
-                  placeholder={p.has_secret && baseUrl.trim() === p.base_url ? '留空保留现有凭据，输入则更新' : '输入 API Key（本地模型可留空）'}
+                  aria-label="API Key" value={apiKey}
+                  onChange={(e) => updateKey(p.provider_id, e.target.value)}
+                  placeholder={p.has_secret && baseUrl.trim() === p.base_url ? '留空保留现有凭据，输入则更新' : p.has_secret ? '端点已变更，请重新输入 API Key' : '输入 API Key（本地服务可留空）'}
                 />
-                <Input value={launchCommand} onChange={(e) => setDraftLaunchCommands((prev) => ({ ...prev, [p.provider_id]: e.target.value }))} placeholder="启动命令（可选，仅回环地址执行；翻译前未监听则自动拉起）" />
+                <Input disabled={!isLoopbackUrl(baseUrl)} aria-label="本机启动命令" value={launchCommand} onChange={(e) => updateLaunch(p.provider_id, e.target.value)} placeholder="启动命令（可选，仅回环地址执行；翻译前未监听则自动拉起）" />
               </div>
             </div>
           );
@@ -275,7 +261,7 @@ export function ProvidersSection({
         onConfirm={async () => {
           const target = deletingPid;
           setDeletingPid(null);
-          if (target) { clearDraft(target); await onDeleteProvider(target); }
+          if (target) await onDeleteProvider(target);
         }}
         onCancel={() => setDeletingPid(null)}
       />
@@ -289,7 +275,10 @@ export function ProvidersSection({
         onConfirm={async () => {
           const target = clearingSecretPid;
           setClearingSecretPid(null);
-          if (target) await onDeleteSecret(target);
+          if (target) {
+            await onDeleteSecret(target);
+            updateKey(target, '');
+          }
         }}
         onCancel={() => setClearingSecretPid(null)}
       />

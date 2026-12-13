@@ -38,12 +38,12 @@ fn high_quality_proofreads_draft_with_safe_partial_fallback() {
             let response = serde_json::json!({"choices": [{"message": {"content": content}}]});
             (200, None, response.to_string(), 0)
         }));
-        let cfg = crate::ai::translate::LlmEndpointConfig { review_translation: high_quality, ..llm(url) };
+        let cfg = crate::ai::translate::LlmEndpointConfig { mode: crate::ai::translation_mode::TranslationMode::legacy(high_quality), ..llm(url) };
         let result = rt.block_on(translate_page_bubbles(&reqwest::Client::new(), &cfg, &tpl(), &[], &[], &bubbles, None)).unwrap();
         assert_eq!(result.translations["0"], if high_quality && !invalid_review { "校对译文" } else { "初稿" });
         assert_eq!(result.translations["1"], "保留初稿");
-        assert_eq!(result.translations["2"], "【待人工校对】");
-        assert!(result.missing_indices.is_empty());
+        assert!(!result.translations.contains_key("2"), "占位文本不得作为成功译文");
+        assert_eq!(result.missing_indices, [2]);
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), if high_quality { 2 } else { 1 });
         if high_quality {
@@ -202,7 +202,7 @@ fn vlm_preview_is_rendered_and_sent_with_translation_request() {
     let hub = Arc::new(EngineHub::new());
     let (base_url, requests) = spawn_mock(&rt, Arc::new(|_, _| (200, None, TRANSLATED.to_string(), 0)));
     let mut endpoint = llm(base_url);
-    endpoint.vlm_enabled = true;
+    endpoint.mode = crate::ai::translation_mode::TranslationMode::Vision;
 
     let (summary, _) = run_staggered(&rt, &db, &hub, &Arc::new(AtomicBool::new(false)), &bid, &endpoint);
 

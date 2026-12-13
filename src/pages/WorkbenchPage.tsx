@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { TranslationAssist, type AssistHandle } from '@/components/workbench/TranslationAssist';
+import { useEffect, useRef, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
@@ -35,9 +36,6 @@ interface WorkbenchPageProps {
 export function WorkbenchPage({
   books, selectedBookId, targetPage, onConsumeTargetPage, onSelectBook, onRefreshBooks, onNotify, debugThrow,
 }: WorkbenchPageProps) {
-  // V65 手动验收用：数据目录下放一个 nm-v65-throw-workbench.flag，本页渲染即抛错，
-  // 用来肉眼确认「页面级错误边界只替换内容区、侧边栏仍可切页」。删掉该文件即恢复正常，
-  // 正常使用不会存在这个文件
   if (debugThrow) {
     throw new Error('V65 页面级错误边界测试');
   }
@@ -49,6 +47,7 @@ export function WorkbenchPage({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [hasHttpInpaint, setHasHttpInpaint] = useState(false);
   const { leftCollapsed, rightCollapsed, setRightCollapsed, toggleLeft, toggleRight } = useWorkbenchSidePanels();
+  const assistRef = useRef<AssistHandle>(null);
   const st = useWorkbenchState(selectedBookId, onNotify);
   const rawConfirm = useRawExportConfirm();
   const activeBook = books.find((b) => b.id === selectedBookId) ?? null;
@@ -112,7 +111,6 @@ export function WorkbenchPage({
     if (m.state === 'open') openIssueCountByPage.set(m.page_id, (openIssueCountByPage.get(m.page_id) ?? 0) + 1);
   }
 
-  // 单框任务完成后把变更前的快照作为一步入栈，此前的精修仍可撤销
   const regionJob = (rid: string, kind: RegionJobKind, run: () => Promise<unknown>, reload: () => Promise<void>, done: string) =>
     runRegionJob(rid, kind, run, done, {
       blocked: st.blocked, setBusy: st.setBusyRegionId, capture: st.capturePageSnapshot,
@@ -121,13 +119,15 @@ export function WorkbenchPage({
   const handleReInpaint = (rid: string, engine: 'lama' | 'http_plugin' = 'lama') =>
     regionJob(rid, 'pixels', () => api.reInpaintRegion(rid, engine), () => st.loadBookPages(activeBook.id),
       engine === 'http_plugin' ? '已完成单框 AI 重绘' : '已完成单框强制 LaMa 重擦');
-  const handleOcr = (rid: string) =>
-    regionJob(rid, 'external', () => api.ocrSingleRegion(rid),
-      async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框 OCR 识别');
-  const handleRetranslate = (rid: string) =>
-    regionJob(rid, 'external', () => api.retranslateRegion(rid, st.templateId || undefined, st.providerId || undefined),
-      async () => { if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框重译');
-
+  const provider = st.providers.find(p => p.provider_id === st.providerId);
+  const handleRetranslate = async (rid: string) => {
+    if (st.savingMode || st.blocked) return;
+    await st.flushInspector();
+    const row = st.displayRegions.find(r => r.id === rid);
+    if (row?.manual_edited && row.translated_text && !window.confirm('此框已人工编辑。确定用新译文替换现有译文？')) return;
+    await regionJob(rid, 'external', () => api.retranslateRegion(rid, st.templateId || undefined, provider),
+      async () => { await st.loadBookPages(activeBook.id); if (st.activePage) await st.loadRegions(st.activePage.id); }, '已完成单框重译');
+  };
   const handleTestProvider = () => st.providerId && void api.testProviderConnection(st.providerId).then((m) => onNotify('info', m)).catch((e) => onNotify('error', String(e)));
   const handleInspectLogs = () => void api.openAppSubdir('logs').catch((e) => onNotify('error', String(e)));
   const handleReleaseVram = () => void api.releaseVram(st.providerId || undefined)
@@ -151,7 +151,8 @@ export function WorkbenchPage({
         title={activeBook.title} isQuickWorkspace={activeBook.is_quick_workspace}
         progressText={st.progressText} progressBoard={st.progressBoard} pages={st.pages} vramStatus={st.vramStatus}
         templates={st.templates} providers={st.providers} templateId={st.templateId} providerId={st.providerId}
-        highQuality={st.settingsMap['translation.high_quality'] === true} savingQuality={st.savingTranslationQuality} onQualityChange={st.setHighQuality}
+        savingMode={st.savingMode} onModeChange={st.setTranslationMode}
+        assistance={<TranslationAssist ref={assistRef} st={st} bookId={activeBook.id} notify={onNotify} />}
         pipelineMode={st.pipelineMode} pageRangeText={st.pageRangeText} pageRangeError={parsedRange.error}
         hasActivePage={st.activePage !== null} pageIndex={st.activePageIdx} pageCount={st.pages.length}
         regionCount={st.regions.length} pageLocked={st.activePage?.page_locked ?? false}
@@ -169,10 +170,10 @@ export function WorkbenchPage({
         onPipelineModeChange={st.setPipelineMode} onPageRangeChange={st.setPageRangeText}
         onRunBook={() => {
           if (parsedRange.error) { onNotify('error', parsedRange.error); return; }
-          void st.runPipeline(() => api.runBookPipeline(activeBook.id, st.templateId || undefined, st.providerId || undefined, st.pipelineMode, parsedRange.indices), st.pipelineMode, parsedRange.indices?.length ?? st.pages.length);
+          void st.runPipeline(() => api.runBookPipeline(activeBook.id, st.templateId || undefined, provider, st.pipelineMode, parsedRange.indices), st.pipelineMode, parsedRange.indices?.length ?? st.pages.length);
         }}
-        onRunPage={() => st.activePage && void st.runPipeline(() => api.runPagePipeline(activeBook.id, st.activePage!.id, st.templateId || undefined, st.providerId || undefined, st.pipelineMode), st.pipelineMode, 1)}
-        onRetryFailed={() => void st.runPipeline(() => api.retryFailedPages(activeBook.id, st.templateId || undefined, st.providerId || undefined), 'full')}
+        onRunPage={() => st.activePage && void st.runPipeline(() => api.runPagePipeline(activeBook.id, st.activePage!.id, st.templateId || undefined, provider, st.pipelineMode), st.pipelineMode, 1)}
+        onRetryFailed={() => void st.runPipeline(() => api.retryFailedPages(activeBook.id, st.templateId || undefined, provider), 'full')}
         onCancel={() => void api.cancelPipeline()} onOpenGlossary={() => setGlossaryOpen(true)}
         onOpenTextExchange={() => setTextExchangeOpen(true)} onOpenExport={() => setExportOpen(true)}
         onReleaseVram={handleReleaseVram} onDismissProgress={st.dismissProgress} onJumpToPageId={st.jumpToPageId}
@@ -185,7 +186,7 @@ export function WorkbenchPage({
             pages={st.pages} chapters={st.chapters} activePageIdx={st.activePageIdx} running={st.blocked}
             openIssueCountByPage={openIssueCountByPage} onSelectPage={st.setActivePageIdx}
             onRunPageMode={(page, mode) => void st.runPipeline(
-              () => api.runPagePipeline(activeBook.id, page.id, st.templateId || undefined, st.providerId || undefined, mode),
+              () => api.runPagePipeline(activeBook.id, page.id, st.templateId || undefined, provider, mode),
               mode,
               1,
             )}
@@ -234,7 +235,7 @@ export function WorkbenchPage({
           }}
           onRevealSource={(pid) => void api.revealBookSource(activeBook.id, pid).catch((err) => onNotify('error', String(err)))}
           onReInpaintMissingPage={(pid) => void st.runPipeline(() => api.runPagePipeline(
-            activeBook.id, pid, st.templateId || undefined, st.providerId || undefined, 'inpaint',
+            activeBook.id, pid, st.templateId || undefined, provider, 'inpaint',
           ))}
           onMergeSelected={() => void st.handleMergeSelected()}
           onReInpaintRegion={(rid) => void handleReInpaint(rid)}
@@ -256,7 +257,7 @@ export function WorkbenchPage({
             registerInspectorFlush={st.registerInspectorFlush} onApplyStyleToPage={(r, incFs) => st.handleApplyStyleToPage(r, incFs)}
             onSmartBreak={(rid, stripOnly) => void st.handleSmartBreak(rid, stripOnly)}
             onReInpaint={(rid, engine) => void handleReInpaint(rid, engine)}
-            onOcrRegion={(rid) => void handleOcr(rid)} onRetranslate={(rid) => void handleRetranslate(rid)}
+            onOcrRegion={(rid) => assistRef.current?.ocr(rid)} onRetranslate={(rid) => void handleRetranslate(rid)}
             onMergeSelected={() => void st.handleMergeSelected()}
             onDeleteSelected={() => void st.handleDeleteRegions(st.selectedRegionIds)}
             onUpdateSetting={st.updateSetting} onChangeFontSizeOffset={st.setFontSizeOffset}

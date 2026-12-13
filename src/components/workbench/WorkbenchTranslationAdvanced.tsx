@@ -110,7 +110,7 @@ export function WorkbenchTranslationAdvanced(props: WorkbenchTranslationAdvanced
                   onChange={onChangeBoxPaddingPx}
                   onReset={onResetBoxPaddingPx}
                 />
-                <NumericStepperInput
+                {typesetPolicy.autoFontSize && <NumericStepperInput
                   label="字号"
                   value={typesetPolicy.fontSizeOffset}
                   min={-20}
@@ -119,7 +119,7 @@ export function WorkbenchTranslationAdvanced(props: WorkbenchTranslationAdvanced
                   unit="px"
                   onChange={onChangeFontSizeOffset}
                   onReset={onResetFontSizeOffset}
-                />
+                />}
               </div>
             </div>
           </div>

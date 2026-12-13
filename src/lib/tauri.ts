@@ -1,3 +1,4 @@
+import { afterPreferences, restoreAfterPreferences, queuePreference } from './preferenceBarrier';
 import { invoke } from '@tauri-apps/api/core';
 import { bookshelfApi } from './tauri_bookshelf';
 import type {
@@ -117,24 +118,24 @@ export const api = {
   getAppInfo: () => invoke<AppInfo>('get_app_info'),
   scanModels: () => invoke<ModelPluginInfo[]>('scan_models'),
   listFonts: () => invoke<FontItem[]>('list_fonts'),
-  getSettingsMap: () => invoke<Record<string, unknown>>('get_settings_map'),
+  getSettingsMap: () => afterPreferences(() => invoke<Record<string, unknown>>('get_settings_map')),
   setSettingValue: (key: string, value: unknown) =>
     invoke<void>('set_setting_value', { key, value }),
-  listPromptTemplates: () => invoke<PromptTemplateItem[]>('list_prompt_templates'),
-  listProviders: () => invoke<ProviderConfig[]>('list_providers'),
-  saveProvider: (input: SaveProviderInput) => invoke<ProviderConfig[]>('save_provider', { input }),
+  listPromptTemplates: () => afterPreferences(() => invoke<PromptTemplateItem[]>('list_prompt_templates')),
+  listProviders: () => afterPreferences(() => invoke<ProviderConfig[]>('list_providers')),
+  saveProvider: (input: SaveProviderInput) => queuePreference(() => invoke<ProviderConfig[]>('save_provider', { input })),
   deleteProvider: (providerId: string) =>
-    invoke<ProviderConfig[]>('delete_provider', { providerId }),
+    queuePreference(() => invoke<ProviderConfig[]>('delete_provider', { providerId })),
   deleteProviderSecret: (providerId: string) =>
-    invoke<void>('delete_provider_secret', { providerId }),
+    queuePreference(() => invoke<void>('delete_provider_secret', { providerId })),
   testProviderConnection: (providerId: string) =>
     invoke<string>('test_provider_connection', { providerId }),
   fetchProviderModels: (providerId: string) =>
     invoke<string[]>('fetch_provider_models', { providerId }),
   createBackup: (includeCleanCache: boolean) =>
-    invoke<BackupEntry>('create_backup', { includeCleanCache }),
-  listBackups: () => invoke<BackupEntry[]>('list_backups'),
-  restoreBackup: (filename: string, trustSources: string | null = null) => invoke<RestoreBackupResult>('restore_backup', { filename, trustSources }),
+    afterPreferences(() => invoke<BackupEntry>('create_backup', { includeCleanCache })),
+  listBackups: () => afterPreferences(() => invoke<BackupEntry[]>('list_backups')),
+  restoreBackup: (filename: string, trustSources: string | null = null) => restoreAfterPreferences(() => invoke<RestoreBackupResult>('restore_backup', { filename, trustSources })),
   deleteBackup: (filename: string) => invoke<void>('delete_backup', { filename }),
   openAppSubdir: (kind: 'root' | 'models' | 'fonts' | 'backups' | 'logs') =>
     invoke<void>('open_app_subdir', { kind }),
@@ -146,48 +147,48 @@ export const api = {
   runBookPipeline: (
     bookId: string,
     templateId?: string,
-    providerId?: string,
+    provider?: ProviderConfig,
     mode?: PipelineMode,
     pageIndices?: number[] | null,
   ) =>
-    invoke<PipelineRunSummary>('run_book_pipeline', {
+    afterPreferences(() => invoke<PipelineRunSummary>('run_book_pipeline', {
       bookId,
       templateId: templateId ?? null,
-      providerId: providerId ?? null,
+      providerId: provider?.provider_id ?? null, expected: provider ?? null,
       mode: mode ?? null,
       pageIndices: pageIndices ?? null,
-    }),
+    })),
   runPagePipeline: (
     bookId: string,
     pageId: string,
     templateId?: string,
-    providerId?: string,
+    provider?: ProviderConfig,
     onlyBranch?: PipelineMode,
   ) =>
-    invoke<PipelineRunSummary>('run_page_pipeline', {
+    afterPreferences(() => invoke<PipelineRunSummary>('run_page_pipeline', {
       bookId,
       pageId,
       onlyBranch: onlyBranch ?? null,
       templateId: templateId ?? null,
-      providerId: providerId ?? null,
-    }),
-  retryFailedPages: (bookId: string, templateId?: string, providerId?: string) =>
-    invoke<PipelineRunSummary>('retry_failed_pages', {
+      providerId: provider?.provider_id ?? null, expected: provider ?? null,
+    })),
+  retryFailedPages: (bookId: string, templateId?: string, provider?: ProviderConfig) =>
+    afterPreferences(() => invoke<PipelineRunSummary>('retry_failed_pages', {
       bookId,
       templateId: templateId ?? null,
-      providerId: providerId ?? null,
-    }),
+      providerId: provider?.provider_id ?? null, expected: provider ?? null,
+    })),
   cancelPipeline: () => invoke<void>('cancel_pipeline'),
   reInpaintRegion: (regionId: string, engine?: 'lama' | 'http_plugin') =>
     invoke<void>('re_inpaint_region', { regionId, engine: engine ?? null }),
   ocrSingleRegion: (regionId: string) =>
     invoke<RegionItem>('ocr_single_region', { regionId }),
-  retranslateRegion: (regionId: string, templateId?: string, providerId?: string) =>
-    invoke<string>('retranslate_region', {
+  retranslateRegion: (regionId: string, templateId?: string, provider?: ProviderConfig) =>
+    afterPreferences(() => invoke<string>('retranslate_region', {
       regionId,
       templateId: templateId ?? null,
-      providerId: providerId ?? null,
-    }),
+      providerId: provider?.provider_id ?? null, expected: provider ?? null,
+    })),
   getVramStatus: () => invoke<VramResidencyStatus>('get_vram_status'),
   applyTypesetSettings: (input: ApplyTypesetScopeInput) =>
     invoke<number>('apply_typeset_settings', { input }),
@@ -251,22 +252,20 @@ export const api = {
   beginExportSession: (input: BeginExportInput, targetToken: string) =>
     invoke<string>('begin_export_session', { input, targetToken }),
   setExportPageText: (
-    sessionId: string,
-    pageIndex: number,
-    pageId: string,
+    sessionId: string, pageIndex: number, pageId: string,
     runs: PdfTextRun[],
   ) => invoke<void>('set_export_page_text', { sessionId, pageIndex, pageId, runs }),
+  previewUpscaler: () => afterPreferences(() => invoke<{ id: string; origin: string | null; fingerprint: string }>('preview_upscaler')),
   appendExportPage: (
-    sessionId: string,
-    pageIndex: number,
-    pageId: string,
+    sessionId: string, pageIndex: number, pageId: string,
     width: number,
     height: number,
-    bytes: Uint8Array,
+    bytes: Uint8Array, route?: string,
   ) =>
     invoke<void>('append_export_page', bytes, {
       headers: {
         'x-export-session': sessionId,
+        ...(route ? { 'x-upscale-route': route } : {}),
         'x-page-index': String(pageIndex),
         'x-page-id': pageId,
         'x-width': String(width),
@@ -277,8 +276,8 @@ export const api = {
     invoke<ExportResult>('finalize_export_session', { sessionId }),
   cancelExportSession: (sessionId: string) =>
     invoke<void>('cancel_export_session', { sessionId }),
-  saveHttpPluginSecret: (modelId: string, apiKey: string, task?: string) =>
-    invoke<void>('save_http_plugin_secret', { modelId, apiKey, task: task ?? null }),
+  saveHttpPluginSecret: (modelId: string, apiKey: string, task: string, expectedEndpoint: string, authorizeWithoutKey: boolean) =>
+    invoke<void>('save_http_plugin_secret', { modelId, apiKey, task, expectedEndpoint, authorizeWithoutKey }),
   deleteHttpPluginSecret: (modelId: string, task?: string) =>
     invoke<void>('delete_http_plugin_secret', { modelId, task: task ?? null }),
   /** Rust 侧弹出保存对话框。选定的路径只登记在后端，这里拿回一次性令牌与文件名；取消返回 null */

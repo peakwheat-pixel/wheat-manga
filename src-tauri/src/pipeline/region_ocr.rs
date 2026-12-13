@@ -92,7 +92,7 @@ where
             let affected = conn.execute(
                 "UPDATE regions
                  SET source_text = ?1,
-                     style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.ocr_failed'),
+                     style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.ocr_failed', '$.review_status', '$.review_hash'),
                      updated_at = ?2
                  WHERE id = ?3 AND region_locked = 0",
                 params![recognized, now, rid_w],

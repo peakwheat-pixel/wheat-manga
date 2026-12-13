@@ -4,6 +4,7 @@
 
 - 下载：[GitHub Releases](https://github.com/peakwheat-pixel/wheat-manga/releases)。当前源码版本 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）；已发布的安装包是 [v0.2.0](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)
 - 一级页面结构：书架（Bookshelf）、工作台（Workbench）、阅读器（Reader）、设置（Settings）
+- 点击侧栏底部「使用帮助」打开内置离线手册。按 F1 查看当前页面或弹窗的教程，按 Esc 返回。支持搜索功能名、故障现象和错误码，也可直接阅读[网页版](docs/user-guide/index.html)、[Markdown 目录](docs/user-guide/README.md)或 [PDF](docs/user-guide/New-Manga-v2.pdf)。
 
 ---
 
@@ -15,7 +16,7 @@
   - **OCR**：支持 [Hayai OCR v2.7 Supernova](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) 动态 Batch ONNX（日/韩/中/英通吃）及 [hayai-v2.5-onnx](https://huggingface.co/bixii/hayai-ocr-v2.5-nova-onnx) 起跑模型。
   - **颜色采样**：Rust 原生像素聚类采样气泡原字色、描边色、底色与字号。
   - **术语与 Prompt**：整卷术语提取 + 书籍级术语表/禁翻表 + 内置/自定义 `prompt_templates`。
-  - **翻译**：通过 `reqwest` 异步对接 OpenAI 兼容 API（支持本地 Ollama / `llama-server` 与云端 API、滑动上下文窗口、可选原生 VLM 看图纠错）。
+  - **翻译**：通过 `reqwest` 异步对接 OpenAI 兼容 API（支持本地 Ollama / `llama-server` 与云端 API、双语上下文和按供应商记忆的[四种翻译方式](docs/user-guide/07-run.md)，图文模式须单独授权）。
   - **擦除**：通过 `candle` CUDA 原生动态分辨率加载 [lama-manga.safetensors](https://huggingface.co/mayocream/lama-manga/blob/main/lama-manga.safetensors)，内置 CUDA 可分离 2D DFT 加速；支持 `lama`（默认）/ `auto` / `solid_fill` 策略。
   - **并行调度与断点重试**：OCR 完成后「外接翻译 \|\| LaMa 擦除」并行执行，逐页持久化状态；支持双独立锁（`translation_locked` / `inpaint_locked`），重译不丢修图、重擦不丢译文。
 - **精修工作台与阅读器**：
@@ -34,7 +35,7 @@
 
 ### 1. 选择版本（Windows x64）
 
-当前源码版本为 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）。默认交付物是 **CUDA 免安装便携版文件夹** `New-Manga-v2_<version>_x64_cuda_portable/`（整个文件夹放到任意可写目录即可运行，数据保存在程序同级 `data\`）；NSIS `.exe` 与 MSI `.msi` 安装包只在「全部成果」口径下提供。已发布的安装包是 v0.2.0，见 [v0.2.0 发布页](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)（附 `SHA256SUMS.txt`）：
+当前源码版本为 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）。默认交付物是 **CUDA 免安装便携版文件夹** `New-Manga-v2_x64_cuda_portable/`（整个文件夹放到任意可写目录即可运行，数据保存在程序同级 `data\`）；NSIS `.exe` 与 MSI `.msi` 安装包只在「全部成果」口径下提供。已发布的安装包是 v0.2.0，见 [v0.2.0 发布页](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)（附 `SHA256SUMS.txt`）：
 
 | 版本 | 适用场景 | 运行库说明 |
 | :--- | :--- | :--- |
@@ -73,7 +74,7 @@
 
 **翻译后端配置**（设置页 → 翻译提供方）：
 - **本地推荐**：安装 Ollama 后拉取 `Qwen 3.5-9B` 或 `Gemma 4 12B`，接口填写 `http://127.0.0.1:11434/v1`（建议配置 `OLLAMA_MAX_LOADED_MODELS=1` 以控制 16 GB 显存占用）。
-- **云端兼容 API**：支持任意 OpenAI 兼容 `/v1/chat/completions` 接口；云端预设默认关闭 `vlm_enabled`，可按需手动开启。
+- **云端兼容 API**：支持任意 OpenAI 兼容 `/v1/chat/completions` 接口；云端预设默认关闭图片授权。确认模型能力并授权后，还需选用图文方式才会发送漫画预览图。
 
 ---
 

@@ -1,0 +1,14 @@
+{
+  "id": "rfdetr-seg-2xl",
+  "name": "Koharu RF-DETR 1152",
+  "task": "detector",
+  "backend": "ort",
+  "arch": "rfdetr_seg",
+  "files": [
+    {
+      "role": "weights",
+      "path": "rfdetr-seg-2xlarge.onnx",
+      "sha256": "7cc10d4316371946b8441da3512261a8e148b129abcdb0ea6235ed1d1d06d351"
+    }
+  ]
+}

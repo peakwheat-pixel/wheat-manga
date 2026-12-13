@@ -91,6 +91,7 @@ export function GlossaryModal({
 
   return (
     <dialog
+      data-help-topic="p08"
       ref={dlgRef}
       aria-labelledby={titleId}
       onClose={() => {

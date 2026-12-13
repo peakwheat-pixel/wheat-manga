@@ -14,7 +14,7 @@ interface CanvasTopBarProps {
   showBoxes: boolean;
   showIssues: boolean;
   zoomPct: number;
-  fontSizeOffset: number;
+  fontSizeOffset: number | null;
   boxPaddingPx: number;
   running: boolean;
   onViewModeChange: (mode: 'raw' | 'clean') => void;
@@ -145,7 +145,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
           onReset={onResetBoxPaddingPx}
           title="全局气泡框大小微调（输入数字或 +/- 步进；实时作用于气泡范围、自动字号、阅读器与导出；点击「气泡框」归零）"
         />
-        <NumericStepperInput
+        {fontSizeOffset !== null && <NumericStepperInput
           label="字号"
           value={fontSizeOffset}
           min={-20}
@@ -155,7 +155,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
           onChange={onChangeFontSizeOffset}
           onReset={onResetFontSizeOffset}
           title="全局字号快速微调（输入数字或 +/- 步进；点击「字号」归零）"
-        />
+        />}
         <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => onZoomChange((zoomPct - 15) / 100)} aria-label="缩小">
           <ZoomOut className="h-3.5 w-3.5" />
         </Button>

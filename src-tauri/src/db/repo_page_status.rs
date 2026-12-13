@@ -78,7 +78,7 @@ pub fn update_page_translate_result(
 }
 
 /// 在事务内落盘翻译分支状态，并与当前擦除分支状态合成页级 status
-fn set_translate_state(tx: &Transaction<'_>, page_id: &str, tr_str: &str, error_msg: Option<String>, now: &str) -> AppResult<()> {
+pub(crate) fn set_translate_state(tx: &Transaction<'_>, page_id: &str, tr_str: &str, error_msg: Option<String>, now: &str) -> AppResult<()> {
     let (inp_status, old_err): (String, Option<String>) = tx.query_row(
         "SELECT inpaint_status, error_message FROM pages WHERE id = ?1",
         params![page_id],
@@ -109,7 +109,7 @@ pub fn commit_page_translation(
         {
             let mut stmt = tx.prepare(
                 "UPDATE regions SET translated_text = ?1,
-                 style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+                 style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending', '$.review_status', '$.review_hash'),
                  updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')",
             )?;
             for (rid, txt) in &pairs {

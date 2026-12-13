@@ -171,9 +171,8 @@ fn test_only_branch_step_modes_preserve_prior_state() {
         base_url,
         model: "mock".into(),
         api_key: None,
-        vlm_enabled: false,
+        mode: Default::default(), provider_id: None,
         disable_thinking: false,
-        review_translation: false,
         timeout_secs: 15,
     };
     let tpl = PromptTemplateItem {

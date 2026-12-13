@@ -35,13 +35,18 @@ export async function runRegionJob(
   if (deps.blocked || currentActivity()) return;
   setActivity('region');
   deps.setBusy(regionId);
+  let beforeJob: PageSnapshot | null = null;
   try {
-    const before = deps.capture();
+    beforeJob = deps.capture();
     await run();
-    deps.onDone(before, kind);
+    deps.onDone(beforeJob, kind);
     await deps.reload();
     deps.notify('info', doneText);
   } catch (err) {
+    if (String(err).includes('已保留初稿')) {
+      deps.onDone(beforeJob, kind);
+      await deps.reload();
+    }
     deps.notify('error', String(err));
   } finally {
     setActivity(null);

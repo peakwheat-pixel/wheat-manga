@@ -177,7 +177,7 @@ const OCR_WRITE_TAIL: &str = ",
      WHERE id = ?8 AND region_locked = 0 AND translation_locked = 0 AND (manual_edited = 0 OR trim(source_text) = '')";
 /// 组装 OCR 写回语句：三段都是本文件内的常量，不包含任何外部输入
 fn ocr_write_sql() -> String {
-    format!("{OCR_WRITE_HEAD}{OCR_STYLE_JSON}{OCR_WRITE_TAIL}")
+    format!("{OCR_WRITE_HEAD}CASE WHEN source_text = ?1 THEN {OCR_STYLE_JSON} ELSE json_remove({OCR_STYLE_JSON}, '$.review_status', '$.review_hash') END{OCR_WRITE_TAIL}")
 }
 
 pub fn update_region_ocr_color(
@@ -239,11 +239,11 @@ pub fn update_region_translation(
         let now = Utc::now().to_rfc3339();
         let sql = if force {
             "UPDATE regions SET translated_text = ?1,
-             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending', '$.review_status', '$.review_hash'),
              updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
         } else {
             "UPDATE regions SET translated_text = ?1,
-             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending', '$.review_status', '$.review_hash'),
              updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
         };
         conn.execute(sql, params![translated_text, now, region_id])?;
@@ -264,11 +264,11 @@ pub fn batch_update_region_translations(
         let now = Utc::now().to_rfc3339();
         let sql = if force {
             "UPDATE regions SET translated_text = ?1,
-             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending', '$.review_status', '$.review_hash'),
              updated_at = ?2 WHERE id = ?3 AND translation_locked = 0"
         } else {
             "UPDATE regions SET translated_text = ?1,
-             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending'),
+             style_json = json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END, '$.translation_pending', '$.review_status', '$.review_hash'),
              updated_at = ?2 WHERE id = ?3 AND translation_locked = 0 AND (manual_edited = 0 OR trim(translated_text) = '')"
         };
         let tx = conn.transaction()?;

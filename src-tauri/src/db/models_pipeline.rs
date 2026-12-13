@@ -85,6 +85,8 @@ pub struct PipelineProgressEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipelineRunSummary {
+    #[serde(default)]
+    pub translation: crate::pipeline::translation_stats::Stats,
     pub book_id: String,
     pub total_pages: usize,
     pub succeeded: usize,

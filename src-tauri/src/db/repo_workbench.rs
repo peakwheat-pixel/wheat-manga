@@ -130,11 +130,20 @@ pub fn update_region(db: &DbManager, input: UpdateRegionInput) -> AppResult<Regi
             || cur.inpaint_mode != input.inpaint_mode;
         let effective_manual = cur.manual_edited || input.manual_edited || content_or_style_changed;
         let mut style = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&cur.style_json).unwrap_or_default();
+        // 首次进入精修后将使用局部块对齐，避免旧的重排元数据覆盖当前显示。
+        if effective_manual && !cur.manual_edited {
+            let align = read_typeset_defaults(conn).block_align;
+            style.insert("block_align".into(), serde_json::json!(align));
+        }
         if cur.source_text != input.source_text && !input.source_text.trim().is_empty() {
             style.remove("ocr_failed");
         }
         if cur.translated_text != input.translated_text && !input.translated_text.trim().is_empty() {
             style.remove("translation_pending");
+        }
+        if cur.translated_text != input.translated_text || cur.source_text != input.source_text {
+            style.remove("review_status");
+            style.remove("review_hash");
         }
         if bbox_changed {
             style.remove("mask_rle");
@@ -244,6 +253,8 @@ pub fn merge_regions(db: &DbManager, input: MergeRegionsInput) -> AppResult<Vec<
         let keep_id = &targets[0].0;
         let mut keep_style = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&targets[0].13).unwrap_or_default();
         if !merged_src.is_empty() { keep_style.remove("ocr_failed"); }
+        keep_style.remove("review_status");
+        keep_style.remove("review_hash");
         if !merged_tr.is_empty() { keep_style.remove("translation_pending"); }
         keep_style.remove("mask_rle");
         let now = Utc::now().to_rfc3339();

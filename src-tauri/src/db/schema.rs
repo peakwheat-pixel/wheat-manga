@@ -212,6 +212,7 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
     let default_providers = serde_json::json!([
         {
             "provider_id": "ollama-local",
+            "mode": "text",
             "name": "本地 Ollama (Qwen 3.5-9B)",
             "base_url": "http://127.0.0.1:11434/v1",
             "model": "qwen3.5:9b",
@@ -219,6 +220,8 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
         },
         {
             "provider_id": "sakura-local",
+            "capability": "text_only",
+            "mode": "text",
             "name": "Sakura 日漫专用端点",
             "base_url": "http://127.0.0.1:8080/v1",
             "model": "sakura-14b",
@@ -226,6 +229,7 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
         },
         {
             "provider_id": "openai-compat",
+            "mode": "text",
             "name": "云端 OpenAI 兼容 API",
             "base_url": "https://api.openai.com/v1",
             "model": "gpt-4o-mini",

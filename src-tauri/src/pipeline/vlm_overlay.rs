@@ -27,7 +27,7 @@ pub fn render_numbered_boxes(src: &ImageBuffer, boxes: &[VlmBoxLabel]) -> Option
         let badge_w = (label.len() as i32 * 8 + 8).max(18);
         let badge_h = 14;
         let bx0 = x0.clamp(0, (w - badge_w).max(0));
-        let by0 = (y0 - badge_h).max(0).min((h - badge_h).max(0));
+        let by0 = if y0 < badge_h && y1 + badge_h <= h { y1 } else { (y0 - badge_h).max(0).min((h - badge_h).max(0)) };
         fill_rect(&mut img, bx0, by0, bx0 + badge_w, by0 + badge_h, [220, 38, 38]);
         draw_digits(&mut img, bx0 + 4, by0 + 3, &label, [255, 255, 255]);
     }

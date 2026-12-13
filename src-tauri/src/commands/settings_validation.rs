@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::security::{credentials, endpoint};
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 39] = [
+    const ALLOWED: [&str; 38] = [
         "inpaint.strategy",
         "inpaint.mask_dilate_offset",
         "detector.conf_threshold",
@@ -14,7 +14,6 @@ pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
         "vram.kill_llm_on_idle",
         "translation.active_provider_id",
         "translation.active_template_id",
-        "translation.high_quality",
         "translation.timeout_secs",
         "model.active.detector",
         "model.active.ocr",
@@ -68,7 +67,6 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
         | "typeset.default_stroke_enabled"
         | "typeset.auto_bold"
         | "glossary.auto_extract_on_book_run"
-        | "translation.high_quality"
         | "workbench.default_show_text"
         | "workbench.default_show_boxes"
         | "workbench.default_show_issues" => {
@@ -225,4 +223,37 @@ pub(crate) fn validate_provider_input(input: &SaveProviderInput) -> AppResult<()
         return Err(AppError::Validation("供应商名称与模型名不能为空".to_string()));
     }
     Ok(())
+}
+
+pub(crate) fn settings_model_supported(m: &crate::ai::registry::ModelPluginInfo) -> bool {
+    if m.sha256_verified == Some(false) { return false; }
+    match (m.task.as_str(), m.backend.as_str()) {
+        ("detector", "ort") => matches!(m.arch.as_str(), "rfdetr_seg" | "rtdetr_v2"),
+        ("ocr", "ort") => m.arch.starts_with("hayai"),
+        ("inpaint", "candle") => m.arch.contains("lama"),
+        ("upscale", "ort") => true,
+        ("inpaint" | "upscale", "http_plugin") => m.defaults.as_ref()
+            .and_then(|v| v.get("endpoint")?.as_str()).is_some_and(|s| endpoint::canonical(s).is_ok()),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_model_compatibility() {
+    let mut m: crate::ai::registry::ModelPluginInfo = serde_json::from_value(serde_json::json!({
+        "id":"fixture", "name":"Fixture", "task":"detector", "backend":"ort", "arch":"rfdetr_seg",
+        "languages":[], "dir_path":"fixture", "weights_ready":true, "total_bytes":1
+    })).unwrap();
+    assert!(settings_model_supported(&m));
+    m.arch = "unsupported".into();
+    assert!(!settings_model_supported(&m));
+    m.task = "inpaint".into();
+    m.backend = "http_plugin".into();
+    m.defaults = Some(serde_json::json!({"endpoint":"https://example.invalid/path?query=x"}));
+    assert!(!settings_model_supported(&m));
+    m.defaults = Some(serde_json::json!({"endpoint":"https://example.invalid/path"}));
+    assert!(settings_model_supported(&m));
+    m.sha256_verified = Some(false);
+    assert!(!settings_model_supported(&m));
 }

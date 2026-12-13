@@ -7,15 +7,17 @@ use serde::Deserialize;
 use crate::ai::translate::LlmEndpointConfig;
 use crate::ai::translate_retry::send_chat_with_retry;
 use crate::error::{AppError, AppResult};
-use crate::security::credentials::{safe_http_error_summary, sanitize_remote_error};
+use crate::security::credentials::safe_http_error_summary;
 
 #[derive(Deserialize)]
 pub(crate) struct ChatResponse {
     choices: Vec<ChatChoice>,
+    usage: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct ChatChoice {
+    finish_reason: Option<String>,
     message: ChatMsg,
 }
 
@@ -43,10 +45,30 @@ pub(crate) async fn send_chat_once(
     let mut last_err: Option<reqwest::Error> = None;
     let mut resp_opt = None;
     for attempt in 0..2 {
+        if let Some(id) = &cfg.provider_id {
+            let key = crate::security::endpoint::provider(id, &cfg.base_url, cfg.mode.vision())?;
+            if key != cfg.api_key {
+                return Err(AppError::Validation("凭据已变化，请重新开始任务".into()));
+            }
+        }
+        let images = body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|p| p["type"] == "image_url")
+            .count();
+        crate::logging::log_info(
+            "translate",
+            "http_attempt",
+            &format!("模型请求，图片 {images} 张，连接尝试 {}", attempt + 1),
+        );
         let mut req = client.post(endpoint).timeout(timeout).json(body);
         if let Some(key) = cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             req = req.bearer_auth(key);
         }
+        crate::pipeline::translation_stats::record(|s| s.requests += 1);
         match req.send().await {
             Ok(resp) => {
                 resp_opt = Some(resp);
@@ -76,7 +98,7 @@ pub(crate) async fn send_chat_once(
                 serde_json::json!({
                     "model": cfg.model,
                     "base_url": cfg.base_url,
-                    "vlm_enabled": cfg.vlm_enabled,
+                    "vlm_enabled": cfg.mode.vision(),
                     "cause_chain": cause_chain,
                 }),
             );
@@ -89,12 +111,18 @@ pub(crate) async fn send_chat_once(
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok());
-    let bytes = crate::ai::http_plugin::read_bounded_bytes(resp, if status.is_success() { 8 * 1024 * 1024 } else { 8192 }).await?;
+    let bytes =
+        crate::ai::http_plugin::read_bounded_bytes(resp, if status.is_success() { 8 * 1024 * 1024 } else { 8192 })
+            .await?;
     Ok((status, retry_after_secs, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// 发一次聊天请求（含 disable_thinking 的三种参数回退），返回状态码与响应文本
-pub(crate) async fn send_chat(client: &Client, cfg: &LlmEndpointConfig, body: &serde_json::Value) -> AppResult<(StatusCode, String)> {
+pub(crate) async fn send_chat(
+    client: &Client,
+    cfg: &LlmEndpointConfig,
+    body: &serde_json::Value,
+) -> AppResult<(StatusCode, String)> {
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
     let should_inject = cfg.disable_thinking && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
@@ -129,13 +157,21 @@ pub(crate) async fn post_chat_completion_with_launcher(
     body: &serde_json::Value,
     db: Option<&crate::db::DbManager>,
 ) -> AppResult<String> {
-    let (status, text) = crate::ai::llm_autostart::run_with_auto_spawn(db, &cfg.base_url, || async { send_chat(client, cfg, body).await }).await?;
+    let (status, text) = crate::ai::llm_autostart::run_with_auto_spawn(db, &cfg.base_url, || async {
+        send_chat(client, cfg, body).await
+    })
+    .await?;
     crate::ai::vram_reclaim::record_local_llm_activity(&cfg.base_url, &cfg.model);
     // 同时刷新「本程序拉起的进程」的活跃时间：闲置结束进程按它判断，翻译过就不算闲置
     if let Ok(url) = reqwest::Url::parse(cfg.base_url.trim()) {
         crate::ai::llm_process::touch_origin(&url.origin().ascii_serialization());
     }
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
+    if status.as_u16() == 413 || (matches!(status.as_u16(), 400 | 422)
+        && ["context_length_exceeded", "context length", "too many tokens", "context window", "上下文长度"]
+            .iter().any(|key| text.to_lowercase().contains(key))) {
+        return Err(AppError::ContextLimit);
+    }
     if !status.is_success() {
         let msg = safe_http_error_summary("翻译接口返回错误", status, &text, &secrets);
         crate::logging::log_error(
@@ -146,7 +182,6 @@ pub(crate) async fn post_chat_completion_with_launcher(
                 "model": cfg.model,
                 "base_url": cfg.base_url,
                 "status": status.as_u16(),
-                "body_preview": sanitize_remote_error(&text, &secrets),
             }),
         );
         return Err(AppError::Validation(msg));
@@ -159,11 +194,25 @@ pub(crate) async fn post_chat_completion_with_launcher(
             serde_json::json!({
                 "model": cfg.model,
                 "base_url": cfg.base_url,
-                "body_preview": sanitize_remote_error(&text, &secrets),
             }),
         );
         AppError::Channel("翻译接口返回了无法解析的 JSON 响应结构".to_string())
     })?;
+    if parsed
+        .choices
+        .first()
+        .and_then(|c| c.finish_reason.as_deref())
+        .is_some_and(|r| matches!(r, "length" | "content_filter"))
+    {
+        return Err(AppError::Validation(
+            "模型输出被截断或过滤，请缩小处理范围或调整模型限制".into(),
+        ));
+    }
+    if let Some(tokens) = parsed.usage.as_ref().and_then(|u| u["total_tokens"].as_u64()) {
+        crate::logging::log_info("translate", "usage", &format!("模型请求消耗 {tokens} tokens"));
+        #[cfg(test)]
+        println!("usage {tokens}");
+    }
     parsed
         .choices
         .into_iter()

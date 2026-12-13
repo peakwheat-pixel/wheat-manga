@@ -91,6 +91,10 @@ pub struct PromptTemplateItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
+    pub mode: crate::ai::translation_mode::TranslationMode,
+    pub capability: crate::ai::translation_mode::Capability,
+    pub legacy_images: bool,
+    pub local: bool,
     pub provider_id: String,
     pub name: String,
     pub base_url: String,

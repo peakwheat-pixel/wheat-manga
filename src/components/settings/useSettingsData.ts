@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { readPreferences, savePreference } from './settingWrites';
 import { parseRestoreTrust } from '@/lib/restoreTrust';
 import { api } from '@/lib/tauri';
 import type {
@@ -23,30 +24,47 @@ export function useSettingsData(
   const [templates, setTemplates] = useState<PromptTemplateItem[]>([]);
   const [settingsMap, setSettingsMap] = useState<Record<string, unknown>>({});
 
-  const loadSettingsData = useCallback(async () => {
-    try {
-      const [m, f, p, b, t, s] = await Promise.all([
-        api.scanModels(),
-        api.listFonts(),
-        api.listProviders(),
-        api.listBackups(),
-        api.listPromptTemplates(),
-        api.getSettingsMap(),
-      ]);
-      setModels(m);
-      setFonts(f);
-      setProviders(p);
-      setBackups(b);
-      setTemplates(t);
-      setSettingsMap(s);
-    } catch (err) {
-      onNotify('error', String(err));
+  const [saveRevision, setSaveRevision] = useState(0);
+  const [pending, setPending] = useState(0);
+  const [failed, setFailed] = useState<string[]>([]);
+  const [changing, setChanging] = useState(false);
+  const change = async <T,>(action: () => Promise<T>) => {
+    setChanging(true);
+    try { return await action(); } finally { setChanging(false); }
+  };
+  const [restoring, setRestoring] = useState(false);
+  type Resource = 'settings' | 'fonts' | 'models' | 'providers' | 'templates' | 'backups';
+  const [status, setStatus] = useState<Partial<Record<Resource, 'loading' | 'ready' | 'error'>>>({});
+  const started = useRef(new Set<Resource>());
+  const generation = useRef(0);
+  const request = useCallback((key: Resource, retry = false) => {
+    if (started.current.has(key) && !retry) return;
+    started.current.add(key);
+    const epoch = generation.current;
+    setStatus((prev) => ({ ...prev, [key]: 'loading' }));
+    const load = async <T,>(fetch: () => Promise<T>, apply: (value: T) => void) => {
+      try {
+        const result = await fetch();
+        if (epoch !== generation.current) return;
+        apply(result);
+        setStatus((prev) => ({ ...prev, [key]: 'ready' }));
+      } catch (err) {
+        if (epoch !== generation.current) return;
+        setStatus((prev) => ({ ...prev, [key]: 'error' }));
+        onNotify('error', String(err));
+      }
+    };
+    switch (key) {
+      case 'settings': return void load(readPreferences, setSettingsMap);
+      case 'fonts': return void load(api.listFonts, setFonts);
+      case 'models': return void load(api.scanModels, setModels);
+      case 'providers': return void load(api.listProviders, setProviders);
+      case 'templates': return void load(api.listPromptTemplates, setTemplates);
+      case 'backups': return void load(api.listBackups, setBackups);
     }
   }, [onNotify]);
 
-  useEffect(() => {
-    void loadSettingsData();
-  }, [loadSettingsData]);
+  useEffect(() => { request('settings'); }, [request, restoreEpoch]);
 
   const handleSaveProvider = async (input: SaveProviderInput): Promise<boolean> => {
     try {
@@ -81,7 +99,7 @@ export function useSettingsData(
   const handleCreateBackup = async (includeCache: boolean) => {
     try {
       const entry = await api.createBackup(includeCache);
-      setBackups(await api.listBackups());
+      setBackups((prev) => [entry, ...prev.filter((b) => b.filename !== entry.filename)]);
       onNotify('info', `整库备份成功：${entry.filename}`);
     } catch (err) {
       onNotify('error', String(err));
@@ -89,12 +107,19 @@ export function useSettingsData(
   };
 
   const handleRestoreBackup = async (filename: string, trusted: string | null = null) => {
+    if (pending || restoring) return;
+    setRestoring(true);
     try {
       const res = await api.restoreBackup(filename, trusted);
+      generation.current++;
+      started.current.clear();
+      setStatus({});
+      setFailed([]);
+      setSettingsMap({});
       setProviders([]);
       setRestoreEpoch((v) => v + 1);
       await onRefreshAll();
-      await loadSettingsData();
+
       onNotify(
         res.warning ? 'error' : 'info',
         `${res.warning || '整库恢复完成。'} 请核对供应商端点。仅本机已授权的相同端点和看图权限可继续使用，其他请重新输入凭据并保存。`,
@@ -104,27 +129,44 @@ export function useSettingsData(
       const request = parseRestoreTrust(message);
       if (request) setTrust({ filename, ...request });
       else onNotify('error', message);
-    }
+    } finally { setRestoring(false); }
   };
 
   const handleDeleteBackup = async (filename: string) => {
     try {
       await api.deleteBackup(filename);
-      setBackups(await api.listBackups());
+      setBackups((prev) => prev.filter((b) => b.filename !== filename));
       onNotify('info', `已删除备份 ${filename}`);
     } catch (err) {
       onNotify('error', String(err));
     }
   };
 
+  const last = useRef(new Map<string, { value: unknown; done: Promise<void> }>());
+  const confirmed = useRef<Record<string, unknown>>({});
   const handleSetSetting = async (key: string, value: unknown) => {
-    try {
-      await api.setSettingValue(key, value);
-      setSettingsMap((prev) => ({ ...prev, [key]: value }));
-      onNotify('info', `已更新设置项 ${key}`);
-    } catch (err) {
-      onNotify('error', String(err));
-    }
+    if (restoring || status.settings !== 'ready') return;
+    const prior = last.current.get(key);
+    if (prior && prior.value === value) return prior.done;
+    if (!prior) confirmed.current[key] = settingsMap[key];
+    setPending((n) => n + 1);
+    setSettingsMap((prev) => ({ ...prev, [key]: value }));
+    const done = savePreference(key, value).then(() => {
+      confirmed.current[key] = value;
+      setFailed((prev) => prev.filter((item) => item !== key));
+    }).catch((err) => {
+      if (last.current.get(key)?.done !== done) return;
+      const saved = confirmed.current[key];
+      setSettingsMap((prev) => ({ ...prev, [key]: saved }));
+      setFailed((prev) => [...new Set([...prev, key])]);
+      setSaveRevision((v) => v + 1);
+      onNotify('error', `设置保存失败，已恢复上次的值（${key}） ${String(err)}`);
+    }).finally(() => {
+      if (last.current.get(key)?.done === done) last.current.delete(key);
+      setPending((n) => n - 1);
+    });
+    last.current.set(key, { value, done });
+    return done;
   };
 
   const handleCopyErrorLogs = async () => {
@@ -154,7 +196,8 @@ export function useSettingsData(
   }, [onNotify]);
 
   return {
-    restoreEpoch, trust, setTrust, models, setModels, fonts, reloadFonts, providers, backups, templates, setTemplates, settingsMap,
+    change, changing, status, request, saveRevision, pending, failed, restoring,
+    restoreEpoch, trust, setTrust, models, setModels, fonts, reloadFonts, providers, setProviders, backups, templates, setTemplates, settingsMap,
     handleSaveProvider, handleDeleteProvider, handleDeleteSecret, handleCreateBackup, handleRestoreBackup,
     handleDeleteBackup, handleSetSetting, handleCopyErrorLogs, handleClearErrorLogs,
   };

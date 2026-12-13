@@ -93,6 +93,10 @@ export interface PromptTemplateItem {
 }
 
 export interface ProviderConfig {
+  mode?: import('./translation').TranslationMode;
+  capability?: import('./translation').Capability;
+  local?: boolean;
+  legacy_images?: boolean;
   provider_id: string;
   name: string;
   base_url: string;
@@ -127,6 +131,7 @@ export interface ModelPluginInfo {
   weights_ready: boolean;
   sha256_verified: boolean | null;
   total_bytes: number;
+  authorized?: boolean;
   has_secret?: boolean | null;
   defaults?: Record<string, unknown> | null;
   error: string | null;
@@ -245,6 +250,7 @@ export interface PipelineProgressEvent {
 }
 
 export interface PipelineRunSummary {
+  translation?: { mode: string | null; requests: number; reviewed: number; review_pending: number; batches: number; locked: number };
   book_id: string;
   total_pages: number;
   succeeded: number;

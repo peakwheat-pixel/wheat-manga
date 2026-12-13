@@ -28,6 +28,9 @@ pub enum AppError {
     #[error("参数或状态校验失败: {0}")]
     Validation(String),
 
+    #[error("超出模型上下文或请求大小限制，请精简模板、术语或缩小处理范围")]
+    ContextLimit,
+
     #[error("未找到目标记录: {0}")]
     NotFound(String),
 

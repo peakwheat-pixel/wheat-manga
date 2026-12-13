@@ -5,6 +5,7 @@ import { createDraftScheduler, type DraftScheduler } from '@/components/workbenc
 import type { RegionUpdate } from '@/components/workbench/regionPatch';
 import {
   DEFAULT_TYPESET_POLICY,
+  firstEditStyle, resolveEffectiveTextColor,
   resolveEffectiveRegionDraftDefaults,
   type TypesetPolicy,
 } from '@/lib/typesetPolicy';
@@ -29,7 +30,7 @@ function toStyleDraft(r: RegionItem | null, policy: TypesetPolicy = DEFAULT_TYPE
     lh: String(eff.lineHeight),
     ls: String(r.letter_spacing ?? 0),
     rot: String(r.rotation ?? 0),
-    tc: r.text_color || '#000000',
+    tc: resolveEffectiveTextColor(r, policy),
     sc: eff.strokeColor,
     sw: String(eff.strokeWidth),
     bg: r.bg_color ?? null,
@@ -128,13 +129,13 @@ export function useInspectorDraft({
   const scheduleUpdate = useCallback((tr: string, src: string, st: StyleDraft) => {
     const cur = regionRef.current;
     if (!cur) return;
-    const apply = (base: RegionItem) => buildPreviewRegion(base, tr, src, st);
+    const apply = (base: RegionItem) => buildPreviewRegion({ ...base, ...firstEditStyle(base, typesetPolicy) }, tr, src, st);
     const preview = apply(cur);
     dirtyRef.current = true;
     pendingRef.current = [preview, apply];
     onPreviewRef.current(preview);
     scheduler.schedule();
-  }, [flush]);
+  }, [typesetPolicy, scheduler]);
 
   const updateTranslation = (val: string) => {
     setDraftTr(val);

@@ -13,6 +13,7 @@ interface BackupSectionProps {
   logsDir: string;
   backups: BackupEntry[];
   onCreateBackup: (includeCleanCache: boolean) => Promise<void>;
+  restoreDisabled?: boolean;
   onRestoreBackup: (filename: string) => Promise<void>;
   onDeleteBackup: (filename: string) => Promise<void>;
   onOpenBackupsDir: () => void;
@@ -28,7 +29,7 @@ export function BackupSection({
   logsDir,
   backups,
   onCreateBackup,
-  onRestoreBackup,
+  onRestoreBackup, restoreDisabled,
   onDeleteBackup,
   onOpenBackupsDir,
   onOpenLogsDir,
@@ -36,6 +37,7 @@ export function BackupSection({
   onClearErrorLogs,
 }: BackupSectionProps) {
   const [includeCache, setIncludeCache] = useState(false);
+  const [clearLogs, setClearLogs] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoringFile, setRestoringFile] = useState<string | null>(null);
   const [deletingFile, setDeletingFile] = useState<string | null>(null);
@@ -83,7 +85,7 @@ export function BackupSection({
           </p>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)] break-all">备份目录：{backupsDir}</p>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)] break-all">
-            错误日志目录：{logsDir || '加载中...'}（结构化报错记录于 errors.jsonl，可直接提供给 Agent 排查）
+            错误日志目录：{logsDir || '加载中...'}（结构化报错记录于 errors.jsonl，分享前请检查并移除私人信息）
           </p>
         </div>
 
@@ -96,7 +98,7 @@ export function BackupSection({
             <Copy className="h-3.5 w-3.5" />
             复制最近错误日志
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => void onClearErrorLogs()}>
+          <Button size="sm" variant="ghost" onClick={() => setClearLogs(true)}>
             清空日志
           </Button>
           <Button size="sm" variant="outline" onClick={onOpenBackupsDir}>
@@ -160,8 +162,12 @@ export function BackupSection({
         )}
       </div>
 
+      <ConfirmDialog open={clearLogs} title="清空错误日志？" description="现有错误记录将被永久删除，不影响漫画和备份。"
+        destructive confirmLabel="清空日志" onCancel={() => setClearLogs(false)}
+        onConfirm={() => { setClearLogs(false); void onClearErrorLogs(); }} />
       <ConfirmDialog
         open={restoringFile !== null}
+        confirmDisabled={restoreDisabled}
         title="确认恢复整库备份？"
         description={
           restoringFile

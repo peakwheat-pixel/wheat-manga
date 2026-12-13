@@ -24,8 +24,11 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   const [imageFormat, setImageFormat] = useState<ExportImageFormat>('webp');
   const [includeText, setIncludeText] = useState(true);
   const [upscaleEnabled, setUpscaleEnabled] = useState(false);
-  const [hasUpscaler, setHasUpscaler] = useState(false);
-  const [httpUpscalerEndpoint, setHttpUpscalerEndpoint] = useState<string | null>(null);
+  const [route, setRoute] = useState<Awaited<ReturnType<typeof api.previewUpscaler>> | null>(null);
+  const [hint, setHint] = useState('');
+  const [ack, setAck] = useState(false);
+  const hasUpscaler = !!route;
+  const blocked = upscaleEnabled && (!route || (!!route.origin && !ack));
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -45,23 +48,20 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
-    if (open && !dlg.open) {
+    let disposed = false;
+    if (open) {
+      if (!dlg.open) dlg.showModal();
       setNotice('');
-      dlg.showModal();
-      void api.scanModels().then((list) => {
-        const upscalers = list.filter((m) => m.task === 'upscale' && m.weights_ready);
-        setHasUpscaler(upscalers.length > 0);
-        const ortReady = upscalers.some((m) => m.backend === 'ort');
-        const httpUp = !ortReady ? upscalers.find((m) => m.backend === 'http_plugin') : undefined;
-        const ep = httpUp && typeof httpUp.defaults?.endpoint === 'string'
-          ? httpUp.defaults.endpoint
-          : (httpUp ? httpUp.name : null);
-        setHttpUpscalerEndpoint(ep);
-      }).catch(() => undefined);
-    } else if (!open && dlg.open) {
-      dlg.close();
-    }
-  }, [open]);
+      setRoute(null);
+      setAck(false);
+      setUpscaleEnabled(false);
+      setHint('正在检查超分模型…');
+      void api.previewUpscaler().then((selected) => {
+        if (!disposed) setRoute(selected);
+      }).catch((err) => { if (!disposed) setHint(String(err)); });
+    } else if (dlg.open) dlg.close();
+    return () => { disposed = true; };
+  }, [open, book?.id]);
 
   // 弹窗被卸载（页面重载、被切走）时取消还没结束的会话：后端的导出锁随会话释放，不会一直占着
   useEffect(() => () => {
@@ -85,7 +85,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   };
 
   const runExport = async () => {
-    if (!book || exporting || selecting.current) return;
+    if (!book || exporting || blocked || selecting.current) return;
     selecting.current = true;
     setNotice('');
     const imageDirectory = exportFormat === 'images';
@@ -124,7 +124,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       const [pages, fonts, settingsMap] = await Promise.all([
         api.listBookPages(book.id),
         api.listFonts(),
-        api.getSettingsMap().catch(() => null),
+        api.getSettingsMap(),
       ]);
       const typesetPolicy = parseTypesetPolicy(settingsMap);
       if (!pages.length) throw new Error('当前书籍没有任何可导出页面');
@@ -158,7 +158,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         if (exportFormat === 'pdf' && includeText) {
           await api.setExportPageText(sessionId, i, p.id, textRuns);
         }
-        await api.appendExportPage(sessionId, i, p.id, width, height, bytes);
+        await api.appendExportPage(sessionId, i, p.id, width, height, bytes, upscaleActive ? route?.fingerprint : undefined);
       }
       if (cancelFlagRef.current) throw new Error('导出已取消');
 
@@ -183,6 +183,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
 
   return (
     <dialog
+      data-help-topic="p11"
       ref={dialogRef}
       aria-labelledby={titleId}
       onCancel={(e) => { if (e.target === e.currentTarget && exporting) e.preventDefault(); }}
@@ -221,12 +222,15 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         </label>
 
         <label className={`flex items-center gap-2 ${hasUpscaler ? 'cursor-pointer' : 'opacity-50'}`}>
-          <input type="checkbox" disabled={exporting || !hasUpscaler} checked={upscaleEnabled && hasUpscaler} onChange={(e) => setUpscaleEnabled(e.target.checked)} />
-          <span>启用超分模型放大（{hasUpscaler ? '已检测到可用超分插件' : '未检测到就绪超分插件，需放入 models/upscale/'}）</span>
+          <input type="checkbox" disabled={exporting || !hasUpscaler} checked={upscaleEnabled && hasUpscaler} onChange={(e) => { setAck(false); setUpscaleEnabled(e.target.checked); }} />
+          <span>启用超分模型放大（{route?.id ?? hint}）</span>
         </label>
-        {upscaleEnabled && hasUpscaler && httpUpscalerEndpoint && (
+        {upscaleEnabled && route?.origin && (
           <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
-            启用外部 HTTP 超分插件时，页面图像将发送至外部端点（{httpUpscalerEndpoint}），请确认已在本机授权。
+            <label className="break-all">
+              <input type="checkbox" disabled={exporting} checked={ack} onChange={(e) => setAck(e.target.checked)} />
+              同意本次导出将每页图像发送至 {route.origin} 进行超分
+            </label>
           </div>
         )}
         {upscaleEnabled && hasUpscaler && imageFormat === 'webp' && (
@@ -253,7 +257,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
             取消
           </Button>
         )}
-        <Button type="button" variant="primary" disabled={exporting || !book} onClick={() => void runExport()}>
+        <Button type="button" variant="primary" disabled={exporting || !book || blocked} onClick={() => void runExport()}>
           <Download className="h-3.5 w-3.5" />
           选择路径并导出
         </Button>

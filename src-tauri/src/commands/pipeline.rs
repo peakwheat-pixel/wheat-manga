@@ -1,3 +1,4 @@
+use super::provider_store::{ExpectedProvider, verify_selection, retry_inpaint_only};
 use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, State};
@@ -13,7 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::pipeline::brush_inpaint::inpaint_clean_brush_sync;
 use crate::pipeline::brush_ops::{restore_clean_brush_sync, BrushStrokePoint};
 use crate::pipeline::orchestrator::{
-    ocr_single_region as run_ocr_single_region, re_inpaint_single_region, resolve_llm_config,
+    ocr_single_region as run_ocr_single_region, re_inpaint_single_region,
     retranslate_single_region, run_book_pages, BookPipelineParams,
 };
 use crate::pipeline::page_runner::OnlyBranch;
@@ -43,47 +44,52 @@ async fn execute_pipeline_run(
     only_branch: Option<OnlyBranch>,
     staggered: bool,
     template_id: Option<&str>,
-    provider_id: Option<&str>,
+    provider_id: Option<&str>, expected: Option<ExpectedProvider>,
 ) -> AppResult<PipelineRunSummary> {
     let _guard = state.try_acquire_lock("流水线", "运行流水线")?;
+    let only_branch = if retry_failed_only && retry_inpaint_only(&state.db,book_id)? {
+        Some(OnlyBranch::Inpaint)
+    } else { only_branch };
+    if !matches!(only_branch, Some(OnlyBranch::Detect | OnlyBranch::Inpaint | OnlyBranch::Retypeset | OnlyBranch::VisualOnly)) {
+        verify_selection(&state.db, provider_id, expected)?;
+    }
     state.pipeline_cancel.store(false, Ordering::Relaxed);
     let registry = snapshot_registry(state).await?;
-    run_book_pages(
+    crate::pipeline::translation_stats::collect(run_book_pages(
         app, &state.db, &state.engine_hub, &registry, &state.pipeline_cancel,
         BookPipelineParams { book_id, only_page_id, page_indices, retry_failed_only, only_branch, staggered, template_id, provider_id },
-    )
-    .await
+    )).await
 }
 
 #[tauri::command]
 pub async fn run_book_pipeline(
     app: AppHandle, state: State<'_, AppState>, book_id: String,
-    template_id: Option<String>, provider_id: Option<String>, mode: Option<String>, page_indices: Option<Vec<usize>>,
+    template_id: Option<String>, provider_id: Option<String>, expected: Option<ExpectedProvider>, mode: Option<String>, page_indices: Option<Vec<usize>>,
 ) -> AppResult<PipelineRunSummary> {
     let (branch, staggered) = parse_pipeline_mode(mode.as_deref())?;
     execute_pipeline_run(
         &app, &state, &book_id, None, page_indices.as_deref(), false, branch, staggered,
-        template_id.as_deref(), provider_id.as_deref(),
+        template_id.as_deref(), provider_id.as_deref(), expected,
     ).await
 }
 
 #[tauri::command]
 pub async fn run_page_pipeline(
     app: AppHandle, state: State<'_, AppState>, book_id: String, page_id: String,
-    only_branch: Option<String>, template_id: Option<String>, provider_id: Option<String>,
+    only_branch: Option<String>, template_id: Option<String>, provider_id: Option<String>, expected: Option<ExpectedProvider>,
 ) -> AppResult<PipelineRunSummary> {
     let (branch, staggered) = parse_pipeline_mode(only_branch.as_deref())?;
     execute_pipeline_run(
         &app, &state, &book_id, Some(&page_id), None, false, branch, staggered,
-        template_id.as_deref(), provider_id.as_deref(),
+        template_id.as_deref(), provider_id.as_deref(), expected,
     ).await
 }
 
 #[tauri::command]
 pub async fn retry_failed_pages(
-    app: AppHandle, state: State<'_, AppState>, book_id: String, template_id: Option<String>, provider_id: Option<String>,
+    app: AppHandle, state: State<'_, AppState>, book_id: String, template_id: Option<String>, provider_id: Option<String>, expected: Option<ExpectedProvider>,
 ) -> AppResult<PipelineRunSummary> {
-    execute_pipeline_run(&app, &state, &book_id, None, None, true, None, false, template_id.as_deref(), provider_id.as_deref()).await
+    execute_pipeline_run(&app, &state, &book_id, None, None, true, None, false, template_id.as_deref(), provider_id.as_deref(), expected).await
 }
 
 #[tauri::command]
@@ -117,9 +123,10 @@ pub async fn retranslate_region(
     state: State<'_, AppState>,
     region_id: String,
     template_id: Option<String>,
-    provider_id: Option<String>,
+    provider_id: Option<String>, expected: Option<ExpectedProvider>,
 ) -> AppResult<String> {
     let _guard = state.try_acquire_lock("单框重译", "执行单框重译")?;
+    verify_selection(&state.db, provider_id.as_deref(), expected)?;
     let registry = snapshot_registry(&state).await?;
     retranslate_single_region(
         &state.db,
@@ -247,7 +254,7 @@ pub async fn extract_book_glossary(
     let _guard = state.try_acquire_lock("术语提取", "提取术语表")?;
     let db_r = state.db.clone();
     let pid = provider_id.clone();
-    let cfg = tauri::async_runtime::spawn_blocking(move || resolve_llm_config(&db_r, pid.as_deref()))
+    let cfg = tauri::async_runtime::spawn_blocking(move || crate::pipeline::region_ops::resolve_endpoint(&db_r, pid.as_deref(), true))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
     let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;

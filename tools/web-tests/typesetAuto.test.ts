@@ -6,8 +6,10 @@ import { customFontCssFamily } from '../../src/lib/fontFamily.ts';
 import { captureGlyphs } from '../../src/lib/pdfGlyphLayout.ts';
 import { wrapHorizontalParagraphs, wrapVerticalCells } from '../../src/lib/textWrap.ts';
 import {
-  DEFAULT_TYPESET_POLICY,
+  DEFAULT_TYPESET_POLICY, firstEditStyle,
   parseTypesetPolicy,
+  effectiveFontSize,
+  resolveEffectiveStroke,
   resolveEffectiveBlockAlign,
   resolveEffectiveBoxPx,
   resolveEffectiveFontFamily,
@@ -238,4 +240,39 @@ test('全局气泡框扩缩、方向/块对齐/文字颜色策略解析正确且
   assert.equal(resolveEffectiveTextColor(unlocked, pol), '#224466');
   assert.equal(resolveEffectiveBlockAlign(unlocked, pol), 'end');
   assert.equal(resolveEffectiveBlockAlign(makeRegion({ manual_edited: true, style_json: '{"block_align":"start"}' }), pol), 'start');
+});
+
+test('固定字号覆盖自动分析结果，绘制与精修初始化一致，保留局部字号', () => {
+  const policy = { ...DEFAULT_TYPESET_POLICY, autoFontSize: false, defaultFontSize: 42 };
+  for (const font_size of [null, 21]) {
+    const r = makeRegion({ font_size });
+    assert.equal(effectiveFontSize(r, policy), 42);
+    assert.equal(resolveEffectiveRegionDraftDefaults(r, policy).fontSize, 42);
+    for (const flag of ['manual_edited', 'translation_locked', 'region_locked']) {
+      assert.equal(effectiveFontSize({ ...r, [flag]: true }, policy), font_size);
+    }
+  }
+});
+
+test('默认描边按实际字色保护对比度，显式描边不受影响', () => {
+  const r = makeRegion({ stroke_width: 0, stroke_color: '#ffffff', text_color: '#000000' });
+  const p = { ...DEFAULT_TYPESET_POLICY, defaultStrokeColor: '#103050' };
+  assert.equal(resolveEffectiveStroke(r, p, 1200, 1600).color, '#103050');
+  assert.equal(resolveEffectiveRegionDraftDefaults(r, p).strokeColor, '#103050');
+  assert.equal(resolveEffectiveStroke({ ...r, stroke_width: 2 }, p, 1200, 1600).color, '#ffffff');
+  const light = { ...p, autoTextColor: false, defaultTextColor: '#ffffff', defaultStrokeColor: '#ffffff' };
+  assert.equal(resolveEffectiveStroke(r, light, 1200, 1600).color, '#000000');
+});
+
+test('首次只改译文时保留生效样式和已有元数据', () => {
+  const region = makeRegion({ manual_edited: false, writing_mode: 'vertical', text_align: 'start',
+    text_color: '#000000', style_json: '{"tag":"kept","block_align":"start"}' });
+  const policy = { ...DEFAULT_TYPESET_POLICY, autoTextColor: false, defaultTextColor: '#314159',
+    defaultWritingMode: 'horizontal' as const, defaultBlockAlign: 'end' as const };
+  const patch = firstEditStyle(region, policy);
+  assert.equal(patch.text_color, '#314159');
+  assert.equal(patch.writing_mode, 'horizontal');
+  assert.equal(patch.text_align, 'center');
+  assert.deepEqual(JSON.parse(patch.style_json!), { tag: 'kept', block_align: 'end' });
+  assert.deepEqual(firstEditStyle({ ...region, manual_edited: true }, policy), {});
 });

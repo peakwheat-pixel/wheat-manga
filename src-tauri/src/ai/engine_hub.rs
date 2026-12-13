@@ -221,16 +221,11 @@ impl EngineHub {
         })
     }
 
-    pub fn get_upscaler_with_pref(&self, registry: &[ModelPluginInfo], preferred_id: Option<&str>) -> AppResult<Arc<dyn UpscaleEngine>> {
+    pub(crate) fn load_upscaler(&self, info: &ModelPluginInfo) -> AppResult<Arc<dyn UpscaleEngine>> {
         clear_slot(&self.detector);
         clear_slot(&self.ocr);
         self.clear_inpainter_slot();
         self.touch_activity();
-        let info = select_ready_plugin(registry, "upscale", preferred_id, "超分", |m| match m.backend.as_str() {
-            "ort" => Some(0),
-            "http_plugin" => Some(1),
-            _ => None,
-        })?;
         get_or_load(&self.upscaler, info, "超分缓存锁异常", || match info.backend.as_str() {
             "ort" => Ok(Arc::new(OrtUpscaler::load_from_plugin(info)?)),
             "http_plugin" => Ok(Arc::new(HttpUpscalePlugin::from_plugin(info)?)),

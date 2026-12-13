@@ -46,6 +46,7 @@ export function WorkbenchShortcutsDialog({ open, onClose }: WorkbenchShortcutsDi
 
   return (
     <dialog
+      data-help-topic="p17"
       ref={ref}
       onClose={onClose}
       onClick={(e) => { if (e.target === ref.current) onClose(); }}

@@ -21,7 +21,7 @@ import { useInspectorDraft } from '@/components/workbench/useInspectorDraft';
 import { WorkbenchTranslationSettings } from '@/components/workbench/WorkbenchTranslationSettings';
 import {
   DEFAULT_TYPESET_POLICY,
-  resolveEffectiveRegionDraftDefaults,
+  firstEditStyle, resolveEffectiveWritingMode, resolveEffectiveTextAlign,
   type TypesetPolicy,
 } from '@/lib/typesetPolicy';
 import type { BookSummary, FontItem, LanguageHint, RegionItem, SfxPolicy } from '@/lib/types';
@@ -124,6 +124,8 @@ export function RegionInspector(props: RegionInspectorProps) {
     );
   }
 
+  let reviewStatus: string | undefined;
+  try { reviewStatus = JSON.parse(region.style_json)?.review_status; } catch { /* 旧样式可能无效 */ }
   const busy = busyRegionId === region.id;
   const anyLock = region.translation_locked || region.inpaint_locked || region.region_locked;
   const commitPatch = async (apply: (base: RegionItem) => RegionItem) => {
@@ -131,14 +133,7 @@ export function RegionInspector(props: RegionInspectorProps) {
     await Promise.all([flush(), onUpdateRegion(region, apply)]);
   };
   const patch = (fields: Partial<RegionItem>) => commitPatch((base) => {
-    if (base.manual_edited) return composeRegionPatch(base, {}, fields);
-    const eff = resolveEffectiveRegionDraftDefaults(base, typesetPolicy);
-    return composeRegionPatch(base, {
-      font_size: eff.fontSize,
-      stroke_width: eff.strokeWidth,
-      stroke_color: eff.strokeColor,
-      line_height: eff.lineHeight,
-    }, fields);
+    return composeRegionPatch(base, firstEditStyle(base, typesetPolicy), fields);
   });
   const syncableCount = regions.filter((r) => !r.region_locked).length;
 
@@ -153,6 +148,7 @@ export function RegionInspector(props: RegionInspectorProps) {
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
           <span className="font-mono font-bold text-[var(--accent)]">气泡 #{selectedIndex + 1}</span>
+          {['pending', 'failed'].includes(reviewStatus ?? '') && <Badge tone="accent">初稿待校对</Badge>}
           {region.manual_edited && <Badge tone="accent">已精修</Badge>}
         </div>
         <div className="flex flex-wrap gap-1">
@@ -222,7 +218,7 @@ export function RegionInspector(props: RegionInspectorProps) {
                 onClick={() => void patch({ writing_mode: m })}
                 className={cn(
                   'rounded py-1 text-[11px] cursor-pointer disabled:opacity-50',
-                  region.writing_mode === m ? 'bg-[var(--accent)] text-white font-medium' : 'text-[var(--ink-secondary)]',
+                  resolveEffectiveWritingMode(region, typesetPolicy) === m ? 'bg-[var(--accent)] text-white font-medium' : 'text-[var(--ink-secondary)]',
                 )}
               >
                 {label}
@@ -239,7 +235,7 @@ export function RegionInspector(props: RegionInspectorProps) {
                 onClick={() => void patch({ text_align: a })}
                 className={cn(
                   'flex items-center justify-center rounded py-1 cursor-pointer disabled:opacity-50',
-                  region.text_align === a ? 'bg-[var(--accent)] text-white' : 'text-[var(--ink-secondary)]',
+                  resolveEffectiveTextAlign(region, typesetPolicy) === a ? 'bg-[var(--accent)] text-white' : 'text-[var(--ink-secondary)]',
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />

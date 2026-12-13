@@ -44,7 +44,7 @@ pub fn delete_secret(account: &str) -> AppResult<()> {
     }
 }
 
-pub(super) fn read_record(account: &str) -> AppResult<Option<String>> {
+pub(crate) fn read_record(account: &str) -> AppResult<Option<String>> {
     match entry_for(account)?.get_password() {
         Ok(s) => Ok(Some(s)),
         Err(keyring::Error::NoEntry) => Ok(None),

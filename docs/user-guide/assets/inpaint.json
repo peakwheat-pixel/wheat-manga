@@ -1,0 +1,14 @@
+{
+  "id": "lama-manga",
+  "name": "LaMa Manga",
+  "task": "inpaint",
+  "backend": "candle",
+  "arch": "lama_fourier",
+  "files": [
+    {
+      "role": "weights",
+      "path": "lama-manga.safetensors",
+      "sha256": "a790515e9da839b8d89af7d565ceb110d908b7d6fbdb991f2acb2ec7d9b08bdb"
+    }
+  ]
+}

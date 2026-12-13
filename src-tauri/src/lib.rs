@@ -10,20 +10,13 @@ pub mod security;
 pub mod state;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_audit_round3;
-#[cfg(test)]
-mod tests_audit_round4;
-#[cfg(test)]
-mod tests_phase1_2_audit;
-#[cfg(test)]
-mod tests_phase2;
-#[cfg(test)]
-mod tests_phase2_fixes;
-#[cfg(test)]
-mod tests_phase3_audit;
-#[cfg(test)]
-mod tests_phase3_workbench;
+#[cfg(test)] mod tests_audit_round3;
+#[cfg(test)] mod tests_audit_round4;
+#[cfg(test)] mod tests_phase1_2_audit;
+#[cfg(test)] mod tests_phase2;
+#[cfg(test)] mod tests_phase2_fixes;
+#[cfg(test)] mod tests_phase3_audit;
+#[cfg(test)] mod tests_phase3_workbench;
 #[cfg(test)]
 mod tests_final_audit;
 #[cfg(test)]
@@ -211,6 +204,12 @@ pub fn run() {
             commands::settings::get_settings_map,
             commands::settings::set_setting_value,
             commands::settings::list_prompt_templates,
+            commands::vision::translation_preference,
+            commands::vision::test_vision,
+            commands::vision::cancel_vision_test,
+            commands::vision::revoke_images,
+            commands::assistance::translation_assist,
+            commands::assistance::apply_suggestions,
             commands::settings::list_providers,
             commands::settings::save_provider,
             commands::settings::delete_provider,
@@ -256,6 +255,7 @@ pub fn run() {
             commands::workbench::create_issue_marker,
             commands::workbench::update_issue_marker,
             commands::workbench::delete_issue_marker,
+            commands::upscale_route::preview_upscaler,
             commands::export::begin_export_session,
             commands::export::set_export_page_text,
             commands::export::append_export_page,

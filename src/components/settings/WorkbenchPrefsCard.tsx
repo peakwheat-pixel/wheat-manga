@@ -1,3 +1,7 @@
+import { useState } from 'react';
+import { DEFAULT_WORKBENCH_PREFS, parseWorkbenchPrefs } from '@/lib/workbenchPrefs';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
 
@@ -7,12 +11,16 @@ interface WorkbenchPrefsCardProps {
 }
 
 export function WorkbenchPrefsCard({ settingsMap, onSetSetting }: WorkbenchPrefsCardProps) {
-  const viewMode = settingsMap['workbench.default_view_mode'] === 'raw' ? 'raw' : 'clean';
-  const rawCmp = settingsMap['workbench.default_compare_mode'];
-  const compareMode = rawCmp === 'side_by_side' || rawCmp === 'top_bottom' ? rawCmp : 'single';
-  const showText = settingsMap['workbench.default_show_text'] === undefined ? true : Boolean(settingsMap['workbench.default_show_text']);
-  const showBoxes = settingsMap['workbench.default_show_boxes'] === undefined ? true : Boolean(settingsMap['workbench.default_show_boxes']);
-  const showIssues = settingsMap['workbench.default_show_issues'] === undefined ? true : Boolean(settingsMap['workbench.default_show_issues']);
+  const { viewMode, compareMode, showText, showBoxes, showIssues } = parseWorkbenchPrefs(settingsMap);
+  const [reset, setReset] = useState(false);
+  const defaults = DEFAULT_WORKBENCH_PREFS;
+  const changes = [
+    ['workbench.default_view_mode', viewMode, defaults.viewMode],
+    ['workbench.default_compare_mode', compareMode, defaults.compareMode],
+    ['workbench.default_show_text', showText, defaults.showText],
+    ['workbench.default_show_boxes', showBoxes, defaults.showBoxes],
+    ['workbench.default_show_issues', showIssues, defaults.showIssues],
+  ] as const;
 
   return (
     <Card className="p-5 space-y-3">
@@ -26,7 +34,7 @@ export function WorkbenchPrefsCard({ settingsMap, onSetSetting }: WorkbenchPrefs
       <div className="grid gap-4 md:grid-cols-2">
         <div>
           <label className="block text-xs font-medium text-[var(--ink-secondary)]">默认画布底图</label>
-          <Select className="mt-1.5 w-full" value={viewMode} onChange={(e) => void onSetSetting('workbench.default_view_mode', e.target.value)}>
+          <Select aria-label="默认画布底图" className="mt-1.5 w-full" value={viewMode} onChange={(e) => void onSetSetting('workbench.default_view_mode', e.target.value)}>
             <option value="clean">擦除图（默认，未擦除自动回退原图）</option>
             <option value="raw">原图</option>
           </Select>
@@ -34,7 +42,7 @@ export function WorkbenchPrefsCard({ settingsMap, onSetSetting }: WorkbenchPrefs
 
         <div>
           <label className="block text-xs font-medium text-[var(--ink-secondary)]">默认对照模式</label>
-          <Select className="mt-1.5 w-full" value={compareMode} onChange={(e) => void onSetSetting('workbench.default_compare_mode', e.target.value)}>
+          <Select aria-label="默认对照模式" className="mt-1.5 w-full" value={compareMode} onChange={(e) => void onSetSetting('workbench.default_compare_mode', e.target.value)}>
             <option value="single">单画布</option>
             <option value="side_by_side">左右对照（原图 / 译图同步缩放）</option>
             <option value="top_bottom">上下对照</option>
@@ -56,6 +64,13 @@ export function WorkbenchPrefsCard({ settingsMap, onSetSetting }: WorkbenchPrefs
           默认显示问题打点
         </label>
       </div>
+      <Button variant="outline" size="sm" disabled={changes.every(([, value, target]) => value === target)}
+        onClick={() => setReset(true)}>恢复画布默认值</Button>
+      <ConfirmDialog open={reset} title="恢复画布默认值？" description="恢复为单画布、擦除图，并显示译文、气泡框和问题打点。不会修改书籍内容。"
+        confirmLabel="恢复" onCancel={() => setReset(false)} onConfirm={() => {
+          setReset(false);
+          for (const [key, value, target] of changes) if (value !== target) void onSetSetting(key, target);
+        }} />
     </Card>
   );
 }

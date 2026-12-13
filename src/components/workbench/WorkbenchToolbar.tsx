@@ -1,3 +1,5 @@
+import { TranslationModeSelect, summary } from './TranslationModeSelect';
+import { unavailable, type TranslationMode } from '@/lib/translation';
 import {
   BookmarkPlus,
   BookText,
@@ -30,9 +32,9 @@ interface WorkbenchToolbarProps {
   providers: ProviderConfig[];
   templateId: string;
   providerId: string;
-  highQuality: boolean;
-  savingQuality: boolean;
-  onQualityChange: (enabled: boolean) => void;
+  assistance: React.ReactNode;
+  savingMode: boolean;
+  onModeChange: (mode: TranslationMode) => void;
   pipelineMode: PipelineMode;
   pageRangeText: string;
   pageRangeError: string | null;
@@ -95,7 +97,7 @@ const MODE_LABELS: { value: PipelineMode; label: string }[] = [
 export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
   const {
     title, isQuickWorkspace = false, progressText, progressBoard, pages, vramStatus, templates, providers,
-    templateId, providerId, highQuality, savingQuality, onQualityChange, pipelineMode, pageRangeText, pageRangeError,
+    templateId, providerId, assistance, savingMode, onModeChange, pipelineMode, pageRangeText, pageRangeError,
     hasActivePage, pageIndex, pageCount, regionCount, pageLocked, running, toolMode,
     brushRadiusNorm, canUndo, canRedo, selectedCount, selectionHasLock, onToolModeChange, onBrushRadiusChange,
     onUndo, onRedo, onMergeSelected, onTogglePageLock, onPrevPage, onNextPage,
@@ -106,6 +108,9 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
     onPromoteQuick, onResetQuick, leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight,
   } = props;
 
+  const provider = providers.find(p => p.provider_id === providerId);
+  const noTranslation = ['inpaint', 'detect', 'retypeset'].includes(pipelineMode);
+  const blocked = !noTranslation && (!provider || !!unavailable(provider));
   const showBasaltHint = !running && isBasaltProvider(providerId, providers) && pipelineMode === 'full';
   const resident = Boolean(vramStatus && (vramStatus.visual_loaded || vramStatus.local_llm_origins.length > 0));
   const vramTooltip = resident && vramStatus
@@ -135,21 +140,20 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           <p className={cn('truncate text-[11px]', pageRangeError ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]')}>
             {pageRangeError ?? progressText ?? 'Ctrl+Enter 保存跳下框 · PageUp/Down 翻页 · 列表右键可单页运行'}
           </p>
+          <p className="break-all text-[11px] text-[var(--ink-secondary)]" role="status">
+            {noTranslation ? '当前运行模式不涉及翻译' : provider ? summary(provider) : '请选择翻译模型'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
-          <Select className="h-7 max-w-36 text-xs" value={templateId} onChange={(e) => onTemplateChange(e.target.value)} aria-label="翻译模板">
+          <Select className="h-7 max-w-44 text-xs" disabled={running || savingMode} value={providerId} onChange={(e) => onProviderChange(e.target.value)} aria-label="翻译模型" title={provider?.model}>
+            {providers.map((p) => <option key={p.provider_id} value={p.provider_id}>{p.name} · {p.model}</option>)}
+          </Select>
+          <Select className="h-7 max-w-36 text-xs" disabled={running || savingMode} value={templateId} onChange={(e) => onTemplateChange(e.target.value)} aria-label="翻译模板">
             {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </Select>
-          <Select className="h-7 max-w-44 text-xs" value={providerId} onChange={(e) => onProviderChange(e.target.value)} aria-label="翻译供应商">
-            {providers.map((p) => <option key={p.provider_id} value={p.provider_id}>{p.name}</option>)}
-          </Select>
-          <Select className="h-7 text-xs" aria-label="翻译质量" title="高质量模式会多请求一次校对，耗时和用量可能增加"
-            disabled={running || savingQuality} value={highQuality ? 'high' : 'standard'} onChange={(e) => onQualityChange(e.target.value === 'high')}>
-            <option value="standard">普通翻译</option>
-            <option value="high">高质量翻译</option>
-          </Select>
-          <Select className="h-7 max-w-36 text-xs" disabled={running} value={pipelineMode} onChange={(e) => onPipelineModeChange(e.target.value as PipelineMode)} aria-label="流水线模式">
+          {provider && <TranslationModeSelect provider={provider} disabled={running || savingMode || noTranslation} onChange={onModeChange} />}
+          <Select className="h-7 max-w-36 text-xs" disabled={running} value={pipelineMode} onChange={(e) => onPipelineModeChange(e.target.value as PipelineMode)} aria-label="运行模式">
             {MODE_LABELS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
           </Select>
           <Input
@@ -161,19 +165,20 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             title={pageRangeError ?? '留空整卷增量；如 1-5, 8 仅跑指定页'}
           />
 
-          <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" disabled={running || savingQuality || !!pageRangeError} onClick={onRunBook}>
+          <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" disabled={running || savingMode || blocked || !!pageRangeError} onClick={onRunBook}>
             <Play className="h-3 w-3" />
             {pageRangeText.trim() ? '运行指定页' : '整卷运行'}
           </Button>
           {hasActivePage && (
-            <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" disabled={running || savingQuality} onClick={onRunPage}>
+            <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" disabled={running || savingMode || blocked} onClick={onRunPage}>
               当前页
             </Button>
           )}
-          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running || savingQuality} onClick={onRetryFailed} title="仅重跑未完成分支或失败页">
+          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running || savingMode} onClick={onRetryFailed} title="仅重跑未完成分支或失败页">
             <RotateCcw className="h-3 w-3" />
             重跑失败
           </Button>
+          {assistance}
           {running && (
             <Button size="sm" variant="danger" className="h-7 px-2 text-xs" onClick={onCancel}>
               <Square className="h-3 w-3" />

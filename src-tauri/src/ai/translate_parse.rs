@@ -8,11 +8,11 @@ use crate::ai::translate_repair::{
 };
 use crate::error::{AppError, AppResult};
 
-/// 解析失败日志里保留的响应预览长度（字符）；完整长度另记为 `cleaned_len`
-const LOG_PREVIEW_CHARS: usize = 200;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ParsedTranslation {
+    pub review_error: Option<String>,
+    pub review_missing: Vec<usize>,
     pub translations: HashMap<String, String>,
     pub missing_indices: Vec<usize>,
 }
@@ -21,7 +21,11 @@ fn value_to_trimmed_string(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => {
             let t = s.trim();
-            (!t.is_empty()).then(|| t.to_string())
+            let lower = t.to_lowercase();
+            let invalid = ["<think", "</think", "data:image/", "<analysis>", "【待人工校对】", "```"]
+                .iter().any(|marker| lower.contains(marker));
+            (!invalid && !matches!(lower.as_str(), "" | "null" | "undefined" | "翻译失败" | "..." | "[error]" | "[未翻译]" | "无法翻译"))
+                .then(|| t.to_string())
         }
         Value::Number(n) => Some(n.to_string()),
         // 布尔只可能是模型答非所问（true / false 不是译文），按缺失处理，交给后续修复链
@@ -30,6 +34,7 @@ fn value_to_trimmed_string(v: &Value) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 pub fn parse_translation_json(
     raw: &str,
     bubbles: &[TranslateBubbleInput],
@@ -44,10 +49,29 @@ pub fn parse_translation_json(
     Ok(parsed.translations)
 }
 
+fn read_object(s: &str) -> serde_json::Result<HashMap<String, Value>> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = HashMap<String, Value>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("object") }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value,M::Error> {
+            let mut out = HashMap::new();
+            while let Some((k,v)) = map.next_entry::<String,Value>()? {
+                out.entry(k).and_modify(|old| *old=Value::Null).or_insert(v);
+            }
+            Ok(out)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(s);
+    let out = serde::Deserializer::deserialize_map(&mut de, Entries)?;
+    de.end()?;
+    Ok(out)
+}
+
 fn try_parse_object_str(candidate: &str) -> Option<HashMap<String, Value>> {
-    serde_json::from_str::<HashMap<String, Value>>(candidate)
+    read_object(candidate)
         .ok()
-        .or_else(|| serde_json::from_str::<HashMap<String, Value>>(&strip_trailing_commas(candidate)).ok())
+        .or_else(|| read_object(&strip_trailing_commas(candidate)).ok())
 }
 
 fn try_parse_array_to_map(
@@ -93,7 +117,7 @@ fn try_parse_numbered_lines(
             if let Ok(idx) = idx_str.parse::<usize>() {
                 let clean_val = val.trim_start_matches([':', '：', ' ']).trim();
                 if valid_indices.contains(&idx) && !clean_val.is_empty() {
-                    map.insert(idx.to_string(), Value::String(clean_val.to_string()));
+                    map.entry(idx.to_string()).and_modify(|v| *v=Value::Null).or_insert(Value::String(clean_val.to_string()));
                 }
             }
         }
@@ -107,10 +131,10 @@ fn parse_with_fallbacks(
     cleaned: &str,
     bubbles: &[TranslateBubbleInput],
 ) -> AppResult<HashMap<String, Value>> {
-    if let Ok(map) = serde_json::from_str::<HashMap<String, Value>>(cleaned) {
+    if let Ok(map) = read_object(cleaned) {
         return Ok(map);
     }
-    if let Ok(map) = serde_json::from_str::<HashMap<String, Value>>(&strip_trailing_commas(cleaned)) {
+    if let Ok(map) = read_object(&strip_trailing_commas(cleaned)) {
         crate::logging::log_info("translate_parse", "fallback_ok", "通过去除 JSON 尾逗号成功恢复翻译响应");
         return Ok(map);
     }
@@ -149,7 +173,6 @@ fn parse_with_fallbacks(
         json!({
             "expected_bubbles": bubbles.len(),
             "raw_len": raw.chars().count(),
-            "cleaned_preview": cleaned.chars().take(LOG_PREVIEW_CHARS).collect::<String>(),
             "cleaned_len": cleaned.chars().count(),
         }),
     );
@@ -163,6 +186,10 @@ pub fn parse_translation_json_detailed(
     let no_think = strip_think_blocks(raw);
     let cleaned = strip_json_fence(&no_think);
     let map = parse_with_fallbacks(raw, &no_think, cleaned, bubbles)?;
+    let extras = map.keys().filter(|k| !bubbles.iter().any(|b|b.index.to_string()==**k)).count();
+    if extras>0 {
+        crate::logging::log_info("translate_parse","unexpected_indices",&format!("忽略了 {extras} 个无关编号"));
+    }
     let mut out = HashMap::new();
     let mut missing_indices = Vec::new();
     let mut matched = 0usize;
@@ -192,10 +219,10 @@ pub fn parse_translation_json_detailed(
         crate::logging::log_info(
             "translate_parse",
             "partial_missing",
-            &format!("模型漏翻 {} 个气泡（序号: {}），已保留原文回退", missing_indices.len(), miss_str.join(",")),
+            &format!("模型漏翻 {} 个气泡（序号: {}），未写入对应译文", missing_indices.len(), miss_str.join(",")),
         );
     }
-    Ok(ParsedTranslation { translations: out, missing_indices })
+    Ok(ParsedTranslation { translations: out, missing_indices, ..Default::default() })
 }
 
 pub(crate) fn strip_think_blocks(raw: &str) -> String {

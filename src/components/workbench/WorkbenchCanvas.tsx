@@ -158,7 +158,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             showBoxes={showBoxes}
             showIssues={showIssues}
             zoomPct={zoomPct}
-            fontSizeOffset={typesetPolicy.fontSizeOffset}
+            fontSizeOffset={typesetPolicy.autoFontSize ? typesetPolicy.fontSizeOffset : null}
             boxPaddingPx={typesetPolicy.boxPaddingPx}
             running={running}
             onViewModeChange={onViewModeChange}

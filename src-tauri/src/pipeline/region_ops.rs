@@ -6,12 +6,11 @@ use crate::ai::engine_hub::EngineHub;
 use crate::ai::glossary::filter_confirmed_glossary;
 use crate::ai::registry::ModelPluginInfo;
 use crate::ai::traits::{DetectedRegion, InpaintStrategy};
-use crate::ai::translate::{translate_page_bubbles, LlmEndpointConfig, TranslateBubbleInput};
+use crate::ai::translate::{LlmEndpointConfig};
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_pipeline::RegionItem;
 use crate::db::repo_regions::{
     get_region, list_page_regions, update_page_clean_path_only, update_page_inpaint_done,
-    update_region_translation,
 };
 use crate::db::{repo_glossary, repo_settings, DbManager};
 use crate::error::{AppError, AppResult};
@@ -37,6 +36,11 @@ pub(crate) fn match_rle_to_saved_regions(
 }
 
 pub fn resolve_llm_config(db: &DbManager, provider_id: Option<&str>) -> AppResult<LlmEndpointConfig> {
+    resolve_endpoint(db, provider_id, false)
+}
+
+pub fn resolve_endpoint(db: &DbManager, provider_id: Option<&str>, probe: bool) -> AppResult<LlmEndpointConfig> {
+    use crate::ai::translation_mode::{TranslationMode, Capability};
     let settings = repo_settings::get_all_settings(db)?;
     let target_id = provider_id
         .map(str::to_string)
@@ -59,18 +63,26 @@ pub fn resolve_llm_config(db: &DbManager, provider_id: Option<&str>) -> AppResul
         .unwrap_or(120)
         .clamp(15, 600);
     let vlm_enabled = found.get("vlm_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mode: TranslationMode = if probe { TranslationMode::Text } else {
+        if found["mode"].is_null(){
+            TranslationMode::legacy(settings.get("translation.high_quality").and_then(|v| v.as_bool()).unwrap_or(false))
+        } else {
+            serde_json::from_value(found["mode"].clone()).map_err(|_|AppError::Validation("翻译方式无效，请重新选择并保存".into()))?
+        }
+    };
+    let capability: Capability = serde_json::from_value(found["capability"].clone()).unwrap_or_default();
+    mode.validate(capability, vlm_enabled)?;
     let disable_thinking = crate::ai::translate::resolve_disable_thinking(
         found.get("disable_thinking").and_then(|v| v.as_bool()),
         &base_url,
     );
-    let api_key = crate::security::endpoint::provider(&target_id, &base_url, vlm_enabled)?;
+    let api_key = crate::security::endpoint::provider(&target_id, &base_url, mode.vision())?;
     Ok(LlmEndpointConfig {
         base_url,
         model: found.get("model").and_then(|v| v.as_str()).unwrap_or("qwen3.5:9b").to_string(),
         api_key,
-        vlm_enabled,
+        mode, provider_id: Some(target_id),
         disable_thinking,
-        review_translation: settings.get("translation.high_quality").and_then(|v| v.as_bool()).unwrap_or(false),
         timeout_secs,
     })
 }
@@ -117,6 +129,7 @@ pub fn resolve_template(db: &DbManager, template_id: Option<&str>) -> AppResult<
         if let Some(found) = list.iter().find(|t| t.id == tid) {
             return Ok(found.clone());
         }
+        return Err(AppError::Validation("所选翻译模板已不存在，请重新选择".into()));
     }
     list.into_iter().next().ok_or_else(|| AppError::NotFound("未找到可用 Prompt 模板".to_string()))
 }
@@ -232,7 +245,7 @@ pub async fn retranslate_single_region(
     let tid = template_id.map(str::to_string);
     let pid_arg = provider_id.map(str::to_string);
     let db_r = db.clone();
-    let (mut target, cfg, template, glossary) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+    let (mut target, cfg, template, glossary, book_id) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let target = get_region(&db_r, &rid)?
             .ok_or_else(|| AppError::NotFound("未找到目标气泡".to_string()))?;
         if target.translation_locked {
@@ -249,7 +262,7 @@ pub async fn retranslate_single_region(
         let cfg = resolve_llm_config(&db_r, pid_arg.as_deref())?;
         let template = resolve_template(&db_r, tid.as_deref())?;
         let raw_glossary = repo_glossary::list_glossary_terms(&db_r, Some(&book_id))?;
-        Ok((target, cfg, template, filter_confirmed_glossary(&raw_glossary)))
+        Ok((target, cfg, template, filter_confirmed_glossary(&raw_glossary), book_id))
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -264,8 +277,16 @@ pub async fn retranslate_single_region(
     }
 
     let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;
-    let input = vec![TranslateBubbleInput { id: target.id.clone(), index: 0, source_text: target.source_text.clone() }];
-    let parsed = translate_page_bubbles(&client, &cfg, &template, &glossary, &[], &input, None).await?;
+    use super::translation_job::{self,Job,Action};
+    let ctx=translation_job::context(db,&book_id,&target.page_id,Some(&target.id)).await?;
+    let image=if cfg.mode.vision(){Some(translation_job::read_image(db,&target.page_id).await?)}else{None};
+    let job=Job{db,client:&client,cfg:&cfg,template:&template,glossary:&glossary,image:image.as_ref(),action:Action::Single};
+    let index = super::retry::load(db, &target.page_id).await?.iter().position(|r| r.id == target.id)
+        .ok_or_else(|| AppError::NotFound("目标气泡已不存在".into()))?;
+    let parsed=job.run(&[&target],&[index],&ctx).await?;
+    if !parsed.review_missing.is_empty() {
+        return Err(AppError::Validation(format!("校对未完成，已保留初稿。{}",parsed.review_error.unwrap_or_default())));
+    }
     let translated = parsed
         .translations
         .get(&target.id)
@@ -274,11 +295,5 @@ pub async fn retranslate_single_region(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Validation("模型未返回该气泡的有效译文，已保留原译文".to_string()))?;
 
-    let db_w = db.clone();
-    let tid_w = target.id;
-    let out_txt = translated.clone();
-    tokio::task::spawn_blocking(move || update_region_translation(&db_w, tid_w, out_txt, true))
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))??;
     Ok(translated)
 }

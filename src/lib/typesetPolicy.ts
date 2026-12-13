@@ -1,3 +1,4 @@
+import { resolveEffectiveTextColor, resolveEffectiveWritingMode, resolveEffectiveTextAlign, resolveEffectiveBlockAlign } from './typesetBox.ts';
 import { customFontCssFamily, findMatchingCustomFont, resolveRegionFontFamily } from './fontFamily.ts';
 import type { FontItem, RegionItem } from './types.ts';
 
@@ -193,20 +194,23 @@ export function resolveEffectiveStroke(
   }
   const scale = Math.max(0.85, Math.min(2.0, Math.min(pageW, pageH) / 1200));
   const width = Math.min(8, Math.max(1.2, Number((policy.defaultStrokeWidth * scale).toFixed(2))));
-  const baseColor = region.stroke_color || policy.defaultStrokeColor || '#ffffff';
-  const textLuma = hexLuma(region.text_color || '#000000');
+  const baseColor = policy.defaultStrokeColor || '#ffffff';
+  const textLuma = hexLuma(resolveEffectiveTextColor(region, policy));
   const strokeLuma = hexLuma(baseColor);
   const color = textLuma > 195 && strokeLuma > 180 ? '#000000' : baseColor;
   return { color, width };
 }
 
-export function shouldAutoFitFontSize(
-  region: Pick<RegionItem, 'font_size' | 'manual_edited' | 'region_locked' | 'translation_locked'>,
-  policy: TypesetPolicy,
-): boolean {
-  if (region.font_size == null) return true;
-  if (region.manual_edited || region.region_locked || region.translation_locked) return false;
-  return policy.autoFontSize;
+type FontRegion = Pick<RegionItem, 'font_size' | 'manual_edited' | 'region_locked' | 'translation_locked'>;
+
+/** null 表示自动适配。保留已精修或锁定区域自身的字号选择（包括自动）。 */
+export function effectiveFontSize(region: FontRegion, policy: TypesetPolicy): number | null {
+  if (region.manual_edited || region.region_locked || region.translation_locked) return region.font_size;
+  return policy.autoFontSize ? null : policy.defaultFontSize;
+}
+
+export function shouldAutoFitFontSize(region: FontRegion, policy: TypesetPolicy): boolean {
+  return effectiveFontSize(region, policy) == null;
 }
 
 /** 计算旧书未精修气泡进入精修面板时的等效草稿样式，确保首次编辑不发生字号骤缩或白边消失 */
@@ -225,14 +229,14 @@ export function resolveEffectiveRegionDraftDefaults(
       lineHeight: region.line_height || 1.25,
     };
   }
-  const fontSize = shouldAutoFitFontSize(region, policy) ? null : region.font_size;
+  const fontSize = effectiveFontSize(region, policy);
   const strokeWidth =
     region.stroke_width === 0 && policy.defaultStrokeEnabled && policy.defaultStrokeWidth > 0
       ? policy.defaultStrokeWidth
       : region.stroke_width;
-  const baseStrokeColor = region.stroke_color || policy.defaultStrokeColor || '#ffffff';
+  const baseStrokeColor = (region.stroke_width > 0 && region.stroke_color) || policy.defaultStrokeColor || '#ffffff';
   const strokeColor =
-    strokeWidth > 0 && region.stroke_width === 0 && hexLuma(region.text_color || '#000000') > 195 && hexLuma(baseStrokeColor) > 180
+    strokeWidth > 0 && region.stroke_width === 0 && hexLuma(resolveEffectiveTextColor(region, policy)) > 195 && hexLuma(baseStrokeColor) > 180
       ? '#000000'
       : baseStrokeColor;
   const lineHeight =
@@ -249,3 +253,24 @@ export {
   resolveEffectiveTextColor,
   resolveEffectiveWritingMode,
 } from './typesetBox.ts';
+
+// 首次编辑会将 manual_edited 置真。先把当前可见样式作为该次编辑的基线。
+export function firstEditStyle(region: RegionItem, policy: TypesetPolicy): Partial<RegionItem> {
+  if (region.manual_edited) return {};
+  const draft = resolveEffectiveRegionDraftDefaults(region, policy);
+  let style = region.style_json;
+  try {
+    const data = JSON.parse(style || '{}');
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      style = JSON.stringify({ ...data, block_align: resolveEffectiveBlockAlign(region, policy) });
+    }
+  } catch { /* 不覆盖无法解析的旧元数据 */ }
+  return {
+    font_size: draft.fontSize, line_height: draft.lineHeight,
+    stroke_color: draft.strokeColor, stroke_width: draft.strokeWidth,
+    text_color: resolveEffectiveTextColor(region, policy),
+    writing_mode: resolveEffectiveWritingMode(region, policy),
+    text_align: resolveEffectiveTextAlign(region, policy),
+    style_json: style,
+  };
+}

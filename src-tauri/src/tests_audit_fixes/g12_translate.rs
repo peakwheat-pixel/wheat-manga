@@ -139,9 +139,9 @@ fn glossary_sampling_respects_char_budget() {
     assert_eq!(cut[0].chars().count(), MAX_SAMPLE_CHARS);
 }
 
-/// 解析失败日志里的响应预览只保留开头 200 个字符并另记完整长度：再长的畸形响应也不会把日志撑大
+/// 不记录任何响应片段，仅保留长度
 #[test]
-fn parse_failure_log_keeps_only_short_response_preview() {
+fn parse_failure_log_keeps_only_response_length() {
     let _lock = crate::tests::LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let logs = LogDirGuard::new("fix-d1-preview");
     let tail = "尾部标记丁_MANGA_TAIL";
@@ -154,9 +154,8 @@ fn parse_failure_log_keeps_only_short_response_preview() {
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .find(|r| r["stage"] == "parse_json_failed")
         .unwrap_or_else(|| panic!("errors.jsonl 中应有 parse_json_failed 记录: {jsonl}"));
-    let preview = row["context"]["cleaned_preview"].as_str().expect("cleaned_preview 应是字符串");
-    assert_eq!(preview.chars().count(), 200, "预览只保留 200 个字符");
-    assert_eq!(preview, malformed.chars().take(200).collect::<String>(), "预览是响应开头的 200 个字符");
+    assert!(row["context"].get("cleaned_preview").is_none());
+    assert!(!jsonl.contains("乱乱"));
     assert_eq!(row["context"]["cleaned_len"], json!(malformed.chars().count()));
     assert!(!jsonl.contains(tail), "第 200 个字符之后的内容不进日志");
 }

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { changeTranslation, type TranslationMode } from '@/lib/translation';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { readPreferences, savePreference } from '@/components/settings/settingWrites';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { api } from '@/lib/tauri';
-import { DEFAULT_TYPESET_POLICY, parseTypesetPolicy, type TypesetPolicy } from '@/lib/typesetPolicy';
+import { parseTypesetPolicy } from '@/lib/typesetPolicy';
 import {
   DEFAULT_WORKBENCH_PREFS,
   isBasaltProvider,
@@ -11,16 +13,17 @@ import {
 } from '@/lib/workbenchPrefs';
 import type { FontItem, PipelineMode, PromptTemplateItem, ProviderConfig, WorkbenchToolMode } from '@/lib/types';
 
-function persistPref(key: string, val: unknown) {
-  void api.setSettingValue(key, val).catch(() => undefined);
-}
-
 /** 工作台静态配置加载、Basalt 自动切错峰模式、设置联动与全局画布偏好记忆 */
 export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: string) => void) {
+  const persistPref = useCallback((key: string, val: unknown) => {
+    void savePreference(key, val).catch((err) => onNotify('error', `偏好仅本次有效，保存失败（${key}） ${String(err)}`));
+  }, [onNotify]);
   const [fonts, setFonts] = useState<FontItem[]>([]);
   const [settingsMap, setSettingsMap] = useState<Record<string, unknown>>({});
-  const [savingTranslationQuality, setSavingTranslationQuality] = useState(false);
-  const [typesetPolicy, setTypesetPolicy] = useState<TypesetPolicy>(DEFAULT_TYPESET_POLICY);
+  const [savingMode, setSavingMode] = useState(false);
+  const typesetPolicy = useMemo(() => parseTypesetPolicy(settingsMap), [settingsMap]);
+  const offset = useRef(0);
+  const canvas = useRef({ ...DEFAULT_WORKBENCH_PREFS });
   const [templates, setTemplates] = useState<PromptTemplateItem[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [templateId, setTemplateId] = useState('');
@@ -36,14 +39,18 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
   const [showIssues, setShowIssuesState] = useState(DEFAULT_WORKBENCH_PREFS.showIssues);
 
   useEffect(() => {
-    Promise.all([api.listPromptTemplates(), api.listProviders(), api.getSettingsMap(), api.listFonts()])
+    Promise.all([api.listPromptTemplates(), api.listProviders(), readPreferences(), api.listFonts().catch((err) => {
+      onNotify('error', `字体列表加载失败，使用系统回退字体。${String(err)}`);
+      return [] as FontItem[];
+    })])
       .then(([ts, ps, settings, fontList]) => {
         setTemplates(ts);
         setProviders(ps);
         setFonts(fontList);
         setSettingsMap(settings);
-        setTypesetPolicy(parseTypesetPolicy(settings));
+        offset.current = parseTypesetPolicy(settings).fontSizeOffset;
         const prefs = parseWorkbenchPrefs(settings);
+        canvas.current = prefs;
         setViewModeState(prefs.viewMode);
         setCompareModeState(prefs.compareMode);
         setShowTextState(prefs.showText);
@@ -56,7 +63,8 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
         const matchedTpl = ts.find((t) => t.id === savedTplId) ?? ts[0];
         if (matchedTpl) setTemplateId(matchedTpl.id);
         const activeId = String(settings['translation.active_provider_id'] ?? '');
-        const matched = ps.find((p) => p.provider_id === activeId) ?? ps[0];
+        const matched = ps.find((p) => p.provider_id === (activeId || 'ollama-local'));
+        if (!matched) onNotify('error', '默认供应商不可用，请在翻译设置中重新选择。');
         if (matched) {
           setProviderId(matched.provider_id);
           if (isBasaltProvider(matched.provider_id, ps)) {
@@ -69,110 +77,86 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
 
   const updateSetting = useCallback(
     (key: string, value: unknown) => {
-      setSettingsMap((prev) => {
-        const nextMap = { ...prev, [key]: value };
-        setTypesetPolicy(parseTypesetPolicy(nextMap));
-        return nextMap;
-      });
-      void api.setSettingValue(key, value).catch((err) => onNotify('error', String(err)));
+      if (key === 'typeset.font_size_offset') offset.current = Number(value);
+      setSettingsMap((prev) => ({ ...prev, [key]: value }));
+      persistPref(key, value);
     },
-    [onNotify],
+    [persistPref],
   );
 
-  const setHighQuality = async (enabled: boolean) => {
-    setSavingTranslationQuality(true);
+  const setTranslationMode = async (mode: TranslationMode) => {
+    const p = providers.find(item => item.provider_id === providerId);
+    if (!p) return;
+    setSavingMode(true);
     try {
-      await api.setSettingValue('translation.high_quality', enabled);
-      setSettingsMap((prev) => ({ ...prev, 'translation.high_quality': enabled }));
+      await changeTranslation(p, { mode }, setProviders);
     } catch (err) {
       onNotify('error', String(err));
     } finally {
-      setSavingTranslationQuality(false);
+      setSavingMode(false);
     }
   };
 
-  const handleTemplateChange = useCallback((nextId: string) => {
-    setTemplateId(nextId);
-    persistPref('translation.active_template_id', nextId);
-  }, []);
-
-  const handleProviderChange = useCallback(
-    (nextId: string) => {
-      setProviderId(nextId);
-      persistPref('translation.active_provider_id', nextId);
-      setPipelineMode((cur) => resolveModeForProviderChange(cur, nextId, providers));
-    },
-    [providers],
-  );
+  const select = async (key: string, next: string, apply: () => void) => {
+    setSavingMode(true);
+    try { await savePreference(key, next); apply(); }
+    catch (e) { onNotify('error', String(e)); }
+    finally { setSavingMode(false); }
+  };
+  const handleTemplateChange = (id: string) => select('translation.active_template_id', id, () => setTemplateId(id));
+  const handleProviderChange = (id: string) => select('translation.active_provider_id', id, () => {
+    setProviderId(id);
+    setPipelineMode(cur => resolveModeForProviderChange(cur, id, providers));
+  });
 
   const setViewMode = useCallback((next: 'raw' | 'clean' | ((cur: 'raw' | 'clean') => 'raw' | 'clean')) => {
-    setViewModeState((cur) => {
-      const val = typeof next === 'function' ? next(cur) : next;
-      persistPref('workbench.default_view_mode', val);
-      return val;
-    });
-  }, []);
+    const val = typeof next === 'function' ? next(canvas.current.viewMode) : next;
+    canvas.current.viewMode = val;
+    setViewModeState(val);
+    persistPref('workbench.default_view_mode', val);
+  }, [persistPref]);
 
   const setCompareMode = useCallback((mode: WorkbenchCompareMode) => {
     setCompareModeState(mode);
     persistPref('workbench.default_compare_mode', mode);
-  }, []);
+  }, [persistPref]);
+
 
   const toggleShowText = useCallback(() => {
-    setShowTextState((cur) => {
-      const next = !cur;
-      persistPref('workbench.default_show_text', next);
-      return next;
-    });
-  }, []);
+    const next = !canvas.current.showText;
+    canvas.current.showText = next;
+    setShowTextState(next);
+    persistPref('workbench.default_show_text', next);
+  }, [persistPref]);
 
   const toggleShowBoxes = useCallback(() => {
-    setShowBoxesState((cur) => {
-      const next = !cur;
-      persistPref('workbench.default_show_boxes', next);
-      return next;
-    });
-  }, []);
+    const next = !canvas.current.showBoxes;
+    canvas.current.showBoxes = next;
+    setShowBoxesState(next);
+    persistPref('workbench.default_show_boxes', next);
+  }, [persistPref]);
 
   const toggleShowIssues = useCallback(() => {
-    setShowIssuesState((cur) => {
-      const next = !cur;
-      persistPref('workbench.default_show_issues', next);
-      return next;
-    });
-  }, []);
+    const next = !canvas.current.showIssues;
+    canvas.current.showIssues = next;
+    setShowIssuesState(next);
+    persistPref('workbench.default_show_issues', next);
+  }, [persistPref]);
 
   const setFontSizeOffset = useCallback((val: number) => {
     const next = Math.max(-20, Math.min(20, Math.round(val)));
-    setTypesetPolicy((cur) => {
-      if (next === cur.fontSizeOffset) return cur;
-      return { ...cur, fontSizeOffset: next };
-    });
-    setSettingsMap((prev) => ({ ...prev, 'typeset.font_size_offset': next }));
-    persistPref('typeset.font_size_offset', next);
-  }, []);
+    if (next !== offset.current) updateSetting('typeset.font_size_offset', next);
+  }, [updateSetting]);
 
   const stepFontSizeOffset = useCallback((delta: number) => {
-    setTypesetPolicy((cur) => {
-      const next = Math.max(-20, Math.min(20, Math.round(cur.fontSizeOffset + delta)));
-      if (next === cur.fontSizeOffset) return cur;
-      setSettingsMap((prev) => ({ ...prev, 'typeset.font_size_offset': next }));
-      persistPref('typeset.font_size_offset', next);
-      return { ...cur, fontSizeOffset: next };
-    });
-  }, []);
+    setFontSizeOffset(offset.current + delta);
+  }, [setFontSizeOffset]);
 
   const resetFontSizeOffset = useCallback(() => setFontSizeOffset(0), [setFontSizeOffset]);
 
   const setBoxPaddingPx = useCallback((val: number) => {
-    const next = Math.max(-40, Math.min(80, Math.round(val)));
-    setTypesetPolicy((cur) => {
-      if (next === cur.boxPaddingPx) return cur;
-      return { ...cur, boxPaddingPx: next };
-    });
-    setSettingsMap((prev) => ({ ...prev, 'typeset.box_padding_px': next }));
-    persistPref('typeset.box_padding_px', next);
-  }, []);
+    updateSetting('typeset.box_padding_px', Math.max(-40, Math.min(80, Math.round(val))));
+  }, [updateSetting]);
 
   const resetBoxPaddingPx = useCallback(() => setBoxPaddingPx(0), [setBoxPaddingPx]);
 
@@ -181,7 +165,7 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
     pageRangeText, brushRadiusNorm, toolMode, viewMode, compareMode, showText, showBoxes, showIssues,
     setTemplateId: handleTemplateChange, handleProviderChange, setPipelineMode, setPageRangeText, setBrushRadiusNorm,
     setToolMode, setViewMode, setCompareMode, toggleShowText, toggleShowBoxes, toggleShowIssues,
-    updateSetting, setHighQuality, savingTranslationQuality, setFontSizeOffset, stepFontSizeOffset, resetFontSizeOffset,
+    updateSetting, setTranslationMode, savingMode, setFontSizeOffset, stepFontSizeOffset, resetFontSizeOffset,
     setBoxPaddingPx, resetBoxPaddingPx,
   };
 }

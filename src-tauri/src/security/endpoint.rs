@@ -102,7 +102,7 @@ pub fn describe_reqwest_error(err: &reqwest::Error, base_url: &str, secrets: &[&
         };
     }
     if lower.contains("reset") || lower.contains("closed") || lower.contains("eof") || lower.contains("broken pipe") {
-        return format!("与 {origin} 的连接被服务端中断（若开启了 VLM 看图而模型未加载视觉权重，请关闭看图或检查显存）[{chain}]");
+        return format!("与 {origin} 的连接被服务端中断（若使用图文翻译而模型未加载视觉权重，请改用文字或检查显存）[{chain}]");
     }
     if err.is_connect() {
         return if loopback {
@@ -153,10 +153,20 @@ fn authorize(record: Option<&str>, url: &str, vlm: bool, allow_unbound: bool) ->
     Ok((!token.is_empty()).then(|| token.to_owned()))
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_APPROVAL: std::sync::Arc<std::sync::atomic::AtomicBool>;
+}
+
 pub fn provider(id: &str, url: &str, vlm: bool) -> AppResult<Option<String>> {
     let builtin = matches!((id, canonical(url)?.trim_end_matches('/')),
         ("ollama-local", "http://127.0.0.1:11434/v1") |
         ("sakura-local", "http://127.0.0.1:8080/v1"));
+    #[cfg(test)]
+    if let Ok(approved)=TEST_APPROVAL.try_with(|flag|flag.load(std::sync::atomic::Ordering::Relaxed)) {
+        let record=format!("{}\n{}\n",binding(url)?,u8::from(approved));
+        return authorize(Some(&record),url,vlm,false);
+    }
     let record = credentials::read_record(&credentials::provider_account(id))?;
     authorize(record.as_deref(), url, vlm, builtin)
 }

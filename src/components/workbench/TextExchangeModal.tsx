@@ -164,6 +164,7 @@ export function TextExchangeModal({
 
   return (
     <dialog
+      data-help-topic="p09"
       ref={dlgRef}
       aria-labelledby={titleId}
       onCancel={(e) => { if (busy) e.preventDefault(); }}

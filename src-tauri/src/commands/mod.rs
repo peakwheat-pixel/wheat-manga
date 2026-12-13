@@ -8,3 +8,8 @@ pub mod registry_snapshot;
 pub mod settings;
 pub mod settings_validation;
 pub mod workbench;
+pub mod upscale_route;
+pub mod plugin_auth;
+pub(crate) mod provider_store;
+pub mod vision;
+pub mod assistance;

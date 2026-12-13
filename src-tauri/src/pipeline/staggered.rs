@@ -74,9 +74,7 @@ where
 {
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let pid_r = params.provider_id.map(str::to_string);
-    let has_override = translation_override.is_some();
-    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold, stored_url) =
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
@@ -86,8 +84,7 @@ where
             let act = resolve_active_models(&db_r);
             let dil_off = resolve_mask_dilate_offset(&db_r);
             let det_conf = resolve_detector_conf_threshold(&db_r);
-            let url = (!has_override).then(|| resolve_llm_config(&db_r, pid_r.as_deref()).ok().map(|c| c.base_url)).flatten();
-            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf, url))
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -99,18 +96,15 @@ where
         params.page_indices,
         None,
     );
-    let effective_url = match translation_override {
-        Some(TranslationSource::Resolved(llm, _)) => Some(llm.base_url.as_str()),
-        _ => stored_url.as_deref(),
+    let snapshot;
+    let translation = if let Some(source)=translation_override {source} else {
+        snapshot=(resolve_llm_config(db,params.provider_id)?,super::region_ops::resolve_template(db,params.template_id)?);
+        TranslationSource::Resolved(&snapshot.0,&snapshot.1)
     };
-    let client = match effective_url {
-        Some(url) => crate::security::endpoint::client_for_url(url)?,
-        None => crate::security::endpoint::client()?,
+    let client = match translation {
+        TranslationSource::Resolved(llm,_)=>crate::security::endpoint::client_for_url(&llm.base_url)?,
+        TranslationSource::Stored{..}=>crate::security::endpoint::client()?,
     };
-    let translation = translation_override.unwrap_or(TranslationSource::Stored {
-        provider_id: params.provider_id,
-        template_id: params.template_id,
-    });
     let cfg = PageRunConfig {
         book: &book,
         registry,
@@ -141,8 +135,7 @@ where
                 || (p.translate_status == "done" && !matches!(p.inpaint_status.as_str(), "done" | "skipped")))
     };
     let is_translate_resume = |p: &PageItem| {
-        incremental
-            && !p.clean_file_missing
+        !p.clean_file_missing
             && p.inpaint_status == "done"
             && p.translate_status != "done"
             && matches!(p.status.as_str(), "inpainted" | "failed")
@@ -246,7 +239,7 @@ where
                     .map_err(|e| AppError::Channel(e.to_string()))?;
             }
             let ctx_slice: Vec<_> = window.iter().cloned().collect();
-            let tr_cfg = PageRunConfig { only_branch: Some(OnlyBranch::Translate), ..cfg };
+            let tr_cfg = PageRunConfig { only_branch: Some(OnlyBranch::Translate), retry_only_failed_branch: is_translate_resume(page) || cfg.retry_only_failed_branch, ..cfg };
             ran_any_translate = true;
             let run_page = cancel_scope::with_cancel_flag(Some(cancel_flag.clone()), run_page_streaming(db, page, &ctx_slice, &tr_cfg, params.book_id, t_idx + 1, t_total, &mut emit));
             match run_page.await {
@@ -290,5 +283,5 @@ where
         mode: Some("staggered".to_string()),
         ..Default::default()
     });
-    Ok(PipelineRunSummary { book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })
+    Ok(PipelineRunSummary { translation: Default::default(), book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })
 }

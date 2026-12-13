@@ -49,7 +49,7 @@ fn translate_and_capture(vlm_enabled: bool, page_image: Option<&RgbImage>) -> (S
         }
     });
     let cfg = LlmEndpointConfig {
-        base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled, disable_thinking: false, review_translation: false, timeout_secs: 15,
+        base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, mode: if vlm_enabled { crate::ai::translation_mode::TranslationMode::Vision } else { Default::default() }, provider_id: None, disable_thinking: false, timeout_secs: 15,
     };
     let tpl = PromptTemplateItem {
         id: "t".into(), name: "t".into(), category: "ja_casual".into(), system_prompt: "s".into(), user_prompt: "u".into(),
@@ -59,7 +59,13 @@ fn translate_and_capture(vlm_enabled: bool, page_image: Option<&RgbImage>) -> (S
         &reqwest::Client::new(), &cfg, &tpl, &[], &[],
         &[TranslateBubbleInput { id: "r".into(), index: 0, source_text: "こんにちは".into() }],
         page_image,
-    )).unwrap();
+    ));
+    if vlm_enabled && page_image.is_none() {
+        assert!(parsed.unwrap_err().to_string().contains("缺少预览图"));
+        assert!(rx.try_recv().is_err());
+        return (String::new(), String::new());
+    }
+    let parsed=parsed.unwrap();
     let request = String::from_utf8(rx.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
     (parsed.translations["r"].clone(), request.split("\r\n\r\n").nth(1).unwrap().to_string())
 }
@@ -94,9 +100,8 @@ fn test_r6_vlm_preview_image_sent_only_when_enabled_and_downscaled() {
     // 开关关闭：即使有页面图像也只发文本
     let (_, body) = translate_and_capture(false, Some(&page));
     assert_text_only(&body, "开关关闭");
-    // 开关开启但调用方未提供页面图像（单框重译路径）：只发文本
-    let (_, body) = translate_and_capture(true, None);
-    assert_text_only(&body, "无页面图像");
+    // 图文模式无预览图时禁止发起请求。
+    assert!(translate_and_capture(true, None).1.is_empty());
 }
 
 /// 内置预设的看图纠错默认值：本地回环端点开启，云端端点关闭

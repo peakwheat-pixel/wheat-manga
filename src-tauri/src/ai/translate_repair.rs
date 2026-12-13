@@ -175,11 +175,9 @@ pub(crate) fn try_parse_loose_kv_object(
     }
     let inner = &text[open + 1..close];
     let valid: HashSet<usize> = bubbles.iter().map(|b| b.index).collect();
-    let mut seen = HashSet::new();
     let mut anchors = Vec::new();
 
     if let Some(first) = parse_anchor_at(inner, 0, 0, &valid) {
-        seen.insert(first.key_idx);
         anchors.push(first);
     }
     for (idx, b) in inner.bytes().enumerate() {
@@ -191,9 +189,7 @@ pub(crate) fn try_parse_loose_kv_object(
             continue;
         }
         if let Some(next) = parse_anchor_at(inner, idx + 1, idx, &valid) {
-            if seen.insert(next.key_idx) {
-                anchors.push(next);
-            }
+            anchors.push(next);
         }
     }
     if anchors.is_empty() {
@@ -211,7 +207,8 @@ pub(crate) fn try_parse_loose_kv_object(
             raw_seg = raw_seg.trim_end_matches(',').trim_end();
         }
         let val_inner = raw_seg.strip_suffix('"')?;
-        out.insert(anchors[i].key_idx.to_string(), Value::String(decode_loose_json_string(val_inner)));
+        out.entry(anchors[i].key_idx.to_string()).and_modify(|v| *v = Value::Null)
+            .or_insert_with(|| Value::String(decode_loose_json_string(val_inner)));
     }
     (!out.is_empty()).then_some(out)
 }

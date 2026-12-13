@@ -154,14 +154,15 @@ fn test_translate_parse_fallbacks_and_error_logging() {
     assert_eq!(r4["id-0"], "编号零");
     assert_eq!(r4["id-1"], "编号一");
 
-    // 5. 彻底畸形文本返回原错误并在 errors.jsonl 记录 cleaned_preview（截到 200 字符；raw_preview 键已去掉）
+    // 5. 畸形响应只记录长度，不能写入原文或图片
     let malformed = "这段输出完全无法作为翻译结果解析 !!!";
     let err = parse_translation_json(malformed, &bubbles).unwrap_err();
     assert!(err.to_string().contains("解析翻译 JSON 失败（响应非合法键值对象）"));
     let logs = read_recent_error_logs(&guard.dir, 10).unwrap();
     assert!(logs.contains("translate_parse"));
     assert!(logs.contains("parse_json_failed"));
-    assert!(logs.contains(malformed));
+    assert!(!logs.contains(malformed));
+    assert!(logs.contains("cleaned_len"));
 
     // 6. 实机第 34 页真实文本回归：译文内部含未转义英文双引号
     let p34 = r#"{"0": ""死人之王"一旦有与自己渊源颇深的人靠近", "1": "力量就会随之增强", "2": "成为不死之身的那家伙虽然肉体不灭", "3": "但灵魂……不，是大脑却在逐年退化", "4": "近年来几乎已是废人状态", "5": "不过这究竟是出于防卫本能", "6": "还是某种执念", "7": "那卡桑先生几次来到大陆的时候……", "8": "啊啊……デッドメイル异常活性化，我一个人根本无法靠近那家伙", "9": "一旦了解自己的人都靠近时", "10": "它的意识就会觉醒，取回全盛时期的实力", "11": "32"}"#;

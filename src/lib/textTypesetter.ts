@@ -12,7 +12,7 @@ import {
   resolveEffectiveTextAlign,
   resolveEffectiveTextColor,
   resolveEffectiveWritingMode,
-  shouldAutoFitFontSize,
+  effectiveFontSize,
   type TypesetPolicy,
 } from './typesetPolicy';
 import type { FontItem, PdfTextRun, RegionItem } from './types';
@@ -143,16 +143,10 @@ export function drawRegionTextOnCanvas(
 
   const fam = resolveEffectiveFontFamily(r, fonts, policy);
   const boldPrefix = policy.autoBold ? '700 ' : '';
-  const fs = shouldAutoFitFontSize(r, policy)
+  const fixedSize = effectiveFontSize(r, policy);
+  const fs = fixedSize == null
     ? computeAutoFontSize(ctx, r, pageW, pageH, fam, policy).fontSize
-    : Math.max(
-        8,
-        Math.min(
-          180,
-          (r.font_size ?? policy.defaultFontSize ?? Math.max(14, Math.min(pageW, pageH) * 0.022)) +
-            (r.manual_edited ? 0 : policy.fontSizeOffset),
-        ),
-      );
+    : fixedSize;
 
   const effectiveLh =
     !r.manual_edited && Math.abs((r.line_height || 1.25) - 1.25) < 1e-3
@@ -170,7 +164,7 @@ export function drawRegionTextOnCanvas(
   const lineStep = fs * effectiveLh;
   const letterPx = fs * (r.letter_spacing || 0);
   const { color: strokeCol, width: strokeW } = resolveEffectiveStroke(r, policy, pageW, pageH);
-  const extraPad = Math.max(0, policy.fontSizeOffset * 0.5);
+  const extraPad = fixedSize == null ? Math.max(0, policy.fontSizeOffset * 0.5) : 0;
   const clipPad = strokeW + 3 + extraPad;
   const clipMinX = -bw / 2 - clipPad;
   const clipMaxX = bw / 2 + clipPad;

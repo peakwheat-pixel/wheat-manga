@@ -1,6 +1,8 @@
+import { isLoopbackUrl } from './providerDraft';
 import { useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { validateProviderDraft } from '@/components/settings/providerDraft';
 import type { ProviderConfig, SaveProviderInput } from '@/lib/types';
 
 interface ProviderAddFormProps {
@@ -78,7 +80,8 @@ export function ProviderAddForm({
   });
 
   const existingIds = new Set(existingProviders.map((p) => p.provider_id));
-  const duplicate = existingIds.has(form.provider_id.trim());
+  const validation = validateProviderDraft(form, existingIds);
+  const [saving, setSaving] = useState(false);
 
   const applyPreset = (preset: (typeof PROVIDER_PRESETS)[number]) => {
     let candidateId: string = preset.id;
@@ -95,23 +98,29 @@ export function ProviderAddForm({
       model: preset.model,
       vlm_enabled: preset.vlm_enabled,
       disable_thinking: preset.disable_thinking,
+      api_key: '',
+      launch_command: '',
     }));
   };
 
   const handleCreate = async () => {
-    const pid = form.provider_id.trim();
-    if (duplicate || !pid || !form.name.trim()) return;
-    const ok = await onSaveProvider({
-      provider_id: pid,
-      name: form.name.trim(),
-      base_url: form.base_url.trim(),
-      model: form.model.trim(),
-      vlm_enabled: form.vlm_enabled,
-      disable_thinking: form.disable_thinking,
-      api_key: form.api_key.trim() ? form.api_key : null,
-      launch_command: form.launch_command.trim() ? form.launch_command.trim() : null,
-    });
-    if (ok) onCancel();
+    if (validation || saving) return;
+    setSaving(true);
+    try {
+      const ok = await onSaveProvider({
+        provider_id: form.provider_id.trim(),
+        name: form.name.trim(),
+        base_url: form.base_url.trim(),
+        model: form.model.trim(),
+        vlm_enabled: form.vlm_enabled,
+        disable_thinking: form.disable_thinking,
+        api_key: form.api_key.trim() ? form.api_key : null,
+        launch_command: form.launch_command.trim() ? form.launch_command.trim() : null,
+      });
+      if (ok) onCancel();
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -126,17 +135,17 @@ export function ProviderAddForm({
       </div>
 
       <div className="grid gap-2 md:grid-cols-2">
-        <Input value={form.provider_id} onChange={(e) => setForm((s) => ({ ...s, provider_id: e.target.value }))} placeholder="唯一标识 (如 deepseek-v3)" />
+        <Input value={form.provider_id} onChange={(e) => setForm((s) => ({ ...s, provider_id: e.target.value }))} placeholder="唯一标识 (如 deepseek-v3)" aria-label="供应商标识" />
         <Input value={form.name} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} placeholder="显示名称 (如 DeepSeek 云端)" />
       </div>
       <div className="grid gap-2 md:grid-cols-3">
-        <Input value={form.base_url} onChange={(e) => setForm((s) => ({ ...s, base_url: e.target.value }))} placeholder="Base URL" />
+        <Input value={form.base_url} onChange={(e) => setForm((s) => ({ ...s, base_url: e.target.value, vlm_enabled: false, api_key: '', launch_command: '' }))} placeholder="Base URL" aria-label="接口地址" />
         <Input value={form.model} onChange={(e) => setForm((s) => ({ ...s, model: e.target.value }))} placeholder="模型名" />
         <Input type="password" value={form.api_key} onChange={(e) => setForm((s) => ({ ...s, api_key: e.target.value }))} placeholder="API Key (可选)" />
       </div>
       <div className="space-y-1">
         <Input
-          value={form.launch_command}
+          disabled={!isLoopbackUrl(form.base_url)} value={form.launch_command}
           onChange={(e) => setForm((s) => ({ ...s, launch_command: e.target.value }))}
           placeholder="启动命令（可选，如 C:\path\basalt.exe serve --port 8080）"
         />
@@ -149,7 +158,7 @@ export function ProviderAddForm({
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={vlmSendNote}>
             <input type="checkbox" checked={form.vlm_enabled} onChange={(e) => setForm((s) => ({ ...s, vlm_enabled: e.target.checked }))} />
-            启用 VLM 看图纠错
+            允许发送漫画预览图
           </label>
           <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={THINKING_NOTE}>
             <input type="checkbox" checked={form.disable_thinking} onChange={(e) => setForm((s) => ({ ...s, disable_thinking: e.target.checked }))} />
@@ -158,10 +167,12 @@ export function ProviderAddForm({
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="ghost" onClick={onCancel}>取消</Button>
-          {duplicate && <span role="alert" className="text-xs text-[var(--danger)]">标识已存在，请改用新标识。</span>}
-          <Button size="sm" disabled={duplicate} variant="primary" onClick={() => void handleCreate()}>添加并保存</Button>
+          <Button size="sm" disabled={Boolean(validation) || saving} variant="primary" onClick={() => void handleCreate()}>{saving ? '保存中…' : '添加并保存'}</Button>
         </div>
       </div>
+      <p role={validation ? 'alert' : 'status'} className={`text-xs ${validation ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'}`}>
+        {validation ?? '更改接口地址后，看图权限会关闭。请核对接收端点，再手动允许发送漫画预览图。'}
+      </p>
     </div>
   );
 }

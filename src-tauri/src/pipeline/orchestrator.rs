@@ -101,7 +101,7 @@ pub(crate) fn seed_window_from_preceding(
     };
     for prev in all_pages[pos.saturating_sub(3)..pos].iter() {
         if let Ok(regs) = list_page_regions(db, &prev.id) {
-            let lines: Vec<String> = regs.into_iter().map(|r| r.source_text).filter(|s| !s.is_empty()).collect();
+            let lines: Vec<String> = regs.iter().filter_map(super::translation_job::reference).collect();
             if !lines.is_empty() {
                 win.push_back(TranslatePageContext {
                     page_label: format!("第 {} 页", prev.page_index + 1),
@@ -126,10 +126,12 @@ pub async fn run_book_pages(
             app, db, hub, registry, cancel_flag, params,
         ).await;
     }
+    let snapshot = if matches!(params.only_branch,Some(OnlyBranch::Inpaint|OnlyBranch::Detect|OnlyBranch::Retypeset|OnlyBranch::VisualOnly)) {
+        None
+    } else { Some((resolve_llm_config(db,params.provider_id)?,resolve_template(db,params.template_id)?)) };
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let pid_r = params.provider_id.map(str::to_string);
-    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold, base_url_opt) =
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
@@ -139,8 +141,7 @@ pub async fn run_book_pages(
             let act = resolve_active_models(&db_r);
             let dil_off = resolve_mask_dilate_offset(&db_r);
             let det_conf = resolve_detector_conf_threshold(&db_r);
-            let base_url = resolve_llm_config(&db_r, pid_r.as_deref()).ok().map(|c| c.base_url);
-            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf, base_url))
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -151,7 +152,7 @@ pub async fn run_book_pages(
         params.page_indices,
         params.only_branch,
     );
-    let client = match base_url_opt.as_deref() {
+    let client = match snapshot.as_ref().map(|(c,_)|c.base_url.as_str()) {
         Some(url) => crate::security::endpoint::client_for_url(url)?,
         None => crate::security::endpoint::client()?,
     };
@@ -162,7 +163,7 @@ pub async fn run_book_pages(
         registry,
         hub,
         client: &client,
-        translation: TranslationSource::Stored { provider_id: params.provider_id, template_id: params.template_id },
+        translation: snapshot.as_ref().map(|(l,t)|TranslationSource::Resolved(l,t)).unwrap_or(TranslationSource::Stored { provider_id: params.provider_id, template_id: params.template_id }),
         glossary: &glossary,
         strategy,
         mask_dilate_offset,
@@ -220,7 +221,9 @@ pub async fn run_book_pages(
         } else {
             cfg.only_branch
         };
-        let page_cfg = PageRunConfig { only_branch: page_branch, ..cfg };
+        let auto_resume = page_branch.is_none()
+            && matches!(page.status.as_str(),"inpainted"|"failed"|"ocr_done") && !matches!(page.error_stage.as_deref(),Some("detect"|"ocr"));
+        let page_cfg = PageRunConfig { only_branch: page_branch, retry_only_failed_branch: auto_resume || params.retry_failed_only, ..cfg };
         if !matches!(page_branch, Some(OnlyBranch::Detect | OnlyBranch::Inpaint | OnlyBranch::VisualOnly | OnlyBranch::Retypeset)) {
             ran_any_translate = true;
         }
@@ -291,5 +294,5 @@ pub async fn run_book_pages(
         ..Default::default()
     });
 
-    Ok(PipelineRunSummary { book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })
+    Ok(PipelineRunSummary { translation: Default::default(), book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })
 }

@@ -96,7 +96,7 @@ fn mock_translation_ok(rt: &tokio::runtime::Runtime) -> LlmEndpointConfig {
             let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await;
         }
     });
-    LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, vlm_enabled: false, disable_thinking: false, review_translation: false, timeout_secs: 15 }
+    LlmEndpointConfig { base_url: format!("http://{addr}/v1"), model: "m".into(), api_key: None, mode: Default::default(), provider_id: None, disable_thinking: false, timeout_secs: 15 }
 }
 
 fn template() -> PromptTemplateItem {
@@ -267,7 +267,7 @@ fn test_r7_manual_box_pending_flag_follows_translation_need() {
     rt.block_on(run_single_page(&db2, &p2, &[], &config(&book2, &reg, &hub, &cli, &llm, &tpl, false))).expect("整页应成功");
     let rows = list_page_regions(&db2, &p2.id).unwrap();
     assert_eq!(rows[0].translated_text, "手写译文", "已有译文不被覆盖");
-    assert_eq!(rows[1].translated_text, "你好", "译文为空的手工框照常翻译");
+    assert_eq!(rows[1].translated_text, "世界", "手工框使用全页稳定编号 1");
     assert!(rows.iter().all(|r| r.source_text == "原文" && !r.style_json.contains("pending") && !r.style_json.contains("ocr_failed")),
         "{:?}", rows.iter().map(|r| &r.style_json).collect::<Vec<_>>());
     assert_eq!(page(&db2, &book2.id).status, "done");

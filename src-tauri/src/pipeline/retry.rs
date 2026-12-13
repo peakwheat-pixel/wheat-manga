@@ -4,17 +4,17 @@ use std::sync::Arc;
 use crate::db::{models_pipeline::RegionItem, DbManager};
 use crate::error::{AppError, AppResult};
 
-pub(super) fn flag(r: &RegionItem, key: &str) -> bool {
+pub(crate) fn flag(r: &RegionItem, key: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(&r.style_json)
         .ok().and_then(|v| v.get(key)?.as_bool()).unwrap_or(false)
 }
 
-pub(super) fn marked(regions: &[RegionItem], key: &str) -> HashSet<String> {
+pub(crate) fn marked(regions: &[RegionItem], key: &str) -> HashSet<String> {
     regions.iter().filter(|r| flag(r, key)).map(|r| r.id.clone()).collect()
 }
 
 // 发起工作前先记录待处理 ID，成功后才清除。进程中断或模型整批报错仍能精准恢复。
-pub(super) async fn set_flags(
+pub(crate) async fn set_flags(
     db: &Arc<DbManager>, ids: Vec<String>, keys: &'static [&'static str], pending: bool,
 ) -> AppResult<()> {
     if ids.is_empty() { return Ok(()); }
@@ -35,7 +35,7 @@ pub(super) async fn set_flags(
     })).await.map_err(|e| AppError::Channel(e.to_string()))?
 }
 
-pub(super) async fn save_mask_rles(
+pub(crate) async fn save_mask_rles(
     db: &Arc<DbManager>,
     rle_map: &HashMap<String, Vec<u8>>,
 ) -> AppResult<()> {
@@ -60,7 +60,7 @@ pub(super) async fn save_mask_rles(
     })).await.map_err(|e| AppError::Channel(e.to_string()))?
 }
 
-pub(super) async fn load(db: &Arc<DbManager>, page_id: &str) -> AppResult<Vec<RegionItem>> {
+pub(crate) async fn load(db: &Arc<DbManager>, page_id: &str) -> AppResult<Vec<RegionItem>> {
     let db = db.clone();
     let id = page_id.to_owned();
     tokio::task::spawn_blocking(move || crate::db::repo_regions::list_page_regions(&db, &id))

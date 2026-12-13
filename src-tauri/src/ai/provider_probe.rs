@@ -8,7 +8,7 @@ use crate::ai::http_plugin::read_bounded_bytes;
 use crate::ai::translate::LlmEndpointConfig;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::pipeline::region_ops::resolve_llm_config;
+use crate::pipeline::region_ops::resolve_endpoint;
 use crate::security::credentials::safe_http_error_summary;
 
 /// 解析供应商 `/models` 响应：优先匹配 OpenAI `data[].id`，兼容 Ollama `models[].name` / `models[].id`
@@ -44,7 +44,7 @@ pub fn parse_provider_models_json(raw: &str) -> AppResult<Vec<String>> {
 async fn load_provider_cfg(db: &Arc<DbManager>, provider_id: &str) -> AppResult<LlmEndpointConfig> {
     let db_r = db.clone();
     let pid = provider_id.to_string();
-    tokio::task::spawn_blocking(move || resolve_llm_config(&db_r, Some(&pid)))
+    tokio::task::spawn_blocking(move || resolve_endpoint(&db_r, Some(&pid), true))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))?
 }

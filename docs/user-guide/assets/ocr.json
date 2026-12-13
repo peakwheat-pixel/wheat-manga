@@ -1,0 +1,24 @@
+{
+  "id": "hayai-v2.5-onnx",
+  "name": "Hayai v2.5",
+  "task": "ocr",
+  "backend": "ort",
+  "arch": "hayai_v2_5",
+  "files": [
+    {
+      "role": "vision",
+      "path": "hayai-ocr-vision.onnx",
+      "sha256": "379ec20e7d5b134e6bd0e7c5cf0a4e705318129bfb710e25e69c6ca027b84021"
+    },
+    {
+      "role": "decoder",
+      "path": "hayai-ocr-decoder.onnx",
+      "sha256": "23342ad16efee65486347b7ac15c98d5f78412eb4c4bee3236d03d8478cb0e20"
+    },
+    {
+      "role": "tokenizer",
+      "path": "hayai-ocr-tokenizer.json",
+      "sha256": "f8a0a909c628a684fe463094614e236a8b1d3609e7770f77e7beafaf1056bf13"
+    }
+  ]
+}

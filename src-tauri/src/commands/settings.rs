@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use crate::ai::translation_mode::TranslationMode;
+
 use tauri::State;
 
 use crate::ai::translate::resolve_disable_thinking;
 use crate::ai::ort_util::probe_runtime_cuda_status;
 use crate::ai::provider_probe::{fetch_provider_model_ids, probe_provider_connection};
-use crate::ai::registry::{scan_models_dir, ModelPluginInfo};
+use crate::ai::registry::scan_models_dir;
 use crate::db::backup;
 use crate::db::models::{
     AppInfo, BackupEntry, FontItem, PromptTemplateItem, ProviderConfig, RestoreBackupResult,
@@ -20,32 +21,10 @@ use crate::state::AppState;
 
 #[allow(unused_imports)]
 pub(crate) use crate::commands::settings_validation::{
-    save_setting_validated, validate_provider_input, validate_setting_key,
+    save_setting_validated, settings_model_supported, validate_provider_input, validate_setting_key,
 };
 
-#[derive(Debug, Serialize, Deserialize)]
-struct StoredProvider {
-    provider_id: String,
-    name: String,
-    base_url: String,
-    model: String,
-    #[serde(default)]
-    vlm_enabled: bool,
-    #[serde(default)]
-    disable_thinking: Option<bool>,
-    /// 本机服务未监听时执行的启动命令；空表示不自动拉起。只有回环地址才会被执行
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    launch_command: Option<String>,
-}
-
-fn read_stored_providers(db: &DbManager) -> AppResult<Vec<StoredProvider>> {
-    let settings = repo_settings::get_all_settings(db)?;
-    let raw = settings
-        .get("translation.providers")
-        .cloned()
-        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-    Ok(serde_json::from_value(raw).unwrap_or_default())
-}
+use super::provider_store::{read_stored_providers,StoredProvider};
 
 fn app_info(db: &DbManager) -> AppInfo {
     let p = db.paths();
@@ -76,15 +55,20 @@ pub async fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
 }
 
 #[tauri::command]
-pub async fn scan_models(state: State<'_, AppState>) -> AppResult<Vec<ModelPluginInfo>> {
+pub async fn scan_models(state: State<'_, AppState>) -> AppResult<Vec<super::plugin_auth::ScannedModel>> {
     let models_dir = state.db.paths().models_dir.clone();
-    let models = tauri::async_runtime::spawn_blocking(move || scan_models_dir(&models_dir))
+    let mut models = tauri::async_runtime::spawn_blocking(move || scan_models_dir(&models_dir))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
-    if let Ok(mut guard) = state.model_registry.write() {
-        *guard = models.clone();
+    // 扫描成功不等于当前 EngineHub 有对应加载器。不要让用户保存必然失败的首选项。
+    for m in &mut models {
+        if m.weights_ready && !settings_model_supported(m) {
+            m.weights_ready = false;
+            m.error = Some("当前版本不支持此架构、后端或插件地址，请检查 model.json".into());
+        }
     }
-    Ok(models)
+    *state.model_registry.write().map_err(|_| AppError::Channel("模型注册表锁异常".into()))? = models.clone();
+    Ok(models.into_iter().map(super::plugin_auth::scanned).collect())
 }
 
 #[tauri::command]
@@ -104,6 +88,17 @@ pub fn get_settings_map(state: State<'_, AppState>) -> AppResult<HashMap<String,
 
 #[tauri::command]
 pub fn set_setting_value(state: State<'_, AppState>, key: String, value: serde_json::Value) -> AppResult<()> {
+    let _guard = if key.starts_with("translation.") {
+        Some(state.try_acquire_lock("保存翻译偏好", "修改翻译偏好")?)
+    } else { None };
+    if let (Some(task), Some(id)) = (key.strip_prefix("model.active."), value.as_str()) {
+        let registry = state.model_registry.read().map_err(|_| AppError::Channel("模型注册表锁异常".into()))?;
+        if !id.is_empty() && !registry.iter().any(|m| {
+            m.id == id && m.task == task && m.weights_ready && settings_model_supported(m)
+        }) {
+            return Err(AppError::Validation("模型不可用，请重新扫描并选择".into()));
+        }
+    }
     save_setting_validated(&state.db, key, value)
 }
 
@@ -114,19 +109,25 @@ pub fn list_prompt_templates(state: State<'_, AppState>) -> AppResult<Vec<Prompt
 
 pub(crate) fn list_providers_from_db(db: &DbManager) -> AppResult<Vec<ProviderConfig>> {
     let stored = read_stored_providers(db)?;
+    let old = TranslationMode::legacy(repo_settings::get_all_settings(db)?.get("translation.high_quality")
+        .and_then(|v| v.as_bool()).unwrap_or(false));
     Ok(stored
         .into_iter()
         .map(|p| {
             let url = endpoint::canonical(&p.base_url).unwrap_or_default();
-            let auth = endpoint::provider(&p.provider_id, &url, p.vlm_enabled);
+            let auth = endpoint::provider(&p.provider_id, &url, false);
+            let allowed = p.vlm_enabled && endpoint::provider(&p.provider_id, &url, true).is_ok();
             let raw_or_url = if url.is_empty() { p.base_url.as_str() } else { url.as_str() };
             let disable_thinking = resolve_disable_thinking(p.disable_thinking, raw_or_url);
             ProviderConfig {
+                mode: p.mode.unwrap_or(old), capability: p.capability,
+                legacy_images: p.mode.is_none() && p.vlm_enabled,
+                local: endpoint::is_loopback_url(&url),
                 provider_id: p.provider_id,
                 name: p.name,
                 base_url: url,
                 model: p.model,
-                vlm_enabled: p.vlm_enabled && auth.is_ok(),
+                vlm_enabled: allowed,
                 disable_thinking,
                 has_secret: auth.ok().flatten().is_some(),
                 launch_command: p.launch_command,
@@ -145,9 +146,14 @@ pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> Ap
     validate_provider_input(&input)?;
     let pid = input.provider_id.trim().to_string();
     let _guard = state.try_acquire_lock("保存供应商", "修改供应商")?;
-    endpoint::save(&credentials::provider_account(&pid), &input.base_url, input.vlm_enabled, input.api_key.as_deref())?;
     let mut stored = read_stored_providers(&state.db)?;
+    let account = credentials::provider_account(&pid);
+    let original = credentials::read_record(&account)?;
+    let prev = stored.iter().find(|s| s.provider_id == pid);
+    let same = prev.filter(|s| s.model == input.model.trim() && endpoint::canonical(&s.base_url).ok() == endpoint::canonical(&input.base_url).ok());
     let entry = StoredProvider {
+        mode: if prev.is_none() { Some(TranslationMode::Text) } else { prev.and_then(|s| s.mode) },
+        capability: same.map(|s| s.capability).unwrap_or_default(),
         provider_id: pid.clone(),
         name: input.name.trim().to_string(),
         base_url: endpoint::canonical(&input.base_url)?,
@@ -166,7 +172,15 @@ pub fn save_provider(state: State<'_, AppState>, input: SaveProviderInput) -> Ap
     } else {
         stored.push(entry);
     }
-    repo_settings::set_setting(&state.db, "translation.providers".to_string(), serde_json::to_value(&stored)?)?;
+    let value = serde_json::to_value(&stored)?;
+    endpoint::save(&account, &input.base_url, input.vlm_enabled, input.api_key.as_deref())?;
+    if let Err(error) = repo_settings::set_setting(&state.db, "translation.providers".to_string(), value) {
+        match original {
+            Some(record) => credentials::set_secret(&account, &record)?,
+            None => credentials::delete_secret(&account)?,
+        }
+        return Err(error);
+    }
     drop(_guard);
     list_providers(state)
 }
@@ -178,8 +192,14 @@ pub(crate) fn delete_provider_record(
     provider_id: &str,
     delete_secret: impl FnOnce(&str) -> AppResult<()>,
 ) -> AppResult<()> {
-    delete_secret(&credentials::provider_account(provider_id))?;
+    let settings = repo_settings::get_all_settings(db)?;
+    let active = settings.get("translation.active_provider_id")
+        .and_then(|v| v.as_str()).unwrap_or("ollama-local");
+    if provider_id == active {
+        return Err(AppError::Validation("请先选择其他默认翻译供应商，再删除此项".into()));
+    }
     let stored = read_stored_providers(db)?;
+    delete_secret(&credentials::provider_account(provider_id))?;
     let next: Vec<_> = stored.into_iter().filter(|p| p.provider_id != provider_id).collect();
     repo_settings::set_setting(db, "translation.providers".to_string(), serde_json::to_value(&next)?)
 }
@@ -193,7 +213,8 @@ pub fn delete_provider(state: State<'_, AppState>, provider_id: String) -> AppRe
 }
 
 #[tauri::command]
-pub fn delete_provider_secret(provider_id: String) -> AppResult<()> {
+pub fn delete_provider_secret(state: State<'_, AppState>, provider_id: String) -> AppResult<()> {
+    let _guard = state.try_acquire_lock("清除供应商凭据", "清除供应商凭据")?;
     let acc = credentials::provider_account(&provider_id);
     credentials::delete_secret(&acc)
 }
@@ -250,4 +271,14 @@ pub fn open_app_subdir(state: State<'_, AppState>, kind: String) -> AppResult<()
         _ => return Err(AppError::Validation("未知目录类型".to_string())),
     };
     reveal::reveal_path(target)
+}
+
+#[cfg(test)]
+#[test]
+fn default_provider_is_protected_before_secret_deletion() {
+    let root = crate::tests::TempDirGuard::new("settings-protect-default");
+    let paths = crate::db::paths::AppPaths::from_root(root.to_path_buf(), false).unwrap();
+    let db = DbManager::open(paths).unwrap();
+    let result = delete_provider_record(&db, "ollama-local", |_| panic!("不得删除默认凭据"));
+    assert!(matches!(result, Err(AppError::Validation(_))));
 }

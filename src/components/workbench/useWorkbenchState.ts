@@ -166,13 +166,12 @@ export function useWorkbenchState(
       if (activePage) void loadRegions(activePage.id);
     },
   );
-
   const runPipeline = async (
-    fn: () => Promise<{ succeeded: number; failed: number; skipped: number }>,
+    fn: () => Promise<Pick<import('@/lib/types').PipelineRunSummary, 'succeeded'|'failed'|'skipped'|'translation'|'canceled'>>,
     modeOverride?: PipelineMode,
     totalGuess?: number,
   ) => {
-    if (!selectedBookId || currentActivity()) return;
+    if (!selectedBookId || currentActivity() || cfg.savingMode) return;
     await flushInspector();
     pipelineStartRef.current = edits.capturePageSnapshot();
     progressCtrl.beginRun(modeOverride ?? cfg.pipelineMode, totalGuess ?? pages.length);
@@ -183,7 +182,10 @@ export function useWorkbenchState(
       pipelineStartRef.current = null;
       await loadBookPages(selectedBookId);
       if (activePage) await loadRegions(activePage.id);
-      onNotify('info', `流水线结束：成功 ${res.succeeded} 页，失败 ${res.failed} 页，跳过 ${res.skipped} 页`);
+      const t = res.translation;
+      const details = t ? [t.mode, t.batches + ' 批', t.requests + ' 次请求', '已校对 ' + t.reviewed + ' 框',
+        '待校对 ' + t.review_pending + ' 框', '跳过锁定 ' + t.locked + ' 框'].filter(Boolean).join(' · ') : '';
+      onNotify(res.failed ? 'error' : 'info', (res.canceled ? '已取消，' : '') + '成功 ' + res.succeeded + ' 页，失败 ' + res.failed + ' 页，跳过 ' + res.skipped + ' 页。' + details);
     } catch (err) { onNotify('error', String(err)); } finally {
       setActivity(null);
       progressCtrl.markStopped();

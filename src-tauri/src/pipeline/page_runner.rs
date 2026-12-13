@@ -7,11 +7,11 @@ use reqwest::Client;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::registry::ModelPluginInfo;
 use crate::ai::traits::InpaintStrategy;
-use crate::ai::translate::{LlmEndpointConfig, TranslateBubbleInput, TranslatePageContext};
+use crate::ai::translate::{LlmEndpointConfig, TranslatePageContext};
 use crate::db::models::{BookSummary, PageItem, PromptTemplateItem};
-use crate::db::models_pipeline::{GlossaryTermItem, RegionItem};
+use crate::db::models_pipeline::GlossaryTermItem;
 use crate::db::repo_regions::{
-    commit_page_translation, mark_page_failed, update_page_inpaint_result,
+    mark_page_failed, update_page_inpaint_result,
     update_page_translate_result, BranchState,
 };
 use crate::db::{repo_regions, DbManager};
@@ -59,7 +59,7 @@ pub async fn run_single_page(
 ) -> AppResult<Vec<String>> {
     if page.page_locked {
         let existing = retry::load(db, &page.id).await?;
-        return Ok(existing.into_iter().map(|r| r.source_text).filter(|s| !s.is_empty()).collect());
+        return Ok(existing.iter().filter_map(super::translation_job::reference).collect());
     }
     if let Some(e) = cancel_scope::check_canceled() {
         return Err(e);
@@ -109,7 +109,7 @@ pub async fn run_single_page(
         && previous.iter().any(|r| retry::flag(r, "inpaint_pending"));
     let resume = cfg.retry_only_failed_branch && (!failed.is_empty() || partial_ocr);
 
-    let regions: Vec<RegionItem>;
+    let regions: Vec<_>;
     let rle_map: HashMap<String, Vec<u8>>;
     let ocr_failed_ids: HashSet<String>;
     let ocr_error_msg: Option<String>;
@@ -151,6 +151,7 @@ pub async fn run_single_page(
         Some(OnlyBranch::Detect | OnlyBranch::Inpaint | OnlyBranch::VisualOnly | OnlyBranch::Retypeset) => false,
         None => need_detect_ocr
             || !pending_trans.is_empty()
+            || regions.iter().any(super::translation_job::pending)
             || has_missing_warn
             || !cfg.retry_only_failed_branch
             || !matches!(BranchState::parse(&page.translate_status), BranchState::Done | BranchState::Skipped),
@@ -169,17 +170,17 @@ pub async fn run_single_page(
         if !run_translate {
             return Ok::<(), AppError>(());
         }
+        super::translation_stats::record(|s|s.locked+=regions.iter().filter(|r|r.translation_locked).count());
         let tr_started = Instant::now();
         report_step("translate", "started", None, Some(&page.id), "文本翻译");
-        let target_regions: Vec<&RegionItem> = regions.iter().filter(|r| {
+        let target_regions: Vec<_> = regions.iter().enumerate().filter(|(_,r)| {
             !ocr_failed_ids.contains(&r.id) && !r.translation_locked && !(sfx_skip && r.is_sfx)
-                && !r.source_text.trim().is_empty() && (!r.manual_edited || r.translated_text.trim().is_empty())
-                && (!cfg.retry_only_failed_branch || r.translated_text.trim().is_empty() || pending_trans.contains(&r.id)
-                    || (pending_trans.is_empty() && has_missing_warn && !r.manual_edited && r.translated_text.trim() == r.source_text.trim()))
+                && !r.source_text.trim().is_empty() && (!r.manual_edited || r.translated_text.trim().is_empty() || super::translation_job::pending(r))
+                && (!cfg.retry_only_failed_branch || r.translated_text.trim().is_empty() || pending_trans.contains(&r.id) || super::translation_job::pending(r)
+                    || (pending_trans.is_empty() && has_missing_warn && !r.manual_edited && r.translated_text.trim()==r.source_text.trim()
+                        && !cfg.glossary.iter().any(|g|g.is_do_not_translate && g.source_term.trim()==r.source_text.trim())))
         }).collect();
-        let to_trans: Vec<TranslateBubbleInput> = target_regions.iter().enumerate()
-            .map(|(idx, r)| TranslateBubbleInput { id: r.id.clone(), index: idx, source_text: r.source_text.clone() }).collect();
-        if to_trans.is_empty() {
+        if target_regions.is_empty() {
             let res = tokio::task::spawn_blocking({
                 let (db_c, pid) = (db.clone(), page.id.clone());
                 move || update_page_translate_result(&db_c, pid, BranchState::Skipped, None)
@@ -187,20 +188,20 @@ pub async fn run_single_page(
             report_step("translate", "skipped", Some(elapsed_ms_since(tr_started)), Some(&page.id), "无可翻译气泡");
             return res;
         }
-        retry::set_flags(db, to_trans.iter().map(|b| b.id.clone()).collect(), &["translation_pending"], true).await?;
-        let result = request_page_translation(db, cfg, &raw_rgb, &target_regions, &to_trans, context_window).await;
+        update_page_translate_result(db,page.id.clone(),BranchState::Pending,None)?;
+        let result = request_page_translation(db, cfg, &raw_rgb, &target_regions, context_window).await;
         match result {
             Ok(parsed) => {
-                let (pairs, missing_cnt) = (parsed.translations.into_iter().collect::<Vec<(String, String)>>(), parsed.missing_indices.len());
+                let missing_cnt=parsed.missing_indices.len();
                 let res = tokio::task::spawn_blocking({
                     let (db_c, pid) = (db.clone(), page.id.clone());
                     move || -> AppResult<()> {
                         if missing_cnt > 0 {
                             let msg = format!("部分气泡漏翻（共 {missing_cnt} 处，可重试补翻）");
-                            commit_page_translation(&db_c, pid, pairs, BranchState::Failed, Some(msg.clone()))?;
+                            update_page_translate_result(&db_c, pid, BranchState::Failed, Some(msg.clone()))?;
                             return Err(AppError::Validation(msg));
                         }
-                        commit_page_translation(&db_c, pid, pairs, BranchState::Done, None)
+                        update_page_translate_result(&db_c, pid, BranchState::Done, None)
                     }
                 }).await.map_err(|e| AppError::Channel(e.to_string()))?;
                 let st = if res.is_ok() { "done" } else { "failed" };
@@ -295,5 +296,5 @@ pub async fn run_single_page(
     report_step("save", "started", None, Some(&page.id), "保存结果");
     let final_regions = retry::load(db, &page.id).await?;
     report_step("save", "done", Some(elapsed_ms_since(save_started)), Some(&page.id), "保存结果完成");
-    Ok(final_regions.into_iter().map(|r| r.source_text).filter(|s| !s.is_empty()).collect())
+    Ok(final_regions.iter().filter_map(super::translation_job::reference).collect())
 }

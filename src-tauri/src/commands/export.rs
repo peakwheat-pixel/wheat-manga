@@ -7,7 +7,7 @@ use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::pipeline::snapshot_registry;
-use crate::db::repo_settings;
+use super::upscale_route;
 use crate::error::{AppError, AppResult};
 use crate::export::quick_file::{
     read_import_text_file as read_text_file_safe, write_safe_file_bytes, MAX_QUICK_EXPORT_BYTES, MAX_TEXT_EXCHANGE_BYTES,
@@ -61,14 +61,7 @@ pub async fn append_export_page(
 
     let use_upscale = state.export_manager.is_upscale_enabled(&session_id)?;
     let registry = if use_upscale { snapshot_registry(&state).await? } else { Vec::new() };
-    let active_upscale = if use_upscale {
-        repo_settings::get_all_settings(&state.db)
-            .ok()
-            .and_then(|m| m.get("model.active.upscale").and_then(|v| v.as_str()).map(str::to_string))
-            .filter(|s| !s.is_empty())
-    } else {
-        None
-    };
+    let expected = if use_upscale { Some(read_header(&request, "x-upscale-route")?) } else { None };
 
     let session = state.export_manager.get_session_entry(&session_id)?;
     let manager = state.export_manager.clone();
@@ -76,8 +69,10 @@ pub async fn append_export_page(
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _session = session;
-        let upscaler = if use_upscale {
-            Some(hub.get_upscaler_with_pref(&registry, active_upscale.as_deref())?)
+        let upscaler = if let Some(expected) = expected {
+            let info = upscale_route::resolve(&db, &registry)?;
+            upscale_route::verify(info, &expected)?;
+            Some(hub.load_upscaler(info)?)
         } else {
             None
         };
@@ -142,7 +137,10 @@ pub fn save_http_plugin_secret(
     model_id: String,
     api_key: String,
     task: Option<String>,
+    expected_endpoint: String,
+    authorize_without_key: bool,
 ) -> AppResult<()> {
+    let _guard = state.try_acquire_lock("保存插件授权", "修改插件授权")?;
     let (id, scoped_task) = validate_plugin_secret_args(&model_id, task.as_deref())?;
     let task = scoped_task.ok_or_else(|| AppError::Validation("请选择插件任务".into()))?;
     let registry = state.model_registry.read().map_err(|_| AppError::Channel("模型注册表锁异常".into()))?;
@@ -150,7 +148,7 @@ pub fn save_http_plugin_secret(
     let endpoint = matches.next().and_then(|m| m.defaults.as_ref()?.get("endpoint")?.as_str())
         .ok_or_else(|| AppError::Validation("未找到 HTTP 插件端点，请重新扫描".into()))?;
     if matches.next().is_some() { return Err(AppError::Validation("插件 ID 重复".into())); }
-    crate::security::endpoint::save(&credentials::http_plugin_account_scoped(&task, &id), endpoint, false, Some(&api_key))
+    super::plugin_auth::save(&task, &id, endpoint, &expected_endpoint, &api_key, authorize_without_key)
 }
 
 #[tauri::command]

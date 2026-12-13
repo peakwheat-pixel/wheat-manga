@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BookOpen, Library, PanelLeftClose, PanelLeftOpen, Settings, Sparkles, X } from 'lucide-react';
 import type { AppInfo, NavTab } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { HelpCenter } from './HelpCenter';
 
 export interface ToastItem {
   id: number;
@@ -139,6 +140,7 @@ export function AppShell({
         </nav>
 
         <div className={cn('mt-auto border-t border-[var(--border)] pt-3 text-xs text-[var(--ink-muted)]', collapsed ? 'text-center' : 'px-2')}>
+          <HelpCenter activeTab={activeTab} collapsed={collapsed} />
           <div>{collapsed ? `v${appInfo?.version ?? '0.1'}` : `版本 v${appInfo?.version ?? '0.1.0'}`}</div>
           {!collapsed && (
             <div className="mt-0.5 truncate" title={appInfo?.data_root}>
