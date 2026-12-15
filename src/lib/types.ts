@@ -27,6 +27,7 @@ export interface ChapterSummary {
   page_count: number;
   done_count: number;
   failed_count: number;
+  awaiting_translation?: number;
   first_page_index: number | null;
   created_at: string;
   updated_at: string;
@@ -35,6 +36,7 @@ export interface ChapterSummary {
 export interface BookSummary {
   id: string;
   title: string;
+  chinese_title?: string;
   source_type: SourceType;
   source_path: string;
   language_hint: LanguageHint;

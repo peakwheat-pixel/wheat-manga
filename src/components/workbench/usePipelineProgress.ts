@@ -73,7 +73,7 @@ export function usePipelineProgress() {
   const doneStepPagesRef = useRef<Map<StepKey, Set<string>>>(new Map());
   const failedStepPagesRef = useRef<Map<StepKey, Set<string>>>(new Map());
   const stepElapsedRef = useRef<Map<StepKey, number>>(new Map());
-  const glossaryFlagRef = useRef<{ active: number; done: number; ms: number }>({ active: 0, done: 0, ms: 0 });
+  const glossaryFlagRef = useRef<{ active: number; done: number; ms: number; failed?: number }>({ active: 0, done: 0, ms: 0 });
   const failuresRef = useRef<FailedPageNote[]>([]);
 
   const beginRun = useCallback((mode: PipelineMode, totalGuess = 0) => {
@@ -115,7 +115,8 @@ export function usePipelineProgress() {
     if (sk && sk in STEP_LABELS) {
       if (sk === 'glossary') {
         if (st === 'started') glossaryFlagRef.current.active = 1;
-        else if (st === 'done' || st === 'skipped') {
+        else if (st === 'failed') glossaryFlagRef.current = { active: 0, done: 0, ms: ev.step_elapsed_ms ?? 0, failed: 1 };
+        else if (st === 'done' || st === 'skipped' || st === 'pending') {
           glossaryFlagRef.current = { active: 0, done: 1, ms: ev.step_elapsed_ms ?? glossaryFlagRef.current.ms };
         }
       } else {
@@ -149,7 +150,7 @@ export function usePipelineProgress() {
     const steps: StepMetrics[] = keys.map((k) => {
       if (k === 'glossary') {
         const g = glossaryFlagRef.current;
-        return { key: k, label: STEP_LABELS[k], completed: g.done, inProgress: g.active, failed: 0, total: 1, elapsedMs: g.ms };
+        return { key: k, label: STEP_LABELS[k], completed: g.done, inProgress: isEnd ? 0 : g.active, failed: g.failed ?? 0, total: 1, elapsedMs: g.ms };
       }
       const completed = doneStepPagesRef.current.get(k)?.size ?? 0;
       const inProgress = isEnd ? 0 : (activeStepPagesRef.current.get(k)?.size ?? 0);
@@ -229,6 +230,9 @@ export function usePipelineProgressFeed(
       (id) => window.clearTimeout(id),
     );
     const unlistenPromise = listen<PipelineProgressEvent>('pipeline:progress', (ev) => {
+      if (ev.payload.step_key === 'glossary') {
+        window.dispatchEvent(new CustomEvent('glossary:progress', { detail: ev.payload }));
+      }
       handlersRef.current.onEvent(ev);
       if (ev.payload.stage === 'finished' || ev.payload.stage === 'canceled') {
         throttle.pushNow(ev.payload.message);

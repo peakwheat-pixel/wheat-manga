@@ -97,7 +97,7 @@ export function TextExchangeModal({
     if (busy || pages.length === 0) return;
     // 对话框与读取都在 Rust 侧完成，文件路径不经过前端
     const picked = await api.pickImportTextFile({
-      title: '选择校对文本（NewManga JSON / LabelPlus TXT）',
+      title: '选择校对文本（wheat-translator JSON / LabelPlus TXT）',
       defaultFileName: '',
       filterName: '校对文本',
       filterExts: ['json', 'txt'],
@@ -188,7 +188,7 @@ export function TextExchangeModal({
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={busy || pages.length === 0} onClick={() => void handleExport('json')}>
               <FileDown className="h-3.5 w-3.5" />
-              导出 NewManga JSON
+              导出 wheat-translator JSON
             </Button>
             <Button size="sm" variant="outline" disabled={busy || pages.length === 0} onClick={() => void handleExport('labelplus')}>
               <FileDown className="h-3.5 w-3.5" />

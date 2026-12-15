@@ -141,14 +141,15 @@ export function WorkbenchPage({
     })().catch((err) => onNotify('error', String(err)));
   };
 
-  const gridColsClass = leftCollapsed && rightCollapsed
-    ? 'lg:grid-cols-[1fr]'
-    : leftCollapsed ? 'lg:grid-cols-[1fr_340px]' : rightCollapsed ? 'lg:grid-cols-[200px_1fr]' : 'lg:grid-cols-[200px_1fr_340px]';
+  const gridColsClass = leftCollapsed && rightCollapsed ? 'grid-cols-1'
+    : leftCollapsed ? 'md:grid-cols-[minmax(0,1fr)_280px] xl:grid-cols-[minmax(0,1fr)_330px] 2xl:grid-cols-[minmax(0,1fr)_380px]'
+    : rightCollapsed ? 'md:grid-cols-[164px_minmax(0,1fr)] xl:grid-cols-[200px_minmax(0,1fr)] 2xl:grid-cols-[224px_minmax(0,1fr)]'
+    : 'md:grid-cols-[164px_minmax(0,1fr)_272px] lg:grid-cols-[184px_minmax(0,1fr)_304px] xl:grid-cols-[200px_minmax(0,1fr)_340px] 2xl:grid-cols-[224px_minmax(0,1fr)_380px]';
 
   return (
     <div className="flex h-full flex-col gap-2">
       <WorkbenchToolbar
-        title={activeBook.title} isQuickWorkspace={activeBook.is_quick_workspace}
+        title={activeBook.title} isQuickWorkspace={activeBook.is_quick_workspace} bookLanguageHint={activeBook.language_hint}
         progressText={st.progressText} progressBoard={st.progressBoard} pages={st.pages} vramStatus={st.vramStatus}
         templates={st.templates} providers={st.providers} templateId={st.templateId} providerId={st.providerId}
         savingMode={st.savingMode} onModeChange={st.setTranslationMode}
@@ -166,7 +167,7 @@ export function WorkbenchPage({
         onMergeSelected={() => void st.handleMergeSelected()} onTogglePageLock={() => void st.handleTogglePageLock()}
         onPrevPage={() => st.stepPage(-1)} onNextPage={() => st.stepPage(1)}
         onPrevRegion={() => void st.stepRegion(-1)} onNextRegion={() => void st.stepRegion(1)}
-        onOpenShortcuts={() => setShortcutsOpen(true)} onTemplateChange={st.setTemplateId} onProviderChange={st.handleProviderChange}
+        onOpenShortcuts={() => setShortcutsOpen(true)} onTemplateChange={st.setTemplateId} onProviderChange={st.handleProviderChange} onApplyBasaltPlan={st.applyBasaltPlanPreset}
         onPipelineModeChange={st.setPipelineMode} onPageRangeChange={st.setPageRangeText}
         onRunBook={() => {
           if (parsedRange.error) { onNotify('error', parsedRange.error); return; }
@@ -180,7 +181,7 @@ export function WorkbenchPage({
         onPromoteQuick={() => setPromoteOpen(true)} onResetQuick={() => setResetConfirmOpen(true)}
       />
 
-      <div className={`grid min-h-0 flex-1 grid-cols-1 gap-2.5 ${gridColsClass}`}>
+      <div className={`grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-2 ${gridColsClass}`}>
         {!leftCollapsed && (
           <WorkbenchPageList
             pages={st.pages} chapters={st.chapters} activePageIdx={st.activePageIdx} running={st.blocked}

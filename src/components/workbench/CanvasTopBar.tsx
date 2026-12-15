@@ -42,8 +42,8 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
   } = props;
 
   return (
-    <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs">
-      <div className="flex flex-wrap items-center gap-1.5">
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs">
+      <div className="flex flex-wrap items-center gap-1">
         {compareMode === 'single' && (
           <div className="flex items-center rounded-md border border-[var(--border)] bg-[var(--bg)] p-0.5">
             {([['clean', '擦除图'], ['raw', '原图']] as const).map(([m, label]) => (
@@ -52,7 +52,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
                 type="button"
                 onClick={() => onViewModeChange(m)}
                 className={cn(
-                  'rounded px-2 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
+                  'rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
                   viewMode === m ? 'bg-[var(--accent)] text-white font-medium' : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]',
                 )}
               >
@@ -65,7 +65,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
         <Button
           size="sm"
           variant="outline"
-          className="h-7 px-2 text-[11px]"
+          className="h-7 px-1.5 text-[11px]"
           onPointerDown={() => onPeekRawChange(true)}
           onPointerUp={() => onPeekRawChange(false)}
           onPointerLeave={() => onPeekRawChange(false)}
@@ -86,7 +86,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
               type="button"
               onClick={() => onCompareModeChange(m)}
               className={cn(
-                'inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
+                'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
                 compareMode === m ? 'bg-[var(--accent)] text-white font-medium' : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]',
               )}
             >
@@ -101,7 +101,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
             type="button"
             onClick={onToggleShowText}
             className={cn(
-              'rounded px-2 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
+              'rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
               showText ? 'bg-[var(--surface-muted)] font-medium text-[var(--ink)]' : 'text-[var(--ink-muted)]',
             )}
           >
@@ -111,7 +111,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
             type="button"
             onClick={onToggleShowBoxes}
             className={cn(
-              'rounded px-2 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
+              'rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
               showBoxes ? 'bg-[var(--surface-muted)] font-medium text-[var(--ink)]' : 'text-[var(--ink-muted)]',
             )}
           >
@@ -121,7 +121,7 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
             type="button"
             onClick={onToggleShowIssues}
             className={cn(
-              'rounded px-2 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
+              'rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap cursor-pointer',
               showIssues ? 'bg-[var(--surface-muted)] font-medium text-[var(--ink)]' : 'text-[var(--ink-muted)]',
             )}
           >
@@ -129,8 +129,10 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
           </button>
         </div>
 
-        <Badge tone="accent">译:{activePage.translate_status}</Badge>
-        <Badge tone="success">擦:{activePage.inpaint_status}</Badge>
+        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+          <Badge tone="accent" className="px-1.5 py-0.5 text-[11px]">译:{activePage.translate_status}</Badge>
+          <Badge tone="success" className="px-1.5 py-0.5 text-[11px]">擦:{activePage.inpaint_status}</Badge>
+        </span>
       </div>
 
       <div className="flex flex-wrap items-center gap-1">

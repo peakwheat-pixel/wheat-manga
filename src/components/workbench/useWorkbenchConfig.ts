@@ -1,4 +1,4 @@
-import { changeTranslation, type TranslationMode } from '@/lib/translation';
+import { changeTranslation, unavailable, type TranslationMode } from '@/lib/translation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { readPreferences, savePreference } from '@/components/settings/settingWrites';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
@@ -8,6 +8,7 @@ import {
   DEFAULT_WORKBENCH_PREFS,
   isBasaltProvider,
   parseWorkbenchPrefs,
+  recommendedTemplateForProvider,
   resolveModeForProviderChange,
   type WorkbenchCompareMode,
 } from '@/lib/workbenchPrefs';
@@ -123,6 +124,30 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
     setPipelineMode(cur => resolveModeForProviderChange(cur, id, providers));
   });
 
+  const applyBasaltPlanPreset = async (id: string) => {
+    setSavingMode(true);
+    try {
+      if (providerId !== id) {
+        await savePreference('translation.active_provider_id', id);
+        setProviderId(id);
+      }
+      setPipelineMode(cur => resolveModeForProviderChange(cur, id, providers));
+      const recTpl = recommendedTemplateForProvider(id);
+      if (recTpl && templates.some((t) => t.id === recTpl) && templateId !== recTpl) {
+        await savePreference('translation.active_template_id', recTpl);
+        setTemplateId(recTpl);
+      }
+      const target = providers.find((item) => item.provider_id === id);
+      if (target && target.mode !== 'vision_review' && !unavailable(target, 'vision_review')) {
+        await changeTranslation(target, { mode: 'vision_review' }, setProviders);
+      }
+    } catch (err) {
+      onNotify('error', String(err));
+    } finally {
+      setSavingMode(false);
+    }
+  };
+
   const setViewMode = useCallback((next: 'raw' | 'clean' | ((cur: 'raw' | 'clean') => 'raw' | 'clean')) => {
     const val = typeof next === 'function' ? next(canvas.current.viewMode) : next;
     canvas.current.viewMode = val;
@@ -177,7 +202,7 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
   return {
     fonts, settingsMap, typesetPolicy, templates, providers, templateId, providerId, pipelineMode,
     pageRangeText, brushRadiusNorm, toolMode, viewMode, compareMode, showText, showBoxes, showIssues,
-    setTemplateId: handleTemplateChange, handleProviderChange, setPipelineMode, setPageRangeText, setBrushRadiusNorm,
+    setTemplateId: handleTemplateChange, handleProviderChange, applyBasaltPlanPreset, setPipelineMode, setPageRangeText, setBrushRadiusNorm,
     setToolMode, setViewMode, setCompareMode, toggleShowText, toggleShowBoxes, toggleShowIssues,
     updateSetting, setTranslationMode, testVision, savingMode, setFontSizeOffset, stepFontSizeOffset, resetFontSizeOffset,
     setBoxPaddingPx, resetBoxPaddingPx,

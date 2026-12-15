@@ -8,9 +8,9 @@ const files=fs.readdirSync(root).filter(x=>/^\d.*\.md$/.test(x)).sort()
 const titles=files.map(f=>get(f).split('\n')[0].slice(2).trim())
 const link=(f,label)=>'['+label+']('+f+')'
 const toc=files.map((f,i)=>'- '+link(f,f.split('-')[0]+'　'+titles[i]))
-save('README.md',`# New Manga v2 使用手册
+save('README.md',`# wheat-translator 使用手册
 
-Windows x64　·　v0.2.0　·　2026 年 12 月 12 日
+Windows x64　·　v1.0.0　·　2026 年 12 月 15 日
 
 ## 今天要做什么
 
@@ -72,9 +72,9 @@ const pages=files.map((f,i)=>{
 })
 const local=f=>fs.readFileSync(path.join(here,f),'utf8')
 const nav=ids.map((id,i)=>'<a href="#'+id+'"><small>'+(i?files[i].split('-')[0]:'⌂')+'</small>'+titles[i]+'</a>').join('')
-const html=`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>New Manga v2 · 使用手册</title>
+const html=`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>wheat-translator · 使用手册</title>
 <style>${local('guide.css')}${markRules}</style><body>
-<header><button id="menu">目录</button><b>NEW MANGA　/　v2</b><input type="search" aria-label="全文搜索" placeholder="搜功能、报错或错误码"><button id="theme">深浅色</button></header>
+<header><button id="menu">目录</button><b>WHEAT-TRANSLATOR　/　v1.0</b><input type="search" aria-label="全文搜索" placeholder="搜功能、报错或错误码"><button id="theme">深浅色</button></header>
 <aside>${nav}</aside><main><section></section>${pages.join('')}</main><dialog><button>关闭 ×</button><img alt="放大预览"></dialog>
 <script>${local('guide.js')}</script></body></html>`
 save('index.html',html)
@@ -85,8 +85,8 @@ save('index.html',html)
  await p.goto(pathToFileURL(path.join(root,'index.html')).href)
  await p.emulateMedia({media:'print'})
  await p.evaluate(()=>{document.querySelectorAll('.dl').forEach(a=>a.removeAttribute('href'))})
- await p.pdf({path:path.join(root,'New-Manga-v2.pdf'),format:'A4',outline:true,tagged:true,printBackground:true,
+ await p.pdf({path:path.join(root,'wheat-translator.pdf'),format:'A4',outline:true,tagged:true,printBackground:true,
  margin:{top:'17mm',bottom:'18mm',left:'17mm',right:'17mm'},displayHeaderFooter:true,
- headerTemplate:'<span></span>',footerTemplate:'<div style="width:100%;margin:0 17mm;font:9px Arial;color:#43646b">NEW MANGA　/　v0.2.0 <span style="float:right"><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>'})
+ headerTemplate:'<span></span>',footerTemplate:'<div style="width:100%;margin:0 17mm;font:9px Arial;color:#43646b">wheat-translator　/　v1.0.0 <span style="float:right"><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>'})
  }finally{await b.close()}
 })()

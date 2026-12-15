@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod folder_chapters;
 pub mod backup_restore;
 pub mod models;
 pub mod models_pipeline;

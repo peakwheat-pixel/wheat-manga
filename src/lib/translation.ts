@@ -3,10 +3,10 @@ import { afterPreferences, queuePreference } from './preferenceBarrier';
 import type { ProviderConfig } from './types';
 
 export const modes = {
-  text: ['纯文字翻译', '仅使用 OCR 文字，不发送图片 · 1 轮'],
-  text_review: ['纯文字翻译＋校对', '翻译后检查用词和表达，全程不发图 · 2 轮'],
-  vision: ['图文翻译', '结合带编号的预览图理解人物和场景 · 1 轮'],
-  vision_review: ['图文翻译＋校对', '翻译与校对都发图，耗时和费用可能增加 · 2 轮'],
+  text: ['纯文字翻译', '仅使用 OCR 文字，不发图；OCR 有错字时无法看图纠错 · 1 轮'],
+  text_review: ['纯文字翻译＋校对', '纯文字初译后二次润色，全程不发图 · 2 轮'],
+  vision: ['图文翻译', '结合带编号的局部预览图理解场景，速度最快 · 1 轮'],
+  vision_review: ['图文翻译＋校对', '带图初译＋二轮校对，自动修正漏译、错字与称呼，实测最佳 · 2 轮'],
 } as const;
 export type TranslationMode = keyof typeof modes;
 export type Capability = 'unknown' | 'text_only' | 'vision' | 'verified';

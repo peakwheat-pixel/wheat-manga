@@ -47,6 +47,17 @@ pub fn import_folder(
     language_hint: String,
     sfx_policy: String,
 ) -> AppResult<BookSummary> {
+    import_folder_with_title(db, folder_path, language_hint, sfx_policy, None)
+}
+
+/// 只读导入文件夹，支持指定保留原书名
+pub fn import_folder_with_title(
+    db: &DbManager,
+    folder_path: &Path,
+    language_hint: String,
+    sfx_policy: String,
+    title_override: Option<String>,
+) -> AppResult<BookSummary> {
     let _source_guard = db.lock_source_commit();
     db.paths().check_import_source(folder_path)?;
     if !folder_path.is_dir() {
@@ -59,10 +70,14 @@ pub fn import_folder(
     }
     let pages = folder_pages(db, folder_path, &files)?;
 
-    let title = folder_path
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "未命名文件夹".to_string());
+    let title = title_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            folder_path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "未命名文件夹".to_string())
+        });
 
     insert_scanned_book(
         db,

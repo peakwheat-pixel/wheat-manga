@@ -2,6 +2,7 @@ import { ProviderVision } from './ProviderVision';
 import { isLoopbackUrl } from './providerDraft';
 import { useState } from 'react';
 import { Check, KeyRound, ListFilter, Plus, Save, Trash2, Wifi } from 'lucide-react';
+import { groups, providerGroup } from './providerPresets';
 import { ProviderAddForm } from '@/components/settings/ProviderAddForm';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -26,7 +27,7 @@ interface ProvidersSectionProps {
 /** 开启「允许发送漫画预览图」的实际行为，供手动开启前知情 */
 const VLM_SEND_NOTE =
   '仅图文方式会发送带编号的 JPEG 预览图，长边最多 1024px。图文校对两轮均发图，分段和重试可能增加费用。云端默认关闭，文字方式全程不发图。';
-const THINKING_NOTE = '附带 reasoning_effort=off 跳过思考过程以提速（后端不支持时自动降级）。';
+const THINKING_NOTE = '默认推荐勾选：跳过思考链可提速 5–8 倍；仅疑难日漫单页精翻时可取消勾选（后端不支持时自动降级）。';
 
 export function ProvidersSection({
   providers, onProviders,
@@ -37,6 +38,7 @@ export function ProvidersSection({
   onDeleteSecret,
   onNotify,
 }: ProvidersSectionProps) {
+  const [group, setGroup] = useState('');
   const drafts = useProviderDrafts(providers.map((p) => p.provider_id));
   const {
     draftKeys, draftUrls, draftModels, draftVlms, draftDisableThinkings, draftLaunchCommands,
@@ -90,7 +92,7 @@ export function ProvidersSection({
         <ProviderAddForm
           existingProviders={providers}
           vlmSendNote={VLM_SEND_NOTE}
-          onSaveProvider={onSaveProvider}
+          onSaveProvider={async input => { const ok = await onSaveProvider(input); if (ok) setGroup(''); return ok; }}
           onCancel={() => setAdding(false)}
         />
       )}
@@ -112,6 +114,10 @@ export function ProvidersSection({
       )}
 
       <div className="mt-2 space-y-3">
+        <div className="flex flex-wrap gap-2">{['', ...groups].map(g =>
+          <Button key={g} size="sm" variant={g === group ? 'primary' : 'outline'} onClick={() => setGroup(g)}>
+            {g || '全部服务'} ({providers.filter(p => !g || providerGroup(p.base_url) === g).length})
+          </Button>)}</div>
         {providers.map((p) => {
           const baseUrl = draftUrls[p.provider_id] ?? p.base_url;
           const model = draftModels[p.provider_id] ?? p.model;
@@ -124,11 +130,13 @@ export function ProvidersSection({
           const probe = probeStatus[p.provider_id];
 
           return (
-            <div key={p.provider_id} className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3.5">
+            <div hidden={!!group && providerGroup(p.base_url) !== group} key={p.provider_id} className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-[var(--ink)]">{p.name}</span>
+                  <Badge tone="neutral">{providerGroup(baseUrl)}</Badge>
                   {isActive && <Badge tone="accent">默认</Badge>}
+                  {(p.provider_id === 'basalt-plan3-gemma4-26b' || p.provider_id === 'basalt-plan1b-qwen4-heretic') && <Badge tone="success">推荐</Badge>}
                   <Badge tone={p.has_secret ? 'success' : 'neutral'}>
                     <KeyRound className="h-3 w-3" />
                     {p.has_secret ? '凭据已存入' : '未设置 Key'}

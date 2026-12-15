@@ -29,7 +29,7 @@ export function exportBookToJson(
   regionsByPage: Map<string, RegionItem[]>,
 ): string {
   const payload = {
-    format: 'new-manga-text-v1',
+    format: 'wheat-translator-text-v1',
     book_title: bookTitle,
     exported_at: new Date().toISOString(),
     pages: pages.map((p) => {
@@ -64,7 +64,7 @@ export function exportBookToLabelPlus(
   pages: PageItem[],
   regionsByPage: Map<string, RegionItem[]>,
 ): string {
-  const lines: string[] = ['1,0', '-', `框内\n框外\n# New Manga v2 校对文本导出 · ${bookTitle}`, ''];
+  const lines: string[] = ['1,0', '-', `框内\n框外\n# wheat-translator 校对文本导出 · ${bookTitle}`, ''];
   for (const p of pages) {
     lines.push(`>>>>>>>>[${pageFilename(p.rel_path, p.page_index)}]<<<<<<<<`);
     lines.push(`# page: ${p.page_index + 1} | path: ${p.rel_path}`);

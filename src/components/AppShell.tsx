@@ -86,19 +86,33 @@ export function AppShell({
       <aside
         className={cn(
           'flex shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] py-4 transition-[width] duration-150',
-          collapsed ? 'w-14 px-2' : 'w-52 px-3',
+          collapsed ? 'w-14 px-2' : 'w-56 px-2.5',
         )}
       >
-        <div className={cn('mb-5 flex items-start', collapsed ? 'justify-center' : 'justify-between gap-1 px-2')}>
-          {!collapsed && (
-            <div className="min-w-0">
-              <div className="truncate text-base font-bold tracking-tight text-[var(--ink)]">New Manga v2</div>
-              <div
-                className="mt-0.5 truncate text-xs text-[var(--ink-muted)]"
-                title={appInfo?.vram_budget_note}
-              >
-                {appInfo?.cuda_status_message ??
-                  (appInfo?.cuda_enabled ? 'GPU CUDA 已启用' : '纯 CPU 底座模式')}
+        <div className={cn('mb-5 flex items-start', collapsed ? 'flex-col items-center gap-2' : 'justify-between gap-1 px-1')}>
+          {collapsed ? (
+            <img
+              src="/app-icon.png"
+              alt="wheat-translator"
+              title="wheat-translator"
+              className="h-7 w-7 shrink-0 rounded-lg shadow-xs"
+            />
+          ) : (
+            <div className="flex min-w-0 items-center gap-2">
+              <img
+                src="/app-icon.png"
+                alt="wheat-translator"
+                className="h-7 w-7 shrink-0 rounded-lg shadow-xs"
+              />
+              <div className="min-w-0">
+                <div className="whitespace-nowrap text-[13px] font-bold tracking-tight text-[var(--ink)]">wheat-translator</div>
+                <div
+                  className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]"
+                  title={appInfo?.vram_budget_note}
+                >
+                  {appInfo?.cuda_status_message ??
+                    (appInfo?.cuda_enabled ? 'GPU CUDA 已启用' : '纯 CPU 底座模式')}
+                </div>
               </div>
             </div>
           )}
@@ -150,11 +164,13 @@ export function AppShell({
         </div>
       </aside>
 
-      <main className="relative flex flex-1 flex-col overflow-hidden">
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <div
           className={cn(
-            'flex-1 overflow-y-auto',
-            activeTab === 'workbench' || activeTab === 'reader' ? 'p-3' : 'p-6',
+            'min-h-0 flex-1',
+            activeTab === 'workbench' || activeTab === 'reader'
+              ? 'flex flex-col overflow-hidden p-2.5'
+              : 'overflow-y-auto p-6',
           )}
         >
           {children}

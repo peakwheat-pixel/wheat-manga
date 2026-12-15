@@ -7,5 +7,5 @@ fn main() {
         .build()
         .expect("初始化后台任务运行时失败");
     tauri::async_runtime::set(runtime.handle().clone());
-    new_manga_v2_lib::run();
+    wheat_translator_lib::run();
 }

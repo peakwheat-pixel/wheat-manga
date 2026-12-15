@@ -60,9 +60,18 @@ pub fn upsert_glossary_term(
     if input.source_term.trim().is_empty() {
         return Err(AppError::Validation("原文术语不能为空".to_string()));
     }
+    if !input.is_do_not_translate && input.target_term.trim().is_empty() {
+        return Err(AppError::Validation("请填写目标译名，或勾选禁翻".into()));
+    }
     let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let out_id = id.clone();
     db.write(move |conn| {
+        let duplicate: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM glossary_terms WHERE book_id IS ?1 AND source_term = ?2 AND id <> ?3)",
+            params![input.book_id, input.source_term.trim(), id], |row| row.get(0))?;
+        if duplicate {
+            return Err(AppError::Validation("此范围已有同名术语，请编辑已有项".into()));
+        }
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO glossary_terms (id, book_id, source_term, target_term, is_do_not_translate, note, updated_at)

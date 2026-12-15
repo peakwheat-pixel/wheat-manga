@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use image::{GrayImage, RgbImage};
-use new_manga_v2_lib::ai::color::analyze_region_style;
-use new_manga_v2_lib::ai::detector_rfdetr::build_input_tensor;
-use new_manga_v2_lib::ai::engine_hub::EngineHub;
-use new_manga_v2_lib::ai::registry::{scan_models_dir, ModelPluginInfo};
-use new_manga_v2_lib::ai::traits::{DetectedRegion, ImageBuffer, MaskBuffer};
-use new_manga_v2_lib::db::models_pipeline::RegionItem;
-use new_manga_v2_lib::db::paths::AppPaths;
-use new_manga_v2_lib::pipeline::mask_utils::{build_region_mask, crop_region_rgb, decode_rgb_image};
+use wheat_translator_lib::ai::color::analyze_region_style;
+use wheat_translator_lib::ai::detector_rfdetr::build_input_tensor;
+use wheat_translator_lib::ai::engine_hub::EngineHub;
+use wheat_translator_lib::ai::registry::{scan_models_dir, ModelPluginInfo};
+use wheat_translator_lib::ai::traits::{DetectedRegion, ImageBuffer, MaskBuffer};
+use wheat_translator_lib::db::models_pipeline::RegionItem;
+use wheat_translator_lib::db::paths::AppPaths;
+use wheat_translator_lib::pipeline::mask_utils::{build_region_mask, crop_region_rgb, decode_rgb_image};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -165,7 +165,7 @@ fn pick_detector<'a>(registry: &'a [ModelPluginInfo], pref: Option<&str>) -> Opt
 /// 与检测器加载时相同的缺省值与钳制范围，保证导出的尺寸就是推理实际用的尺寸
 fn input_size(info: &ModelPluginInfo) -> u32 {
     match info.arch.as_str() {
-        "rtdetr_v2" => new_manga_v2_lib::ai::detector_rtdetr::resolve_input_size(info.input.as_ref()),
+        "rtdetr_v2" => wheat_translator_lib::ai::detector_rtdetr::resolve_input_size(info.input.as_ref()),
         _ => info.input.as_ref().and_then(|v| v.get("size")).and_then(|v| v.as_u64()).unwrap_or(1152).clamp(256, 2048) as u32,
     }
 }
@@ -174,7 +174,7 @@ fn input_size(info: &ModelPluginInfo) -> u32 {
 /// （文件名与 `tools/model-bench/detector_preprocess.py` 的 `PREPROCESS_FILES` 一一对应）
 fn input_tensor(info: &ModelPluginInfo, img: &RgbImage, size: u32) -> (ndarray::Array4<f32>, &'static str) {
     match info.arch.as_str() {
-        "rtdetr_v2" => (new_manga_v2_lib::ai::detector_rtdetr::build_input_tensor(img, size), "preprocess_rtdetr.npy"),
+        "rtdetr_v2" => (wheat_translator_lib::ai::detector_rtdetr::build_input_tensor(img, size), "preprocess_rtdetr.npy"),
         _ => (build_input_tensor(img, size), "preprocess_detector.npy"),
     }
 }

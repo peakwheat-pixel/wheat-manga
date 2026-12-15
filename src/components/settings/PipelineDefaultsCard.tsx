@@ -1,3 +1,4 @@
+import { GlossarySettings } from './GlossarySettings';
 import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
 import { PipelineNumber } from '@/components/settings/PipelineNumber';
@@ -18,7 +19,6 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
   const idleAutoRelease = rawIdleSecs === undefined ? true : Number(rawIdleSecs) > 0;
   const idleReleaseSecs = Number(rawIdleSecs || 300);
   const autoUnloadOnBookDone = Boolean(settingsMap['vram.auto_unload_llm_on_book_done'] ?? false);
-  const tray = settingsMap['desktop.close_to_tray'] !== false;
   const killLlmOnIdle = Boolean(settingsMap['vram.kill_llm_on_idle'] ?? false);
   const autoExtractGlossary = Boolean(settingsMap['glossary.auto_extract_on_book_run'] ?? true);
 
@@ -92,11 +92,15 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
       </section>
 
       <section className="mt-4 space-y-3 border-t border-[var(--border)] pt-3">
-        <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">自动化与显存</h3>
+        <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">术语表与禁翻表</h3>
         <label className="flex cursor-pointer items-start gap-2 text-xs text-[var(--ink-secondary)]">
           <input className="mt-0.5" type="checkbox" checked={autoExtractGlossary} onChange={(event) => void onSetSetting('glossary.auto_extract_on_book_run', event.target.checked)} />
-          <span>整卷任务开始时自动提取术语建议<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">仅当该书术语表为空时运行；失败不会阻断翻译。</span></span>
+          <span>整卷运行时自动提取术语建议（推荐开启）<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">本书词表为空且有至少 6 行 OCR 时，将文字样本发给翻译供应商；配合人名术语表可显著减少译名摇摆与拼音残留。错峰模式在翻译前留出 10 秒确认；普通模式完成后提供建议。关闭此项仍使用已确认术语。</span></span>
         </label>
+        <GlossarySettings />
+      </section>
+      <section className="mt-4 space-y-3 border-t border-[var(--border)] pt-3">
+        <h3 className="text-xs font-semibold">闲置释放与服务进程</h3>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-secondary)]">
             <input type="checkbox" checked={idleAutoRelease} onChange={(event) => void onSetSetting('vram.idle_auto_release_secs', event.target.checked ? 300 : 0)} />
@@ -122,8 +126,8 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
           <span>整卷任务完成后立即释放模型<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">释放应用内推理模型；使用本机翻译服务时也会尝试卸载对应模型，云端 API 不受影响。</span></span>
         </label>
         <label className={`flex items-start gap-2 text-xs text-[var(--ink-secondary)] ${idleAutoRelease ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}>
-          <input className="mt-0.5" type="checkbox" aria-label="闲置释放时结束本软件启动的本机翻译服务" checked={!tray && killLlmOnIdle} disabled={!idleAutoRelease || tray} onChange={(event) => void onSetSetting('vram.kill_llm_on_idle', event.target.checked)} />
-          <span>闲置释放时结束本软件启动的本机翻译服务<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">{tray ? '托盘常驻时只卸载权重，保留服务进程。' : '需开启闲置释放。仅结束本软件自动启动的服务。'}</span></span>
+          <input className="mt-0.5" type="checkbox" aria-label="闲置释放时结束本软件启动的本机翻译服务" checked={idleAutoRelease && killLlmOnIdle} disabled={!idleAutoRelease} onChange={(event) => void onSetSetting('vram.kill_llm_on_idle', event.target.checked)} />
+          <span>闲置释放时结束本软件启动的本机翻译服务<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">{idleAutoRelease ? '独立于托盘。到时仅结束本软件拉起的服务，下次使用时重新启动。' : '请先开启上方的闲置释放并设置等待时间。'}</span></span>
         </label>
       </section>
     </Card>

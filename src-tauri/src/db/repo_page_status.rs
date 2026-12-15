@@ -238,12 +238,19 @@ pub fn mark_page_failed(db: &DbManager, page_id: String, stage: String, message:
     })
 }
 
-/// 启动自愈：将异常退出残留的中间态页面（detected/ocr_done/translated/inpainted）标记为 failed，
-/// 并将其中尚未完成（pending）的分支标为 failed，确保出现在“重跑失败页”范围且保留已完成分支结果
+/// 已完成擦除、等待翻译是错峰队列的正常断点。仅回滚旧版自动合成的失败标记。
 pub fn recover_interrupted_pages(db: &DbManager) -> AppResult<usize> {
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
-        let affected = conn.execute(
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE pages SET status='inpainted', translate_status='pending',
+                error_message=NULL, error_stage=NULL
+             WHERE status='failed' AND translate_status='failed' AND inpaint_status='done'
+               AND error_stage='interrupted' AND error_message='上次运行异常中断，可一键重跑失败页'",
+            [],
+        )?;
+        let affected = tx.execute(
             "UPDATE pages
              SET status = 'failed',
                  translate_status = CASE WHEN translate_status = 'pending' THEN 'failed' ELSE translate_status END,
@@ -251,9 +258,12 @@ pub fn recover_interrupted_pages(db: &DbManager) -> AppResult<usize> {
                  error_stage = CASE status WHEN 'detected' THEN 'ocr' ELSE COALESCE(error_stage, 'interrupted') END,
                  error_message = COALESCE(error_message, '上次运行异常中断，可一键重跑失败页'),
                  updated_at = ?1
-             WHERE status IN ('detected', 'ocr_done', 'translated', 'inpainted')",
+             WHERE status IN ('detected', 'ocr_done', 'translated', 'inpainted')
+               AND NOT (status='inpainted' AND inpaint_status='done' AND translate_status='pending'
+                        AND error_stage IS NULL AND error_message IS NULL)",
             params![now],
         )?;
+        tx.commit()?;
         Ok(affected)
     })
 }

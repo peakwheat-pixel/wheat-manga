@@ -13,7 +13,7 @@ interface TypesetDefaultsCardProps {
   onSetSetting: (key: string, value: unknown) => Promise<void>;
 }
 
-function FontOptionsSelect({
+export function FontOptionsSelect({
   label,
   value,
   emptyLabel,
@@ -70,6 +70,10 @@ export function TypesetDefaultsCard({ settingsMap, fonts, onSetSetting, saveRevi
     defaultFontSize, defaultWritingMode, defaultLineHeight, defaultStrokeWidth, defaultStrokeColor,
     defaultTextAlign, defaultBlockAlign, autoTextColor, defaultTextColor,
   } = parseTypesetPolicy(settingsMap);
+  const selectTextColor = (color: string) => {
+    void onSetSetting('typeset.default_text_color', color);
+    if (autoTextColor) void onSetSetting('typeset.auto_text_color', false);
+  };
 
   return (
     <Card className="p-5 space-y-4">
@@ -167,11 +171,23 @@ export function TypesetDefaultsCard({ settingsMap, fonts, onSetSetting, saveRevi
         </label>
       </div>
       <div className="grid gap-5 border-t border-[var(--border)] pt-4 md:grid-cols-3">
-        <label className="text-xs">默认字色
-          <input type="color" disabled={autoTextColor} value={defaultTextColor}
-            onChange={(e) => void onSetSetting('typeset.default_text_color', e.target.value)}
-            className="mt-1 block h-9 w-full cursor-pointer rounded border border-[var(--border)] p-1 disabled:opacity-40" />
-        </label>
+        <div className="text-xs">默认字色
+          <div className="mt-1 flex gap-2">
+            <input type="color" aria-label="默认字色" value={defaultTextColor}
+              onChange={e => selectTextColor(e.target.value)}
+              className="h-9 min-w-10 flex-1 cursor-pointer rounded border border-[var(--border)] p-1" />
+            <input aria-label="默认字色十六进制" className="h-9 w-24 rounded border border-[var(--border)] px-2 font-mono"
+              key={defaultTextColor} defaultValue={defaultTextColor} maxLength={7} pattern="#?[0-9a-fA-F]{6}"
+              title="输入 6 位十六进制色值，例如 #212121"
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+              onBlur={e => {
+                const value = e.target.value.trim().replace(/^#/, '');
+                if (!/^[0-9a-f]{6}$/i.test(value)) { e.target.value = defaultTextColor; return; }
+                if ('#' + value !== defaultTextColor) selectTextColor('#' + value);
+              }} />
+          </div>
+          <p className="mt-1 text-[var(--ink-muted)]">{autoTextColor ? "选色或输入色值后关闭沿用原文字色" : "应用于未手动精修的文字"}</p>
+        </div>
         <label className="text-xs">描边色
           <input type="color" disabled={!strokeEnabled} value={defaultStrokeColor}
             onChange={(e) => void onSetSetting('typeset.default_stroke_color', e.target.value)}

@@ -1,3 +1,5 @@
+import { TitleButton } from './TitleButton';
+import { SplitFolderButton } from './SplitFolderButton';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
@@ -13,7 +15,6 @@ import { createLatestRunner } from '@/lib/latestRequest';
 import { waitForReadingSaves } from '@/lib/readingSaves';
 import { api, nmBookCoverUrl } from '@/lib/tauri';
 import type { BookSummary, ChapterSummary } from '@/lib/types';
-
 interface BookDetailModalProps {
   book: BookSummary | null;
   onClose: () => void;
@@ -38,14 +39,12 @@ export function BookDetailModal({
   const [coverFailed, setCoverFailed] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
   const runLatestChapters = useMemo(() => createLatestRunner(), []);
-
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (book && !el.open) el.showModal();
     if (!book && el.open) el.close();
   }, [book]);
-
   // 只认最新一次请求的结果：快速切换书籍时，先发后至的旧书章节列表不会覆盖当前书
   const loadChapters = async (bid: string) => {
     const result = await runLatestChapters(() => api.listBookChapters(bid));
@@ -53,7 +52,6 @@ export function BookDetailModal({
     if (result.ok) setChapters(result.value);
     else onNotify('error', String(result.error));
   };
-
   useEffect(() => {
     setAdding(false);
     setRenamingId(null);
@@ -62,9 +60,7 @@ export function BookDetailModal({
     if (book) void loadChapters(book.id);
     else setChapters([]);
   }, [book?.id, book?.page_count, book?.chapter_count]);
-
   useEffect(() => { setOrderOpen(false); }, [book?.id]);
-
   const handleImportChapter = async (sourceType: 'folder' | 'zip' | 'pdf' | 'images') => {
     if (!book) return;
     let paths: string[] = [];
@@ -100,7 +96,6 @@ export function BookDetailModal({
       setBusy(false);
     }
   };
-
   const handleMove = async (idx: number, delta: -1 | 1) => {
     if (!book) return;
     const nextIdx = idx + delta;
@@ -120,7 +115,6 @@ export function BookDetailModal({
       setBusy(false);
     }
   };
-
   const handleRename = async (cid: string) => {
     if (!book || !renameText.trim()) return;
     setBusy(true);
@@ -134,7 +128,6 @@ export function BookDetailModal({
       setBusy(false);
     }
   };
-
   const handleDeleteChapter = async () => {
     const ch = pendingDelete;
     setPendingDelete(null);
@@ -152,10 +145,8 @@ export function BookDetailModal({
       setBusy(false);
     }
   };
-
   if (!book) return <dialog ref={ref} className="hidden" />;
   const isArchive = (type: string) => type === 'zip' || type === 'cbz';
-
   return (
     <dialog
       ref={ref}
@@ -170,7 +161,6 @@ export function BookDetailModal({
         </div>
         <Button size="icon" variant="ghost" onClick={onClose} aria-label="关闭"><X className="h-4 w-4" /></Button>
       </div>
-
       <div className="max-h-[78vh] space-y-5 overflow-y-auto p-5 text-xs">
         <div className="flex flex-col gap-4 sm:flex-row">
           <div className="h-40 w-28 shrink-0 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]">
@@ -185,11 +175,12 @@ export function BookDetailModal({
           <div className="flex flex-1 flex-col justify-between gap-2">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-bold text-[var(--ink)]">{book.title}</h2>
+                <h2 className="text-base font-bold text-[var(--ink)]">{book.chinese_title || book.title}</h2>
                 <Badge tone="accent">{book.page_count} 页</Badge>
                 {chapters.length > 0 && <Badge tone="neutral">{chapters.length} 章节</Badge>}
               </div>
               {book.description && <p className="text-[var(--ink-secondary)]">{book.description}</p>}
+              {book.chinese_title && <p className="truncate" title={book.title}>原名 · {book.title}</p>}
               <p className="truncate text-[var(--ink-muted)]" title={book.source_path}>来源：{book.source_path}</p>
               {book.tags.length > 0 && (
                 <div className="flex flex-wrap gap-1 pt-0.5">
@@ -207,6 +198,8 @@ export function BookDetailModal({
               <Button size="sm" variant="outline" onClick={() => { onClose(); onOpenReader(book.id); }}><BookOpen className="h-3.5 w-3.5" />整书阅读</Button>
               <Button size="sm" variant="outline" onClick={() => onEditBook(book)}><Pencil className="h-3.5 w-3.5" />编辑信息</Button>
               <Button size="sm" variant="outline" onClick={() => onExportBook(book)}><Download className="h-3.5 w-3.5" />整书导出</Button>
+              <TitleButton books={[book]} refresh={onRefreshBooks} disabled={busy} />
+              <SplitFolderButton {...{ book, chapters, busy, setBusy, loadChapters, onRefreshBooks, onNotify }} />
               {(isArchive(book.source_type) || chapters.some((chapter) => isArchive(chapter.source_type))) && (
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => setOrderOpen(true)}>检查页序</Button>
               )}
@@ -256,6 +249,7 @@ export function BookDetailModal({
                         <Badge className="shrink-0 whitespace-nowrap" tone="neutral">{ch.source_type}</Badge>
                         <Badge className="shrink-0 whitespace-nowrap" tone="accent">{ch.page_count} 页</Badge>
                         <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-muted)]">完成 {ch.done_count}/{ch.page_count}</span>
+                        {!!ch.awaiting_translation && <Badge className="shrink-0 whitespace-nowrap" tone="neutral">待翻译 {ch.awaiting_translation}</Badge>}
                         {ch.failed_count > 0 && <Badge className="shrink-0 whitespace-nowrap" tone="danger">失败 {ch.failed_count}</Badge>}
                       </div>
                     )}

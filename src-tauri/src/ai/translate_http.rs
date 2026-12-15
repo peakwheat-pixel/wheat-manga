@@ -126,6 +126,23 @@ pub(crate) async fn send_chat(
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
     let should_inject = cfg.disable_thinking && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
+    // 部分本机版本未启用 grammar。拒绝结构化请求时回退标准聊天协议，
+    // 保留模型、图片与思考开关，成功或其他状态码均不重复提交。
+    let mut fallback;
+    let body = if body.get("response_format").is_some() && super::translate_structured::use_schema(cfg) {
+        let request = if should_inject { with_reasoning_effort(body, "off") } else { body.clone() };
+        let mut result = send_chat_with_retry(client, &endpoint, cfg, &request, &secrets).await?;
+        if should_inject && matches!(result.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            result = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
+        }
+        if !matches!(result.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            return Ok(result);
+        }
+        crate::logging::log_info("translate", "format_fallback", "本机拒绝结构化请求，改用兼容格式");
+        fallback = body.clone();
+        if let Some(obj) = fallback.as_object_mut() { obj.remove("response_format"); }
+        &fallback
+    } else { body };
     let (status, text) = if should_inject {
         let mut r = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
         if matches!(r.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
@@ -184,6 +201,13 @@ pub(crate) async fn post_chat_completion_with_launcher(
                 "status": status.as_u16(),
             }),
         );
+        if status == StatusCode::BAD_REQUEST && super::translate_structured::use_schema(cfg)
+            && body.get("response_format").is_some()
+            && serde_json::from_str::<serde_json::Value>(&text).ok()
+                .is_some_and(|v| v["error"]["type"] == "invalid_request_error" || v["error"]["code"] == "invalid_request_error")
+        {
+            return Err(AppError::LocalInput(msg));
+        }
         return Err(AppError::Validation(msg));
     }
     let parsed: ChatResponse = serde_json::from_str(&text).map_err(|_| {

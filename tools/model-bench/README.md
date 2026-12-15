@@ -1,4 +1,4 @@
-# New Manga v2 — 开发期模型对拍套件 (`tools/model-bench/`)
+# wheat-translator — 开发期模型对拍套件 (`tools/model-bench/`)
 
 > 本目录仅供开发期量化对拍与精度调优使用，**绝不打包进正式发行版**。
 

@@ -1,4 +1,4 @@
-# New Manga v2 — 极简单进程重构规范（原项目二次审核终稿）
+# wheat-translator — 极简单进程重构规范（原项目二次审核终稿）
 
 ## 1. 技术栈与架构红线
 
@@ -12,9 +12,9 @@
 
 * 图片传输：严禁通过 JSON / Base64 传输漫画原图或渲染图，统一使用 Tauri 自定义二进制协议 `nm://`。仅允许基于数据库主键的受控路由（`nm://localhost/page/{page_id}/raw`、`nm://localhost/page/{page_id}/clean?v={updated_at}`、`nm://localhost/page/{page_id}/thumb`（页面缩略图，读取或懒生成，`Cache-Control: public, max-age=3600`）、`nm://localhost/book/{book_id}/cover`，以及阶段 3 精修工作台外置字体受控路由 `nm://localhost/font/{filename}`），禁止传递裸磁盘路径；`clean` 缓存缺失时自动回退返回原图，只有请求带 `require_clean=1`（导出光栅化时使用）才不回退，此时底图缺失返回 HTTP 409。该红线仅约束应用内 Rust ↔ WebView 之间的 Tauri IPC 与导出通道；外接 OpenAI 兼容 VLM 接口按协议要求随翻译请求发送缩放后的页面预览缩略图（非原图），属于 §2「支持原生 VLM 看图纠错」的合规特性，不在此列——云端预设默认关闭 `vlm_enabled`，仅用户手动开启时才发送，本地回环预设（如 Ollama）保持开启。
 
-* 数据目录隔离与备份：新版默认数据根目录为 `%APPDATA%\NewMangaV2`（支持便携模式同级目录），内含 `library.sqlite`、`backups/`、`cache/clean/`、`models/`、`fonts/`，严禁读写旧版 `%APPDATA%\com.newmanga.desktop`；设置页提供轻量整库备份/恢复（SQLite Online Backup API 导出单文件 `.zip`，可选连同 `cache/clean/` 擦除底图缓存一起打包，恢复前自动备份当前库并跑 `PRAGMA integrity_check`）。
+* 数据目录隔离与备份：新版默认数据根目录为 `%APPDATA%\wheat-translator`（升级兼容旧版 `%APPDATA%\NewMangaV2`；支持便携模式同级目录），内含 `library.sqlite`、`backups/`、`cache/clean/`、`models/`、`fonts/`，严禁读写早期 `%APPDATA%\com.newmanga.desktop`；设置页提供轻量整库备份/恢复（SQLite Online Backup API 导出单文件 `.zip`，可选连同 `cache/clean/` 擦除底图缓存一起打包，恢复前自动备份当前库并跑 `PRAGMA integrity_check`）。
 
-* 凭据与字体：所有 API Key 必须通过 Rust `keyring` 存入 Windows 凭据管理器（统一键名 `service = "NewMangaV2"`、`account = "provider:{provider_id}"`），严禁明文写入 SQLite 或 JSON；支持读取系统字体 + 外置 `fonts/` 目录自定义 `.ttf/.otf` 漫画字体，不随包分发商业字体。
+* 凭据与字体：所有 API Key 必须通过 Rust `keyring` 存入 Windows 凭据管理器（统一键名 `service = "wheat-translator"`、兼容读取旧键 `"NewMangaV2"`、`account = "provider:{provider_id}"`），严禁明文写入 SQLite 或 JSON；支持读取系统字体 + 外置 `fonts/` 目录自定义 `.ttf/.otf` 漫画字体，不随包分发商业字体。
 
 ## 2. 外置模型插件与 7 阶段并行流水线
 
@@ -86,11 +86,11 @@
 
 * 每次修改完成后必须执行 `cargo check` 与 `npm run typecheck`，确保零编译错误后再交付。
 
-* 默认打包交付口径：除非用户明确要求「全部成果」或类似全量发布表述，否则打包时**默认仅输出 CUDA 免安装便携版文件夹**（`src-tauri/target/release-dist/New-Manga-v2_x64_cuda_portable/`，不含版本号，升级时同一目录覆盖程序文件，内含 `new-manga-v2.exe`、`portable.flag`、28 个运行库 DLL、`LICENSE` 与便携使用说明），不生成 CPU 包、NSIS/MSI 安装包或压缩包；仅当用户明确要求「全部成果」或「全量打包」时，才按版本号分目录输出（`src-tauri/target/release-dist/v<version>/New-Manga-v2_<version>_x64_cuda_portable/`）并完整输出 CPU + CUDA 的 NSIS/MSI 安装包、便携包与 `SHA256SUMS.txt`。默认的便携版文件夹由 `npm run build:portable`（`tools/build_portable.mjs`）生成；「全量打包」口径加 `--versioned`：`node tools/build_portable.mjs --versioned`。
+* 默认打包交付口径：除非用户明确要求「全部成果」或类似全量发布表述，否则打包时**默认仅输出 CUDA 免安装便携版文件夹**（`src-tauri/target/release-dist/wheat-translator_x64_cuda_portable/`，不含版本号，升级时同一目录覆盖程序文件，内含 `wheat-translator.exe`、`portable.flag`、28 个运行库 DLL、`LICENSE` 与便携使用说明），不生成 CPU 包、NSIS/MSI 安装包或压缩包；仅当用户明确要求「全部成果」或「全量打包」时，才按版本号分目录输出（`src-tauri/target/release-dist/v<version>/wheat-translator_<version>_x64_cuda_portable/`）并完整输出 CPU + CUDA 的 NSIS/MSI 安装包、便携包与 `SHA256SUMS.txt`。默认的便携版文件夹由 `npm run build:portable`（`tools/build_portable.mjs`）生成；「全量打包」口径加 `--versioned`：`node tools/build_portable.mjs --versioned`。
 
 ## 7. 四阶段执行路线图
 
-* **阶段 1（底座与书架）**：纯 CPU 模式初始化 Tauri 2 + React/Tailwind + shadcn/ui + SQLite（WAL 池、独立 `NewMangaV2` 目录、一键整库备份），实现只读导入、`nm://` 读图、`keyring` 凭据与 `models/` 扫描。
+* **阶段 1（底座与书架）**：纯 CPU 模式初始化 Tauri 2 + React/Tailwind + shadcn/ui + SQLite（WAL 池、独立 `wheat-translator` 目录、一键整库备份），实现只读导入、`nm://` 读图、`keyring` 凭据与 `models/` 扫描。
 
 * **阶段 2（7 阶段 GPU + 对拍）**：开启 `--features cuda` 接入 `ort`（检测 + `sfx_policy` + 先跑 `Hayai v2.5 ONNX`，后导出替换 `v2.7`）、`candle`（动态 LaMa）、颜色分析、整卷术语表/禁翻表、Prompt 模板、并行「翻译 || 擦除」与对拍调优。
 

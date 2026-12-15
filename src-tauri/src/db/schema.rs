@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS books (
   updated_at         TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS book_titles (
+    book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+    chinese_title TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chapters (
   id          TEXT PRIMARY KEY,
   book_id     TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,

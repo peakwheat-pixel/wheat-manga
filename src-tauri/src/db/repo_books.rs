@@ -26,6 +26,7 @@ fn map_book_summary(row: &Row<'_>) -> rusqlite::Result<BookSummary> {
         done_count: row.get(12)?,
         failed_count: row.get(13)?,
         chapter_count: row.get(14)?,
+        chinese_title: row.get(15)?,
         tags: Vec::new(),
     })
 }
@@ -140,6 +141,15 @@ pub(crate) fn insert_scanned_book(db: &DbManager, input: NewBookInput) -> AppRes
             params![input.id, now],
         )?;
 
+        if input.source_type == "folder" {
+            if let Some(cid) = auto_chapter_id {
+                let n = super::folder_chapters::split_tx(&tx, &input.id, &cid, &input.source_path, &now)?;
+                if n > 1 {
+                    tx.execute("UPDATE books SET cover_page_id=(SELECT id FROM pages WHERE book_id=?1 ORDER BY page_index LIMIT 1) WHERE id=?1", [&input.id])?;
+                    tx.execute("UPDATE reading_state SET current_page_index=0 WHERE book_id=?1", [&input.id])?;
+                }
+            }
+        }
         tx.commit()?;
         Ok(())
     })?;
@@ -155,7 +165,8 @@ const BOOK_SELECT_SQL: &str = "
            b.created_at, b.updated_at,
            COALESCE(SUM(CASE WHEN p.status = 'done' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
            COALESCE(SUM(CASE WHEN p.status = 'failed' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
-           (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id)
+           (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id),
+           COALESCE((SELECT chinese_title FROM book_titles t WHERE t.book_id=b.id), '')
     FROM books b
     LEFT JOIN pages p ON p.book_id = b.id";
 

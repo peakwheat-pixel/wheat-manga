@@ -18,7 +18,7 @@ import type { AppInfo } from '@/lib/types';
 import { SettingsNav, sections, type Section } from '@/components/settings/SettingsNav';
 
 const resources = {
-  general: ['settings'], typeset: ['settings', 'fonts'], fonts: ['fonts'], canvas: ['settings'],
+  general: ['settings'], typeset: ['settings', 'fonts'], fonts: ['fonts', 'settings'], canvas: ['settings'],
   pipeline: ['settings'], models: ['settings', 'models'], translation: ['settings', 'providers'],
   templates: ['settings', 'templates'], backup: ['backups'],
 } as const;
@@ -89,7 +89,7 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
             <TypesetDefaultsCard saveRevision={data.saveRevision} settingsMap={data.settingsMap} fonts={data.fonts} onSetSetting={data.handleSetSetting} />
           }
           {tab === 'canvas' && ready(tab) && <WorkbenchPrefsCard settingsMap={data.settingsMap} onSetSetting={data.handleSetSetting} />}
-          {tab === 'fonts' && ready(tab) && <FontsManageCard fontsDir={appInfo?.fonts_dir ?? ''} fonts={data.fonts} onOpenFontsDir={() => void openDir('fonts')}
+          {tab === 'fonts' && ready(tab) && <FontsManageCard settings={data.settingsMap} save={data.handleSetSetting} fontsDir={appInfo?.fonts_dir ?? ''} fonts={data.fonts} onOpenFontsDir={() => void openDir('fonts')}
             onRescanFonts={() => void data.change(data.reloadFonts)}
           />}
           {ready('models') && <div hidden={tab !== 'models'}>

@@ -1,9 +1,9 @@
-# New Manga v2 — SQLite v1 数据库建表与并发规范 (`DB_SCHEMA.md`)
+# wheat-translator — SQLite v1 数据库建表与并发规范 (`DB_SCHEMA.md`)
 
 > 适用范围：阶段 1 建表即定型，避免重演旧版 [schema.py](https://drive.google.com/file/d/1lrD0SwqMCtUxQXua6qWWQAtoa8rz15Q8/view?usp=drivesdk) 14 层历史迁移与 [connection.py](https://drive.google.com/file/d/18MOuv1wGpBU6jj0HfU7TdHnjQl2PCbzY/view?usp=drivesdk)（TASK-060）跨线程事务互锁故障。
 
 ## 1. 连接与并发红线（强制执行）
-- 数据文件位置：`%APPDATA%\NewMangaV2\library.sqlite`（便携模式为程序同级 `data\library.sqlite`）。标准子目录结构：`library.sqlite`、`backups\`、`cache\clean\`（擦除底图缓存）、`cache\thumb\`（页面缩略图缓存）、`export-staging\`（导出暂存，成品提交后才出现在目标位置）、`models\`、`fonts\`、`logs\`（运行日志）。同一数据根只允许一个实例运行（`.instance.lock`）；`.restore-recovery\` 是恢复进行中的现场标记，存在时拒绝启动。
+- 数据文件位置：`%APPDATA%\wheat-translator\library.sqlite`（升级时若 `%APPDATA%\NewMangaV2\library.sqlite` 已存在则自动沿用；便携模式为程序同级 `data\library.sqlite`）。标准子目录结构：`library.sqlite`、`backups\`、`cache\clean\`（擦除底图缓存）、`cache\thumb\`（页面缩略图缓存）、`export-staging\`（导出暂存，成品提交后才出现在目标位置）、`models\`、`fonts\`、`logs\`（运行日志）。同一数据根只允许一个实例运行（`.instance.lock`）；`.restore-recovery\` 是恢复进行中的现场标记，存在时拒绝启动。
 - 每次打开连接必须立即执行：
   ```sql
   PRAGMA busy_timeout = 15000;
@@ -13,7 +13,7 @@
   ```
   `busy_timeout` 必须排在 `journal_mode` 之前：新连接确认 WAL 模式要先取数据库文件的共享锁并打开 wal-index，没有超时保护时一旦撞上写连接的检查点窗口会立刻报 `database is locked`。
 - **禁止跨线程共享裸连接**：Rust 端必须使用**单写者通道（dedicated writer thread）**或**线程隔离连接池（如 `r2d2_sqlite` / `sqlx`）**，确保 UI 读操作与 7 阶段流水线逐页写盘永不互锁。
-- **凭据不入库**：`app_settings` 仅保存非敏感偏好与供应商元数据（`provider_id`、`name`、`base_url`、`model`、`vlm_enabled`）；所有 LLM/云端与外部 HTTP 插件 API Key 必须走 Rust `keyring` 存入 Windows 凭据管理器，统一键名契约为 `service = "NewMangaV2"`、`account = "provider:{provider_id}"`（外部 HTTP 模型插件为 `account = "http_plugin:{task}:{model_id}"`；删除时连同早期的 `http_plugin:{model_id}` 一并清理）。
+- **凭据不入库**：`app_settings` 仅保存非敏感偏好与供应商元数据（`provider_id`、`name`、`base_url`、`model`、`vlm_enabled`）；所有 LLM/云端与外部 HTTP 插件 API Key 必须走 Rust `keyring` 存入 Windows 凭据管理器，统一键名契约为 `service = "wheat-translator"`（兼容读取旧版 `"NewMangaV2"`）、`account = "provider:{provider_id}"`（外部 HTTP 模型插件为 `account = "http_plugin:{task}:{model_id}"`；删除时连同早期的 `http_plugin:{model_id}` 一并清理）。
 
 ## 2. 核心表结构（SQLite v1 DDL）
 

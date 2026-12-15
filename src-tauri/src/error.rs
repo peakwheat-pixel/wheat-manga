@@ -25,8 +25,14 @@ pub enum AppError {
     #[error("凭据管理器操作失败: {0}")]
     Keyring(String),
 
+    #[error("Bangumi 查询失败：{0}")]
+    BookSearch(String),
+
     #[error("参数或状态校验失败: {0}")]
     Validation(String),
+
+    #[error("{0}")]
+    LocalInput(String),
 
     #[error("超出模型上下文或请求大小限制，请精简模板、术语或缩小处理范围")]
     ContextLimit,

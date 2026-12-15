@@ -1,4 +1,4 @@
-# New Manga v2 — Windows 本机环境与模型下载清单 (`SETUP_WINDOWS.md`)
+# wheat-translator — Windows 本机环境与模型下载清单 (`SETUP_WINDOWS.md`)
 
 > 目标硬件：Windows 10/11 x64 + NVIDIA GeForce RTX 5070 Ti（16 GB VRAM）。按阶段装环境，**阶段 1 不需要装 CUDA**，避免一开始卡在环境配置上。
 
@@ -13,7 +13,7 @@
    node --version
    npm --version
    ```
-5. **开工命令**：把 `AGENTS.md` 放进空文件夹 `new-manga-v2/`，让 AI 编程工具执行阶段 1 后，用下面三条命令验收：
+5. **开工命令**：把 `AGENTS.md` 放进仓库根目录 `wheat-translator/`，在首次初始化或修改后，用下面三条命令验收：
    ```powershell
    npm run typecheck
    cargo check --manifest-path src-tauri/Cargo.toml
@@ -47,7 +47,7 @@
      - **关闭软件时会结束由本软件拉起的服务进程**（含它派生的子进程）；你自己手动启动的实例不会被结束，只会被卸载模型。
 
 ## 3. 模型权重下载与存放清单
-所有模型下载后直接放进 `%APPDATA%\NewMangaV2\models\` 对应子目录（便携模式放程序同级 `models\`）：
+所有模型下载后直接放进 `%APPDATA%\wheat-translator\models\` 对应子目录（便携模式放程序同级 `data\models\`）：
 
 | 环节 | 模型名称 | 推荐来源链接 | 存放目录 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -61,8 +61,8 @@
 ## 4. 常见排坑速查
 - **路径过长报错**：在管理员 PowerShell 开启 Windows 长路径支持（`LongPathsEnabled = 1`）。
 - **显存与 Ollama 抢占**：在 Ollama 环境变量中设置 `OLLAMA_MAX_LOADED_MODELS=1`，避免多个大模型同时常驻把 16 GB 显存占满。
-- **自定义漫画字体**：无需安装到系统，直接把 `.ttf` / `.otf` 字体拖进 `%APPDATA%\NewMangaV2\fonts\` 即可在工作台下拉列表出现。
-- **默认打包：CUDA 免安装便携版文件夹**：在装好第 2 节 CUDA 环境的机器上运行 `npm run build:portable`（即 `tools/build_portable.mjs`）。脚本设置 `NM_CUDA_BUNDLE=1` 后执行 `tauri build --features cuda --no-bundle`，再把 `new-manga-v2.exe`、运行库 DLL、`LICENSE`、`portable.flag` 与使用说明组装到 `src-tauri\target\release-dist\New-Manga-v2_x64_cuda_portable\`（不带版本号；升级时同一目录覆盖程序文件），不生成安装包与压缩包。需要按版本号各留一份时（「全量打包」口径）运行 `node tools/build_portable.mjs --versioned`，输出到 `src-tauri\target\release-dist\v<version>\New-Manga-v2_<version>_x64_cuda_portable\`。目标目录已经存在时只覆盖程序文件，里面的 `data\` 等个人数据原样保留。`node tools/build_portable.mjs --dry-run` 只检查并打印将要做的事，不构建也不写文件。
+- **自定义漫画字体**：无需安装到系统，直接把 `.ttf` / `.otf` 字体拖进 `%APPDATA%\wheat-translator\fonts\` 即可在工作台下拉列表出现。
+- **默认打包：CUDA 免安装便携版文件夹**：在装好第 2 节 CUDA 环境的机器上运行 `npm run build:portable`（即 `tools/build_portable.mjs`）。脚本设置 `NM_CUDA_BUNDLE=1` 后执行 `tauri build --features cuda --no-bundle`，再把 `wheat-translator.exe`、运行库 DLL、`LICENSE`、`portable.flag` 与使用说明组装到 `src-tauri\target\release-dist\wheat-translator_x64_cuda_portable\`（不带版本号；升级时同一目录覆盖程序文件），不生成安装包与压缩包。需要按版本号各留一份时（「全量打包」口径）运行 `node tools/build_portable.mjs --versioned`，输出到 `src-tauri\target\release-dist\v<version>\wheat-translator_<version>_x64_cuda_portable\`。目标目录已经存在时只覆盖程序文件，里面的 `data\` 等个人数据原样保留。`node tools/build_portable.mjs --dry-run` 只检查并打印将要做的事，不构建也不写文件。
 - **「全部成果」口径的安装包与运行库随包交付**：构建 NSIS/MSI 安装包时，会通过 `tools/stage_win_crt.mjs`（以及 `src-tauri/build.rs` 兜底）自动从本机 Visual Studio Build Tools 提取 x64 MSVC CRT 运行库暂存至 `src-tauri/gen/win-crt/` 并映射到安装目录根目录（随包交付，未提交入 Git）；同时在非 CUDA 构建时自动清理 `target/release/` 残留的 CUDA/ORT DLL 以防 WiX 误打包。如需指定自定义运行库目录，可设置环境变量 `VC_REDIST_CRT_DIR`。构建 CUDA 安装包时须设置 `NM_CUDA_BUNDLE=1` 再执行 `npx tauri build --features cuda --bundles nsis,msi`（切勿仅运行 `npm run stage:win-cuda`，因为 `beforeBuildCommand` 会先清空暂存目录），脚本将一并随包打包真实实体 `onnxruntime_providers_shared.dll`、`onnxruntime_providers_cuda.dll` 及 CUDA 13 + cuDNN 9 运行时 DLL（可通过 `ORT_CUDA_DLL_DIR`、`CUDA_BIN_DIR`、`CUDNN_BIN_DIR` 覆盖来源），实现目标机免装 CUDA Toolkit/cuDNN 开箱即用。
 
 ## 5. 开发期门禁（不随应用分发）
@@ -73,7 +73,7 @@
 npm run test:portable:exports
 ```
 
-打包完成后在仓库根目录运行。默认测试 `src-tauri/target/release-dist/New-Manga-v2_x64_cuda_portable/`，测试其他便携目录时加 `-- --package "目录路径"`。在中文 Windows x64 登录会话中运行，需有 WebView2 Runtime 和 Python 3.11 或更新版本。首次运行会下载并校验 WinApp CLI 0.8.0。已有同版本工具时可以加 `-- --winapp "winapp.exe 的路径"`。缺少指定版本的 Python 库时，脚本会在临时虚拟环境中安装。
+打包完成后在仓库根目录运行。默认测试 `src-tauri/target/release-dist/wheat-translator_x64_cuda_portable/`，测试其他便携目录时加 `-- --package "目录路径"`。在中文 Windows x64 登录会话中运行，需有 WebView2 Runtime 和 Python 3.11 或更新版本。首次运行会下载并校验 WinApp CLI 0.8.0。已有同版本工具时可以加 `-- --winapp "winapp.exe 的路径"`。缺少指定版本的 Python 库时，脚本会在临时虚拟环境中安装。
 
 脚本只复制应用程序、DLL 和便携标记，每次新建两页合成书、独立便携库及独立 Win32 桌面。原生保存框通过 `winapp ui` 的 UI Automation 控件操作，前台键鼠保持可用。整卷 ZIP、PDF、单页 PNG、校对 JSON 和 LabelPlus TXT 各验证保存、取消和目标变更拒绝覆盖，共 15 项。所有用例通过后，`src-tauri/target/portable-export-qa/run-*/acceptance.json` 中记录成品校验、目标哈希和数据库检查。失败时命令返回非零，已完成用例和失败详情保存在本次目录的 `cases.jsonl` 和 `worker.log`。
 

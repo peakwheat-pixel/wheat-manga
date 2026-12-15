@@ -100,7 +100,7 @@ fn shared_env() -> AppResult<&'static Environment> {
         return Ok(env);
     }
     let env = ort::init()
-        .with_name("NewMangaV2")
+        .with_name("wheat-translator")
         .build()
         .map_err(|e| AppError::Validation(format!("初始化 ORT Environment 失败: {e}")))?;
     let _ = ORT_ENV.set(env);

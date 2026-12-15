@@ -252,13 +252,28 @@ pub async fn extract_book_glossary(
     provider_id: Option<String>,
 ) -> AppResult<Vec<GlossaryTermItem>> {
     let _guard = state.try_acquire_lock("术语提取", "提取术语表")?;
+    state.pipeline_cancel.store(false, Ordering::Release);
     let db_r = state.db.clone();
     let pid = provider_id.clone();
     let cfg = tauri::async_runtime::spawn_blocking(move || crate::pipeline::region_ops::resolve_endpoint(&db_r, pid.as_deref(), true))
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
     let client = crate::security::endpoint::client_for_url(&cfg.base_url)?;
-    glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id).await
+    crate::pipeline::cancel_scope::with_cancel_flag(Some(state.pipeline_cancel.clone()), async {
+        tokio::select! {
+            _ = crate::pipeline::cancel_scope::wait_canceled() => Err(AppError::Validation("术语提取已取消".into())),
+            res = Box::pin(glossary::extract_book_glossary(&state.db, &client, &cfg, &book_id)) => res,
+        }
+    }).await
+}
+
+#[tauri::command]
+pub fn cancel_glossary(state: State<'_, AppState>) {
+    if let Ok(holder) = state.pipeline_lock_holder.read() {
+        if *holder == Some("术语提取") {
+            state.pipeline_cancel.store(true, Ordering::Release);
+        }
+    }
 }
 
 #[tauri::command]

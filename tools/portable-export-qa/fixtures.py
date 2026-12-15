@@ -147,7 +147,7 @@ def validate_output(path, sources):
         case ".json":
             proof = json.loads(path.read_text(encoding="utf-8"))
             translations = [row["regions"][0]["translated_text"] for row in proof["pages"]]
-            require(proof["format"] == "new-manga-text-v1" and translations == TRANSLATIONS,
+            require(proof["format"] == "wheat-translator-text-v1" and translations == TRANSLATIONS,
                     "校对 JSON 的格式、译文或页序错误")
             return {"format": proof["format"], "translations": translations}
         case ".txt":

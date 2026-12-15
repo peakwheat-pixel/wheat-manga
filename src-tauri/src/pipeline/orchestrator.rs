@@ -1,7 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use tauri::{AppHandle, Emitter};
 
@@ -16,7 +15,7 @@ use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::cancel_scope;
 use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
-use crate::pipeline::step_progress::{elapsed_ms_since, make_step_event, mode_label, with_step_emitter, StepEmitFn};
+use crate::pipeline::step_progress::{make_step_event, mode_label, with_step_emitter, StepEmitFn};
 pub use crate::pipeline::region_ops::{
     ocr_single_region, re_inpaint_single_region, resolve_active_models,
     resolve_detector_conf_threshold, resolve_inpaint_strategy, resolve_llm_config,
@@ -64,6 +63,7 @@ pub(crate) fn select_target_pages(
                     || p.inpaint_status == "failed"
                     || p.error_message.as_deref().is_some_and(|m| m.contains("漏翻"))
                     || (!matches!(p.status.as_str(), "pending" | "done")
+                        && !(p.status == "inpainted" && p.inpaint_status == "done" && p.translate_status == "pending" && p.error_stage.is_none() && p.error_message.is_none())
                         && (p.translate_status == "pending" || p.inpaint_status == "pending"))
             })
             .cloned()
@@ -87,8 +87,6 @@ pub(crate) fn select_target_pages(
     (targets, pre_skipped)
 }
 
-/// 自动提取出的术语处于「待确认」状态，本轮翻译用不上（翻译只吃已确认术语），所以完成后在进度里说明
-pub(crate) const GLOSSARY_DONE_HINT: &str = "术语提取完成：术语待确认，本轮翻译未使用，确认后重译生效";
 
 pub(crate) fn seed_window_from_preceding(
     db: &DbManager,
@@ -269,16 +267,9 @@ pub async fn run_book_pages(
 
     let is_full_book = params.only_page_id.is_none() && params.page_indices.is_none_or(|v| v.is_empty());
     if is_full_book && !canceled && ran_any_translate {
-        let g_started = Instant::now();
-        let extracted = crate::pipeline::auto_glossary::maybe_auto_extract_book_glossary(
-            db, &client, cfg.translation, params.book_id,
-            || {
-                let _ = app.emit("pipeline:progress", make_step_event(params.book_id, mode_str, total_pages, total_pages, "glossary", "started", None, None, "正在自动提取整卷专有名词术语表…"));
-            },
-        ).await;
-        if extracted.is_some() {
-            let _ = app.emit("pipeline:progress", make_step_event(params.book_id, mode_str, total_pages, total_pages, "glossary", "done", Some(elapsed_ms_since(g_started)), None, GLOSSARY_DONE_HINT));
-        }
+        Box::pin(crate::pipeline::auto_glossary::run(db, &client, cfg.translation, params.book_id,
+            mode_str, total_pages, cancel_flag, |ev| { let _ = app.emit("pipeline:progress", ev); })).await;
+        canceled = cancel_flag.load(Ordering::Relaxed);
     }
 
     crate::ai::vram_reclaim::finalize_book_resources(db, hub, params.provider_id, None, ran_any_translate).await;

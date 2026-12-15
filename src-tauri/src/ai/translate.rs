@@ -169,6 +169,8 @@ impl TranslationRequest<'_> {
             lines.push(format!("【待校对初稿】{}", serde_json::Value::Array(values)));
         }
         let system = sys_parts.join("\n");
+        let keys = targets.iter().map(|b| format!("\"{}\"",b.index)).collect::<Vec<_>>().join(", ");
+        lines.push(format!("只输出 JSON 对象，键必须恰为 {keys}，单条也保留编号，不要输出数组。"));
         let task = lines.join("\n");
         let required = system.chars().count() + template.user_prompt.chars().count() + task.chars().count();
         if required > 12000 {
@@ -195,11 +197,43 @@ impl TranslationRequest<'_> {
         } else {
             serde_json::json!(text)
         };
-        let body = serde_json::json!({"model":cfg.model,"temperature":if draft.is_some(){0.2}else{0.3},
+        let mut body = serde_json::json!({"model":cfg.model,"temperature":if draft.is_some(){0.2}else{0.3},
         "messages":[{"role":"system","content":system},{"role":"user","content":content}]});
+        let structured = super::translate_structured::use_schema(cfg);
+        if structured {
+            body["response_format"] = super::translate_structured::response_format(&targets);
+        }
         let raw = Box::pin(post_chat_completion(client, cfg, &body)).await?;
-        let mut result = parse_translation_json_detailed(&raw, &targets)?;
+        let mut parsed = parse_translation_json_detailed(&raw, &targets);
+        if structured && parsed.as_ref().map_or(true, |r| !r.missing_indices.is_empty()) {
+            if let Some(err) = crate::pipeline::cancel_scope::check_canceled() { return Err(err); }
+            crate::logging::log_info("translate","format_retry","本机返回格式或编号不全，低温重试一次");
+            let next = super::translate_structured::retry_body(&body, &targets);
+            let retry = Box::pin(post_chat_completion(client, cfg, &next)).await
+                .and_then(|text| parse_translation_json_detailed(&text, &targets));
+            match (&mut parsed, retry) {
+                (Ok(original), Ok(extra)) => {
+                    for b in &targets {
+                        if let Some(value) = extra.translations.get(&b.id) {
+                            original.translations.entry(b.id.clone()).or_insert_with(|| value.clone());
+                            original.missing_indices.retain(|&i| i != b.index);
+                        }
+                    }
+                }
+                (Err(_), second) => parsed = second,
+                _ => {}
+            }
+        }
+        let mut result = parsed?;
         for b in &targets {
+            if !transcribe {
+                if let Some(term) = glossary.iter().find(|g| g.source_term == b.source_text.trim()) {
+                    let value = if term.is_do_not_translate { &term.source_term } else { &term.target_term };
+                    result.translations.insert(b.id.clone(), value.clone());
+                    result.missing_indices.retain(|&idx| idx != b.index);
+                    continue;
+                }
+            }
             if result.translations.get(&b.id).is_some_and(|s| {
                 glossary.iter().any(|g| {
                     g.is_do_not_translate && b.source_text.contains(&g.source_term) && !s.contains(&g.source_term)

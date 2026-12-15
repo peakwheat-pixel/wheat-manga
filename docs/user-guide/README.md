@@ -1,6 +1,6 @@
-# New Manga v2 使用手册
+# wheat-translator 使用手册
 
-Windows x64　·　v0.2.0　·　2026 年 12 月 12 日
+Windows x64　·　v1.0.0　·　2026 年 12 月 15 日
 
 ## 今天要做什么
 
@@ -16,7 +16,7 @@ Windows x64　·　v0.2.0　·　2026 年 12 月 12 日
 
 ## 完整目录
 
-- [01　认识 New Manga v2](01-start.md)
+- [01　认识 wheat-translator](01-start.md)
 - [02　安装、首次运行与升级](02-install.md)
 - [03　两页练习，从空书架到拿到成品](03-quick.md)
 - [04　安装检测、识别、擦除和超分插件](04-models.md)

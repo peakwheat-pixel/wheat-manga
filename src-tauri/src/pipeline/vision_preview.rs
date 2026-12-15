@@ -4,6 +4,21 @@ use crate::db::models_pipeline::RegionItem;
 use crate::error::{AppError, AppResult};
 use std::sync::Arc;
 
+pub fn order_for_vision<'a>(
+    rows: &[&'a RegionItem],
+    indices: &[usize],
+    image: Option<&ImageBuffer>,
+) -> (Vec<&'a RegionItem>, Vec<usize>) {
+    if image.is_some_and(|im| im.height > im.width.saturating_mul(2)) && rows.len() == indices.len() {
+        let mut pairs: Vec<_> = rows.iter().copied().zip(indices.iter().copied()).collect();
+        pairs.sort_by(|(a, _), (b, _)| {
+            a.bbox_y.total_cmp(&b.bbox_y).then_with(|| a.bbox_x.total_cmp(&b.bbox_x))
+        });
+        return pairs.into_iter().unzip();
+    }
+    (rows.to_vec(), indices.to_vec())
+}
+
 pub fn batches(rows: &[&RegionItem], image: Option<&ImageBuffer>) -> Vec<std::ops::Range<usize>> {
     let mut out = vec![];
     let mut start = 0;
@@ -21,14 +36,14 @@ pub fn batches(rows: &[&RegionItem], image: Option<&ImageBuffer>) -> Vec<std::op
             if end > start
                 && (count > 2400 || (image.is_some() && difficult && end - start >= 8)
                     || image.is_some_and(|im| {
-                        im.height > im.width.saturating_mul(3)
+                        im.height > im.width.saturating_mul(2)
                             && r.panel_index.is_some()
                             && rows[end - 1].panel_index != r.panel_index
                             && (hi - lo) * im.height as f64 > 1.1 * im.width as f64
                     })
                     || end - start >= 36
                     || image.is_some_and(|im| {
-                        im.height > im.width.saturating_mul(3) && (hi - lo) * im.height as f64 > 1.65 * im.width as f64
+                        im.height > im.width.saturating_mul(2) && (hi - lo) * im.height as f64 > 1.5 * im.width as f64
                     }))
             {
                 break;
@@ -90,7 +105,7 @@ pub async fn preview(raw: &Arc<ImageBuffer>, rows: &[&RegionItem], indices: &[us
             x = 0;
             right = w;
         }
-        if local || h > w.saturating_mul(3) {
+        if local || h > w.saturating_mul(2) {
             y = y.saturating_sub(pad);
             bottom = bottom.saturating_add(pad).min(h);
         } else {
@@ -131,4 +146,47 @@ pub async fn preview(raw: &Arc<ImageBuffer>, rows: &[&RegionItem], indices: &[us
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_region(id: &str, y: f64, h: f64) -> RegionItem {
+        RegionItem {
+            id: id.into(), page_id: "p1".into(), sort_order: 0, panel_index: Some(0),
+            bbox_x: 0.1, bbox_y: y, bbox_w: 0.3, bbox_h: h, polygon_json: None,
+            in_bubble: true, is_sfx: false,
+            source_text: "hello".into(), translated_text: "你好".into(),
+            font_family: None, font_size: Some(16.0), writing_mode: "horizontal".into(),
+            text_color: "#000000".into(), stroke_color: None, bg_color: Some("#ffffff".into()),
+            stroke_width: 0.0, rotation: 0.0, line_height: 1.2, letter_spacing: 0.0,
+            text_align: "center".into(), style_json: "{}".into(), inpaint_mode: "auto".into(),
+            translation_locked: false, inpaint_locked: false, region_locked: false,
+            manual_edited: false, updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn moderate_webtoon_aspect_triggers_batch_split() {
+        let img = ImageBuffer { width: 800, height: 2200, rgb: vec![] };
+        let r1 = dummy_region("r1", 0.05, 0.08);
+        let r2 = dummy_region("r2", 0.72, 0.08);
+        let rows = [&r1, &r2];
+        let split = batches(&rows, Some(&img));
+        assert_eq!(split, vec![0..1, 1..2]);
+    }
+
+    #[test]
+    fn webtoon_orders_mixed_y_before_batching_and_keeps_indices() {
+        let img = ImageBuffer { width: 800, height: 2200, rgb: vec![] };
+        let r_bot1 = dummy_region("b1", 0.80, 0.06);
+        let r_bot2 = dummy_region("b2", 0.90, 0.06);
+        let r_top = dummy_region("t0", 0.15, 0.06);
+        let rows = [&r_bot1, &r_bot2, &r_top];
+        let indices = [0, 1, 2];
+        let (ordered_rows, ordered_ids) = order_for_vision(&rows, &indices, Some(&img));
+        assert_eq!(ordered_ids, vec![2, 0, 1]);
+        assert_eq!(batches(&ordered_rows, Some(&img)), vec![0..1, 1..3]);
+    }
 }

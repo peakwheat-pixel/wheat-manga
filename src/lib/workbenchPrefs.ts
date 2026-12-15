@@ -44,7 +44,7 @@ export function isBasaltProvider(
   providerId: string,
   providers: Pick<ProviderConfig, 'provider_id' | 'name'>[],
 ): boolean {
-  if (providerId === 'basalt-qwen4') return true;
+  if (providerId === 'basalt-qwen4' || providerId.toLowerCase().startsWith('basalt')) return true;
   const matched = providers.find((p) => p.provider_id === providerId);
   return Boolean(matched && matched.name.toLowerCase().includes('basalt'));
 }
@@ -59,4 +59,11 @@ export function resolveModeForProviderChange(
     return 'staggered';
   }
   return currentMode;
+}
+
+/** Basalt 推荐方案对应的默认提示词模板 */
+export function recommendedTemplateForProvider(providerId: string): string | null {
+  if (providerId === 'basalt-plan3-gemma4-26b') return 'builtin-ja-casual';
+  if (providerId === 'basalt-plan1b-qwen4-heretic') return 'builtin-ko-webtoon';
+  return null;
 }

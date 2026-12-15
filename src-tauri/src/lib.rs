@@ -113,7 +113,7 @@ fn fatal_exit(title: &str, message: String) -> ! {
 pub fn run() {
     let paths = match AppPaths::resolve_default() {
         Ok(p) => p,
-        Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法初始化数据目录: {e}")),
+        Err(e) => fatal_exit("wheat-translator 启动失败", format!("无法初始化数据目录: {e}")),
     };
     // 同一数据根仅允许一个写入实例，锁随进程退出释放。
     let _instance = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
@@ -127,10 +127,10 @@ pub fn run() {
     let models_dir = paths.models_dir.clone();
     let db = match DbManager::open(paths) {
         Ok(d) => Arc::new(d),
-        Err(e) => fatal_exit("New Manga v2 启动失败", format!("无法打开 SQLite 数据库: {e}")),
+        Err(e) => fatal_exit("wheat-translator 启动失败", format!("无法打开 SQLite 数据库: {e}")),
     };
     logging::init(db.paths().logs_dir.clone());
-    logging::log_info("app", "startup", &format!("New Manga v2 {} 启动", env!("CARGO_PKG_VERSION")));
+    logging::log_info("app", "startup", &format!("wheat-translator {} 启动", env!("CARGO_PKG_VERSION")));
     let db_bg = db.clone();
     let engine_hub = Arc::new(EngineHub::new());
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -175,10 +175,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             desktop::finish_quit,
             commands::books::list_books,
+            commands::book_titles::suggest_book_title,
+            commands::book_titles::save_book_titles,
+            commands::title_catalog::open_gemini_web,
             commands::books::import_book_folder,
+            commands::chapters::split_folder_chapters,
             commands::books::import_book_archive,
             commands::books::import_book_pdf,
             commands::books::import_book_images,
+            commands::webtoon_split::smart_split_import_webtoon,
             commands::books::list_book_pages,
             commands::books::update_book_options,
             commands::books::delete_book,
@@ -245,6 +250,7 @@ pub fn run() {
             commands::pipeline::upsert_glossary_term,
             commands::pipeline::delete_glossary_term,
             commands::pipeline::extract_book_glossary,
+            commands::pipeline::cancel_glossary,
             commands::pipeline::confirm_book_glossary,
             commands::pipeline::discard_book_glossary,
             commands::pipeline::upsert_prompt_template,
@@ -275,7 +281,7 @@ pub fn run() {
         .build(tauri::generate_context!())
     {
         Ok(app) => app,
-        Err(e) => fatal_exit("New Manga v2 运行异常", format!("Tauri 主程序启动失败: {e}")),
+        Err(e) => fatal_exit("wheat-translator 运行异常", format!("Tauri 主程序启动失败: {e}")),
     };
 
     app.run(desktop::on_event);

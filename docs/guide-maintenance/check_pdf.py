@@ -4,7 +4,7 @@ import sys
 import pymupdf
 
 root = Path(__file__).resolve().parent.parent / "user-guide"
-doc = pymupdf.open(root / "New-Manga-v2.pdf")
+doc = pymupdf.open(root / "wheat-translator.pdf")
 outline = doc.get_toc()
 texts = [page.get_text() for page in doc]
 assert len([x for x in outline if x[0] == 1]) == len(list(root.glob("*.md")))

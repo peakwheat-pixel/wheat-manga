@@ -125,14 +125,38 @@ pub fn mask_to_polygon_sized(
     Some(left_pts)
 }
 
-/// 利用分镜框 panel_index 对检测区域做阅读顺序排序（支持 RTL/LTR/条漫）
+/// 利用分镜框 panel_index 对检测区域做阅读顺序排序（无分镜气泡按 y 锚点归位，不甩到页尾）
 pub fn sort_regions_reading_order(regions: &mut [DetectedRegion], rtl: bool) {
+    let mut panel_top_y = std::collections::HashMap::<u32, f32>::new();
+    for r in regions.iter() {
+        if let Some(p) = r.panel_index {
+            panel_top_y
+                .entry(p)
+                .and_modify(|y| *y = y.min(r.bbox[1]))
+                .or_insert(r.bbox[1]);
+        }
+    }
+    let anchor = |r: &DetectedRegion| {
+        r.panel_index
+            .and_then(|p| panel_top_y.get(&p).copied())
+            .unwrap_or(r.bbox[1])
+    };
+    let row_scale = if rtl { 12.0 } else { 24.0 };
     regions.sort_by(|a, b| {
-        a.panel_index.unwrap_or(u32::MAX).cmp(&b.panel_index.unwrap_or(u32::MAX)).then_with(|| {
-            ((a.bbox[1] * 12.0).round() as i32).cmp(&((b.bbox[1] * 12.0).round() as i32)).then_with(|| {
-                if rtl { b.bbox[0].total_cmp(&a.bbox[0]) } else { a.bbox[0].total_cmp(&b.bbox[0]) }
+        if a.panel_index.is_some() && a.panel_index == b.panel_index {
+            return ((a.bbox[1] * row_scale).round() as i32)
+                .cmp(&((b.bbox[1] * row_scale).round() as i32))
+                .then_with(|| if rtl { b.bbox[0].total_cmp(&a.bbox[0]) } else { a.bbox[0].total_cmp(&b.bbox[0]) });
+        }
+        let ay = anchor(a);
+        let by = anchor(b);
+        ((ay * 24.0).round() as i32)
+            .cmp(&((by * 24.0).round() as i32))
+            .then_with(|| match (a.panel_index, b.panel_index) {
+                (Some(pa), Some(pb)) => pa.cmp(&pb),
+                _ => ay.total_cmp(&by),
             })
-        })
+            .then_with(|| if rtl { b.bbox[0].total_cmp(&a.bbox[0]) } else { a.bbox[0].total_cmp(&b.bbox[0]) })
     });
 }
 
@@ -160,4 +184,29 @@ pub fn compute_vertical_tiles(height: u32, tile_h: u32, overlap: u32) -> Vec<(u3
         y += step;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reg(panel: Option<u32>, x: f32, y: f32) -> DetectedRegion {
+        DetectedRegion {
+            bbox: [x, y, 0.1, 0.05], polygon: None, mask_rle: None,
+            panel_index: panel, in_bubble: true, is_sfx: false, confidence: 0.9,
+        }
+    }
+
+    #[test]
+    fn unpaneled_bubbles_sort_by_y_anchor_instead_of_jumping_to_end() {
+        let mut items = vec![
+            reg(Some(0), 0.2, 0.46),
+            reg(Some(0), 0.5, 0.56),
+            reg(None, 0.3, 0.95),
+            reg(None, 0.3, 0.16),
+        ];
+        sort_regions_reading_order(&mut items, false);
+        let ys: Vec<(Option<u32>, i32)> = items.iter().map(|r| (r.panel_index, (r.bbox[1] * 100.0) as i32)).collect();
+        assert_eq!(ys, vec![(None, 16), (Some(0), 46), (Some(0), 56), (None, 95)]);
+    }
 }

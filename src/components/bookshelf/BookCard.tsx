@@ -98,9 +98,10 @@ export function BookCard({
 
       <div className="flex flex-1 flex-col gap-2.5 p-3.5">
         <div onClick={() => onOpenDetail(book)} className="cursor-pointer">
-          <h3 className="line-clamp-1 text-sm font-semibold text-[var(--ink)] hover:text-[var(--accent)]" title={book.title}>
-            {book.title}
+          <h3 className="line-clamp-1 text-sm font-semibold text-[var(--ink)] hover:text-[var(--accent)]" title={book.chinese_title || book.title}>
+            {book.chinese_title || book.title}
           </h3>
+          {book.chinese_title && <p className="truncate text-xs" title={book.title}>原名 · {book.title}</p>}
           <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]" title={book.source_path}>
             {book.description || book.source_path}
           </p>

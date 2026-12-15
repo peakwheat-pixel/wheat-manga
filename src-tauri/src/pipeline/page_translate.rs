@@ -41,6 +41,15 @@ pub(crate) async fn request_page_translation(
             (&loaded.0, &loaded.1)
         }
     };
+    // 延迟读取供应商时，按实际地址选择客户端，保证回环请求不经过系统代理。
+    let resolved_client;
+    let client = match cfg.translation {
+        TranslationSource::Stored { .. } => {
+            resolved_client = crate::security::endpoint::client_for_url(&llm.base_url)?;
+            &resolved_client
+        }
+        TranslationSource::Resolved(..) => cfg.client,
+    };
     tokio::select! {
         biased;
         _ = cancel_scope::wait_canceled() => Err(cancel_scope::canceled_error()),
@@ -55,7 +64,7 @@ pub(crate) async fn request_page_translation(
                 if resume && !llm.mode.review() {
                     return Err(AppError::Validation("已保留初稿，请选择带校对的方式或使用仅重试校对".into()));
                 }
-                let job=Job{db,client:cfg.client,cfg:llm,template,glossary:cfg.glossary,image:Some(raw_rgb),
+                let job=Job{db,client,cfg:llm,template,glossary:cfg.glossary,image:Some(raw_rgb),
                     action:if resume{Action::Review}else{Action::Translate}};
                 let out=Box::pin(job.run(&rows,&ids,context_window)).await?;
                 if !out.review_missing.is_empty() || out.review_error.is_some() {

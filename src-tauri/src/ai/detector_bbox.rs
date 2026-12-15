@@ -50,8 +50,14 @@ pub fn expand_region_bbox(
                 target_h = (target_w / 1.15).max(th).min(sh);
             }
 
-            let cx = ((sx0 + sx1) * 0.5).clamp(tx1 - target_w * 0.5, tx0 + target_w * 0.5);
-            let cy = ((sy0 + sy1) * 0.5).clamp(ty1 - target_h * 0.5, ty0 + target_h * 0.5);
+            // 同宽或同高时，半宽加减的舍入可使下限反超上限一个 ULP。
+            let center = |preferred: f32, lo: f32, hi: f32, size: f32| {
+                let left = hi - size * 0.5;
+                let right = lo + size * 0.5;
+                if left > right { (lo + hi) * 0.5 } else { preferred.clamp(left, right) }
+            };
+            let cx = center((sx0 + sx1) * 0.5, tx0, tx1, target_w);
+            let cy = center((sy0 + sy1) * 0.5, ty0, ty1, target_h);
 
             x0 = (cx - target_w * 0.5).max(sx0).min(tx0);
             x1 = (cx + target_w * 0.5).min(sx1).max(tx1);

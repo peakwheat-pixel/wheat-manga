@@ -107,6 +107,10 @@ pub(super) fn verify_staged_backup_db(
     }
     let expected = Connection::open_in_memory()?;
     super::schema::init_schema_and_seeds(&expected)?;
+    // 旧版备份尚无译名表，重新打开数据库时补建。
+    if !tables.contains("book_titles") {
+        expected.execute_batch("DROP TABLE book_titles")?;
+    }
     if schema(&check_conn)? != schema(&expected)? {
         return Err(AppError::Validation(
             "备份结构与应用不一致，拒绝附加触发器、视图或修改过的表".into(),

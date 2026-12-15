@@ -1,10 +1,10 @@
-# New Manga v2
+# wheat-translator
 
 基于 **Tauri 2 (Rust) + React 19 + TypeScript + Tailwind CSS** 构建的 Windows 单进程漫画本地翻译、擦除、精修与阅读桌面工作台。
 
-- 下载：[GitHub Releases](https://github.com/peakwheat-pixel/wheat-manga/releases)。当前源码版本 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）；已发布的安装包是 [v0.2.0](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)
+- 下载：[GitHub Releases](https://github.com/peakwheat-pixel/wheat-manga/releases)。当前源码版本 **v1.0.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）；此前已发布的安装包见 [v0.2.0](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)
 - 一级页面结构：书架（Bookshelf）、工作台（Workbench）、阅读器（Reader）、设置（Settings）
-- 点击侧栏底部「使用帮助」打开内置离线手册。按 F1 查看当前页面或弹窗的教程，按 Esc 返回。支持搜索功能名、故障现象和错误码，也可直接阅读[网页版](docs/user-guide/index.html)、[Markdown 目录](docs/user-guide/README.md)或 [PDF](docs/user-guide/New-Manga-v2.pdf)。
+- 点击侧栏底部「使用帮助」打开内置离线手册。按 F1 查看当前页面或弹窗的教程，按 Esc 返回。支持搜索功能名、故障现象和错误码，也可直接阅读[网页版](docs/user-guide/index.html)、[Markdown 目录](docs/user-guide/README.md)或 [PDF](docs/user-guide/wheat-translator.pdf)。
 
 ---
 
@@ -27,7 +27,7 @@
 - **数据安全与隔离**：
   - 只读引用本地目录、散图、ZIP/CBZ/PDF，绝不覆盖或删除磁盘原始漫画文件。
   - SQLite 强制 `PRAGMA journal_mode=WAL` + 单写者串行写通道，支持一键整库 `.zip` 备份与恢复（带边界校验与 `PRAGMA integrity_check`）。
-  - API Key 统一加密存入 Windows 凭据管理器（`keyring`，`service = "NewMangaV2"`），绝不明文落库。
+  - API Key 统一加密存入 Windows 凭据管理器（`keyring`，`service = "wheat-translator"`，兼容读取旧版 `"NewMangaV2"`），绝不明文落库。
 
 ---
 
@@ -35,7 +35,7 @@
 
 ### 1. 选择版本（Windows x64）
 
-当前源码版本为 **v0.2.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）。默认交付物是 **CUDA 免安装便携版文件夹** `New-Manga-v2_x64_cuda_portable/`（整个文件夹放到任意可写目录即可运行，数据保存在程序同级 `data\`）；NSIS `.exe` 与 MSI `.msi` 安装包只在「全部成果」口径下提供。已发布的安装包是 v0.2.0，见 [v0.2.0 发布页](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)（附 `SHA256SUMS.txt`）：
+当前源码版本为 **v1.0.0**（与 `src-tauri/tauri.conf.json` 的 `version` 一致）。默认交付物是 **CUDA 免安装便携版文件夹** `wheat-translator_x64_cuda_portable/`（整个文件夹放到任意可写目录即可运行，数据保存在程序同级 `data\`）；NSIS `.exe` 与 MSI `.msi` 安装包只在「全部成果」口径下提供。历史发布见 [v0.2.0 发布页](https://github.com/peakwheat-pixel/wheat-manga/releases/tag/v0.2.0)（附 `SHA256SUMS.txt`）：
 
 | 版本 | 适用场景 | 运行库说明 |
 | :--- | :--- | :--- |
@@ -47,7 +47,7 @@
 
 ### 2. 数据目录与便携模式
 
-- **默认安装模式**：数据存放于独立目录 `%APPDATA%\NewMangaV2\`（不读写旧版目录），内部结构为：
+- **默认安装模式**：数据存放于独立目录 `%APPDATA%\wheat-translator\`（若存在旧版 `%APPDATA%\NewMangaV2\library.sqlite` 则自动沿用，不读写早期 `com.newmanga.desktop`），内部结构为：
   - `library.sqlite`（主数据库）
   - `backups/`（整库备份 ZIP）
   - `cache/clean/`（擦除底图缓存）
@@ -58,7 +58,7 @@
   - `logs/`（运行日志）
   - `.instance.lock`（同一数据目录只允许一个实例运行）
   - `.restore-recovery/`（恢复备份进行中的现场标记，存在时拒绝启动）
-- **便携模式**：在 `new-manga-v2.exe` 同级目录新建空文件 `portable.flag`，应用会自动将上述目录切换为程序同级的 `data/`。
+- **便携模式**：在 `wheat-translator.exe` 同级目录新建空文件 `portable.flag`，应用会自动将上述目录切换为程序同级的 `data/`。
 
 ### 3. 准备外置模型与翻译后端
 
@@ -125,11 +125,11 @@ cargo check --manifest-path src-tauri/Cargo.toml --features cuda --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml --features cuda --lib
 
 # 默认打包：只输出 CUDA 免安装便携版文件夹（需要 CUDA 构建环境）
-# 产物：src-tauri\target\release-dist\New-Manga-v2_x64_cuda_portable\（不带版本号，升级时就地覆盖程序文件）
+# 产物：src-tauri\target\release-dist\wheat-translator_x64_cuda_portable\（不带版本号，升级时就地覆盖程序文件）
 npm run build:portable
 
 # 全量打包口径：按版本号各留一份
-# 产物：src-tauri\target\release-dist\v<version>\New-Manga-v2_<version>_x64_cuda_portable\
+# 产物：src-tauri\target\release-dist\v<version>\wheat-translator_<version>_x64_cuda_portable\
 node tools/build_portable.mjs --versioned
 
 # 安装包属于「全部成果」口径，仅在明确需要 NSIS + MSI 时使用

@@ -155,7 +155,7 @@ class WinApp:
         self.env = {**os.environ, "WINAPP_CLI_TELEMETRY_OPTOUT": "1"}
         self.main = until(
             lambda: self.window(lambda item: item["className"] == "Tauri Window"
-                                and item.get("title") == "New Manga v2"),
+                                and item.get("title") == "wheat-translator"),
             "找不到测试副本的主窗口",
             seconds=25,
         )["hwnd"]

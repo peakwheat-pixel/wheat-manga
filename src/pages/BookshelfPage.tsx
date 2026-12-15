@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { BookPlus, CheckSquare, Library, Search, Tag, Trash2, Upload, Zap } from 'lucide-react';
+import { TitleButton } from '@/components/bookshelf/TitleButton';
 import { BookCard } from '@/components/bookshelf/BookCard';
 import { BookDetailModal } from '@/components/bookshelf/BookDetailModal';
 import { BookFormModal, type BookFormMode } from '@/components/bookshelf/BookFormModal';
 import { ImportMenu } from '@/components/bookshelf/ImportMenu';
 import { TagManagerModal } from '@/components/bookshelf/TagManagerModal';
+import { WebtoonSplitImportDialog } from '@/components/bookshelf/WebtoonSplitImportDialog';
 import { useBatchBookRemoval } from '@/components/bookshelf/useBatchBookRemoval';
 import { ExportBookModal } from '@/components/export/ExportBookModal';
 import { Button } from '@/components/ui/Button';
@@ -47,6 +49,7 @@ export function BookshelfPage({
   const [detailBookId, setDetailBookId] = useState<string | null>(null);
   const [formMode, setFormMode] = useState<BookFormMode | null>(null);
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
+  const [webtoonSplitOpen, setWebtoonSplitOpen] = useState(false);
 
   const loadTags = useCallback(async () => {
     try {
@@ -104,7 +107,7 @@ export function BookshelfPage({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return shelfBooks.filter((b) => {
-      if (q && !b.title.toLowerCase().includes(q) && !b.source_path.toLowerCase().includes(q) && !b.description.toLowerCase().includes(q)) return false;
+      if (q && !b.title.toLowerCase().includes(q) && !b.chinese_title?.toLowerCase().includes(q) && !b.source_path.toLowerCase().includes(q) && !b.description.toLowerCase().includes(q)) return false;
       if (tagFilter && !b.tags.some((t) => t.id === tagFilter)) return false;
       if (statusFilter === 'unstarted') return b.done_count === 0 && b.failed_count === 0;
       if (statusFilter === 'in_progress') return b.done_count > 0 && b.done_count < b.page_count;
@@ -119,7 +122,7 @@ export function BookshelfPage({
     try {
       const added = await fn();
       await onRefreshBooks();
-      onNotify('info', `已只读导入《${added.title}》（共 ${added.page_count} 页）`);
+      onNotify('info', `已只读导入《${added.title}》（共 ${added.chapter_count} 章，${added.page_count} 页）`);
     } catch (err) {
       onNotify('error', String(err));
     } finally {
@@ -171,6 +174,7 @@ export function BookshelfPage({
             onImportArchive={(p) => void runImport(() => api.importArchive(p, languageHint, sfxPolicy))}
             onImportPdf={(p) => void runImport(() => api.importPdf(p, languageHint, sfxPolicy))}
             onImportImages={(ps) => void runImport(() => api.importImages(ps, languageHint, sfxPolicy))}
+            onOpenWebtoonSplit={() => setWebtoonSplitOpen(true)}
           />
           <Button variant="outline" onClick={() => setTagManagerOpen(true)}><Tag className="h-4 w-4" />管理标签</Button>
           <Button variant="secondary" onClick={() => void onOpenQuickWorkspace()}><Zap className="h-4 w-4" />快速翻译</Button>
@@ -180,7 +184,7 @@ export function BookshelfPage({
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1 max-w-xs">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[var(--ink-muted)]" />
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索书名、备注或路径..." className="pl-9" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索原名、译名、备注或路径..." className="pl-9" />
         </div>
         <Select className="w-36 text-xs" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}>
           <option value="all">全部状态 ({shelfBooks.length})</option>
@@ -192,6 +196,8 @@ export function BookshelfPage({
         <Button size="sm" variant={batch.active ? 'primary' : 'outline'} disabled={batch.removing} onClick={batch.toggle}>
           <CheckSquare className="h-3.5 w-3.5" />{batch.active ? '退出批量管理' : '批量管理'}
         </Button>
+        <TitleButton books={batch.active ? shelfBooks.filter(b => batch.selected.includes(b.id)) : filtered}
+          refresh={onRefreshBooks} disabled={batch.removing} />
         {batch.active && batch.selected.length > 0 && (
           <Button size="sm" variant="danger" disabled={batch.removing} onClick={() => batch.setConfirmOpen(true)}>
             <Trash2 className="h-3.5 w-3.5" />批量移除 ({batch.selected.length})
@@ -256,33 +262,20 @@ export function BookshelfPage({
         </div>
       )}
 
-      <BookDetailModal
-        book={detailBook} onClose={() => setDetailBookId(null)}
-        onEditBook={(b) => setFormMode({ kind: 'edit', book: b })}
-        onOpenWorkbench={onOpenWorkbench} onOpenReader={onOpenReader}
-        onExportBook={setExportingBook} onRefreshBooks={onRefreshBooks} onNotify={onNotify}
-      />
-      <BookFormModal
-        mode={formMode} tags={tags} onClose={() => setFormMode(null)}
-        onSaved={async () => { await onRefreshBooks(); }} onNotify={onNotify}
-      />
-      <TagManagerModal
-        open={tagManagerOpen} tags={tags} onClose={() => setTagManagerOpen(false)}
-        onChanged={async () => { await loadTags(); await onRefreshBooks(); }} onNotify={onNotify}
-      />
-      <ConfirmDialog
-        open={deletingBook !== null} title="从书架移除书籍？"
-        description={deletingBook ? `确定要移除《${deletingBook.title}》的书架索引与擦除缓存吗？磁盘上的原始漫画文件不会被删除。` : ''}
-        confirmLabel="确认移除" cancelLabel="保留" destructive
-        onConfirm={handleConfirmDelete} onCancel={() => setDeletingBook(null)}
-      />
-      <ConfirmDialog
-        open={batch.confirmOpen} title={`批量移除选中的 ${batch.selected.length} 本书籍？`}
-        description="仅移除书架索引与应用内缓存，磁盘上的原始漫画文件不会被删除。"
-        confirmLabel="确认批量移除" cancelLabel="取消" destructive
-        onConfirm={() => void batch.remove()} onCancel={() => batch.setConfirmOpen(false)}
-      />
+      <BookDetailModal book={detailBook} onClose={() => setDetailBookId(null)} onEditBook={(b) => setFormMode({ kind: 'edit', book: b })} onOpenWorkbench={onOpenWorkbench} onOpenReader={onOpenReader} onExportBook={setExportingBook} onRefreshBooks={onRefreshBooks} onNotify={onNotify} />
+      <BookFormModal mode={formMode} tags={tags} onClose={() => setFormMode(null)} onSaved={async () => { await onRefreshBooks(); }} onNotify={onNotify} />
+      <TagManagerModal open={tagManagerOpen} tags={tags} onClose={() => setTagManagerOpen(false)} onChanged={async () => { await loadTags(); await onRefreshBooks(); }} onNotify={onNotify} />
+      <ConfirmDialog open={deletingBook !== null} title="从书架移除书籍？" description={deletingBook ? `确定要移除《${deletingBook.title}》的书架索引与擦除缓存吗？磁盘上的原始漫画文件不会被删除。` : ''} confirmLabel="确认移除" cancelLabel="保留" destructive onConfirm={handleConfirmDelete} onCancel={() => setDeletingBook(null)} />
+      <ConfirmDialog open={batch.confirmOpen} title={`批量移除选中的 ${batch.selected.length} 本书籍？`} description="仅移除书架索引与应用内缓存，磁盘上的原始漫画文件不会被删除。" confirmLabel="确认批量移除" cancelLabel="取消" destructive onConfirm={() => void batch.remove()} onCancel={() => batch.setConfirmOpen(false)} />
       <ExportBookModal open={exportingBook !== null} book={exportingBook} onClose={() => setExportingBook(null)} onNotify={onNotify} />
+      <WebtoonSplitImportDialog
+        open={webtoonSplitOpen} defaultLanguageHint={languageHint} defaultSfxPolicy={sfxPolicy}
+        onClose={() => setWebtoonSplitOpen(false)}
+        onImported={async ({ book, report }) => {
+          await onRefreshBooks();
+          onNotify('info', `已智能切图导入《${book.title}》：${report.input_image_count}→${report.output_image_count} 张（纯色留白 ${report.solid_seam_cuts} 刀，${book.chapter_count} 章）`);
+        }}
+      />
     </div>
   );
 }

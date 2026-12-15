@@ -27,6 +27,10 @@ interface WorkbenchPageListProps {
   onRevealPageSource: (pageId: string) => void;
 }
 
+function pageLabel(page: PageItem) {
+  return page.status === 'inpainted' && page.translate_status === 'pending' ? '已擦除，待翻译' : page.status;
+}
+
 function statusDotClass(status: string): string {
   if (status === 'done') return 'bg-emerald-500';
   if (status === 'failed') return 'bg-rose-500';
@@ -186,7 +190,7 @@ export function WorkbenchPageList({
                   </span>
                   <div className="flex items-center gap-1">
                     {openIssues > 0 && <Badge tone="danger">{openIssues}</Badge>}
-                    <Badge tone={p.status === 'done' ? 'success' : p.status === 'failed' ? 'danger' : 'neutral'}>{p.status}</Badge>
+                    <Badge tone={p.status === 'done' ? 'success' : p.status === 'failed' ? 'danger' : 'neutral'}>{pageLabel(p)}</Badge>
                   </div>
                 </button>
               ) : (
@@ -194,7 +198,7 @@ export function WorkbenchPageList({
                   type="button"
                   onClick={() => onSelectPage(idx)}
                   onContextMenu={(e) => openContext(e, p)}
-                  title={`第 ${p.page_index + 1} 页（${p.status}）· 右键打开单页菜单`}
+                  title={`第 ${p.page_index + 1} 页（${pageLabel(p)}）· 右键打开单页菜单`}
                   className={cn(
                     'group relative block w-full overflow-hidden rounded-lg border p-1 text-left cursor-pointer transition-colors',
                     isActive

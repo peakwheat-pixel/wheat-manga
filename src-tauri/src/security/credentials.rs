@@ -2,10 +2,15 @@ use keyring::Entry;
 
 use crate::error::{AppError, AppResult};
 
-const SERVICE_NAME: &str = "NewMangaV2";
+const SERVICE_NAME: &str = "wheat-translator";
+const LEGACY_SERVICE_NAME: &str = "NewMangaV2";
 
 fn entry_for(account: &str) -> AppResult<Entry> {
     Entry::new(SERVICE_NAME, account).map_err(|e| AppError::Keyring(e.to_string()))
+}
+
+fn legacy_entry_for(account: &str) -> AppResult<Entry> {
+    Entry::new(LEGACY_SERVICE_NAME, account).map_err(|e| AppError::Keyring(e.to_string()))
 }
 
 pub fn is_valid_plugin_id(id: &str) -> bool {
@@ -34,20 +39,33 @@ pub fn set_secret(account: &str, secret: &str) -> AppResult<()> {
     }
     entry_for(account)?
         .set_password(trimmed)
-        .map_err(|e| AppError::Keyring(e.to_string()))
+        .map_err(|e| AppError::Keyring(e.to_string()))?;
+    // 写入新服务键后顺手清理旧服务键，防止后续读取歧义
+    if let Ok(legacy) = legacy_entry_for(account) {
+        let _ = legacy.delete_credential();
+    }
+    Ok(())
 }
 
 pub fn delete_secret(account: &str) -> AppResult<()> {
     match entry_for(account)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(AppError::Keyring(e.to_string())),
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(e) => return Err(AppError::Keyring(e.to_string())),
     }
+    if let Ok(legacy) = legacy_entry_for(account) {
+        let _ = legacy.delete_credential();
+    }
+    Ok(())
 }
 
 pub(crate) fn read_record(account: &str) -> AppResult<Option<String>> {
     match entry_for(account)?.get_password() {
         Ok(s) => Ok(Some(s)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring::Error::NoEntry) => match legacy_entry_for(account)?.get_password() {
+            Ok(s) => Ok(Some(s)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(AppError::Keyring(e.to_string())),
+        },
         Err(e) => Err(AppError::Keyring(e.to_string())),
     }
 }

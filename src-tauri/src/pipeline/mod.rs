@@ -1,7 +1,7 @@
 pub mod auto_glossary;
 pub mod brush_inpaint;
 pub mod brush_ops;
-mod cancel_scope;
+pub(crate) mod cancel_scope;
 pub mod inpaint_crop;
 pub mod mask_morph;
 pub mod mask_utils;

@@ -66,6 +66,7 @@ it('端点修改关闭 VLM 并使探测过期，保存需重新确认新端点�
 it('选择本地预设后手动更换地址会关闭 VLM，看图权限需重新启用', () => {
   renderSettings({ providers: [], activeProviderId: 'missing' });
   fireEvent.click(screen.getByRole('button', { name: '新增供应商' }));
+  fireEvent.click(screen.getByRole('button', { name: 'LM Studio' }));
   fireEvent.change(screen.getByPlaceholderText('API Key (可选)'), { target: { value: 'secret-from-previous-draft' } });
   fireEvent.change(screen.getByPlaceholderText(/启动命令/), { target: { value: 'old-local-server.exe' } });
   fireEvent.click(screen.getByRole('button', { name: 'Ollama 本地' }));
@@ -77,6 +78,8 @@ it('选择本地预设后手动更换地址会关闭 VLM，看图权限需重新
   fireEvent.change(screen.getByLabelText('接口地址'), { target: { value: 'https://remote.example.test/v1' } });
   expect((screen.getByLabelText('允许发送漫画预览图') as HTMLInputElement).checked).toBe(false);
   expect((screen.getByPlaceholderText('API Key (可选)') as HTMLInputElement).value).toBe('');
+  expect(screen.queryByPlaceholderText(/启动命令/)).toBeNull();
+  fireEvent.change(screen.getByLabelText('接口地址'), { target: { value: 'http://localhost:8080/v1' } });
   expect((screen.getByPlaceholderText(/启动命令/) as HTMLInputElement).value).toBe('');
 });
 
@@ -86,6 +89,7 @@ it('新增供应商表单会拦截无效地址和缺少必填字段', () => {
   expect((screen.getByRole('button', { name: '添加并保存' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('供应商标识'), { target: { value: 'sample-provider' } });
   fireEvent.change(screen.getByPlaceholderText('显示名称 (如 DeepSeek 云端)'), { target: { value: 'Sample' } });
+  fireEvent.change(screen.getByLabelText('接口地址'), { target: { value: 'https://example.test/v1' } });
   fireEvent.change(screen.getByPlaceholderText('模型名'), { target: { value: 'sample-model' } });
   expect((screen.getByRole('button', { name: '添加并保存' }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.change(screen.getByLabelText('接口地址'), { target: { value: 'https://example.test/v1?token=secret' } });

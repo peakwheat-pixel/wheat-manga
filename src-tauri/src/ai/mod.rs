@@ -34,6 +34,7 @@ pub mod translate_http;
 pub mod translate_parse;
 mod translate_repair;
 mod translate_budget;
+mod translate_structured;
 pub(crate) mod translate_retry;
 pub mod upscale_ort;
 pub mod vram_reclaim;

@@ -1,4 +1,9 @@
-use super::{cancel_scope, retry, step_progress::report_step, vision_preview};
+use super::{
+    cancel_scope, retry,
+    step_progress::report_step,
+    translation_state::{fingerprint, is_symbol_only_source, passthrough_symbol_text, save},
+    vision_preview,
+};
 use crate::ai::{traits::ImageBuffer, translate::*};
 use crate::db::{
     models::PromptTemplateItem,
@@ -82,17 +87,51 @@ impl Job<'_> {
         if rows.len() != indices.len() {
             return Err(AppError::Validation("气泡与编号不匹配".into()));
         }
-        crate::ai::llm_autostart::prepare(self.db, self.cfg).await?;
         let mut result = ParsedTranslation::default();
+        let (mut llm_rows, mut llm_ids) = (Vec::new(), Vec::new());
+        if self.action == Action::Ocr {
+            llm_rows.extend_from_slice(rows);
+            llm_ids.extend_from_slice(indices);
+        } else {
+            let (mut pass_rows, mut pass_map) = (Vec::new(), HashMap::new());
+            for (&r, &idx) in rows.iter().zip(indices) {
+                if is_symbol_only_source(&r.source_text) {
+                    pass_rows.push(r);
+                    let text = if matches!(self.action, Action::Review | Action::Suggest)
+                        && !r.translated_text.trim().is_empty()
+                    {
+                        r.translated_text.clone()
+                    } else {
+                        passthrough_symbol_text(&r.source_text)
+                    };
+                    pass_map.insert(r.id.clone(), text);
+                } else {
+                    llm_rows.push(r);
+                    llm_ids.push(idx);
+                }
+            }
+            if !pass_rows.is_empty() {
+                if self.action != Action::Suggest {
+                    let state = if self.action == Action::Review { "completed" } else { "not_required" };
+                    save(self.db, &pass_rows, &pass_map, None, state, self.action == Action::Single).await?;
+                }
+                result.translations.extend(pass_map);
+            }
+            if llm_rows.is_empty() {
+                return Ok(result);
+            }
+        }
+        crate::ai::llm_autostart::prepare(self.db, self.cfg).await?;
         let image = self.image.filter(|_| self.cfg.mode.vision());
         let mut history = context.to_vec();
-        let batches = vision_preview::batches(rows, image.map(Arc::as_ref));
+        let (ordered_rows, ordered_ids) = vision_preview::order_for_vision(&llm_rows, &llm_ids, image.map(Arc::as_ref));
+        let batches = vision_preview::batches(&ordered_rows, image.map(Arc::as_ref));
         for (i, range) in batches.iter().enumerate() {
             if let Some(e) = cancel_scope::check_canceled() {
                 return Err(e);
             }
-            let part = &rows[range.clone()];
-            let ids = &indices[range.clone()];
+            let part = &ordered_rows[range.clone()];
+            let ids = &ordered_ids[range.clone()];
             let inputs: Vec<_> = part
                 .iter()
                 .zip(ids)
@@ -224,59 +263,6 @@ impl Job<'_> {
         }
         Ok(result)
     }
-}
-
-async fn save(
-    db: &Arc<DbManager>,
-    rows: &[&RegionItem],
-    texts: &HashMap<String, String>,
-    expected: Option<&HashMap<String, String>>,
-    state: &'static str,
-    single: bool,
-) -> AppResult<()> {
-    if texts.is_empty() {
-        return Ok(());
-    }
-    let changes: Vec<_> = rows
-        .iter()
-        .filter_map(|r| {
-            Some((
-                r.id.clone(),
-                r.page_id.clone(),
-                r.source_text.clone(),
-                expected
-                    .and_then(|m| m.get(&r.id))
-                    .unwrap_or(&r.translated_text)
-                    .clone(),
-                texts.get(&r.id)?.clone(),
-                r.manual_edited,
-            ))
-        })
-        .collect();
-    let db = db.clone();
-    tokio::task::spawn_blocking(move ||db.write(move |c|{
-        let tx=c.transaction()?;
-        let now=chrono::Utc::now().to_rfc3339();
-        for (id,pid,source,old,new,manual) in changes {
-            let n=tx.execute("UPDATE regions SET translated_text=?1,updated_at=?2,
-                style_json=json_set(json_remove(CASE WHEN json_valid(style_json) THEN style_json ELSE '{}' END,
-                '$.translation_pending'),'$.review_status',?3,'$.review_hash',?10)
-                WHERE id=?5 AND page_id=?6 AND source_text=?7 AND translated_text=?8 AND translation_locked=0
-                AND manual_edited=?9 AND (?4 OR manual_edited=0 OR translated_text='' OR ?3 IN ('completed','failed')) AND EXISTS(SELECT 1 FROM pages WHERE id=?6 AND page_locked=0)",
-                rusqlite::params![new,now,state,single,id,pid,source,old,manual,fingerprint(&id,&source,&new)])?;
-            if single && state != "pending" {
-                super::translation_state::reconcile(&tx,&pid,&now)?;
-            }
-            if n!=1{return Err(AppError::Validation("气泡已修改或锁定，已停止回写".into()));}
-        }
-        tx.commit()?;
-        Ok(())
-    })).await.map_err(|e|AppError::Channel(e.to_string()))?
-}
-
-fn fingerprint(id: &str, source: &str, draft: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(serde_json::json!([id,source,draft]).to_string()))
 }
 
 pub fn pending(r: &RegionItem) -> bool {

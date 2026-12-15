@@ -41,7 +41,7 @@ export function TranslationModeSelect({ provider, disabled, onChange }: {
           role="menuitemradio" aria-checked={selected === mode}
           className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--bg)] focus:bg-[var(--bg)] disabled:opacity-60"
           onClick={() => { close(); onChange(mode); }}>
-          {selected === mode ? '✓ ' : ''}{name}{mode === 'vision' && !reason && ' · 推荐'}
+          {selected === mode ? '✓ ' : ''}{name}{mode === 'vision_review' && !reason && ' · 推荐'}
           <span className="block text-xs text-[var(--ink-muted)]">{reason || note}</span>
         </button>;
       })}

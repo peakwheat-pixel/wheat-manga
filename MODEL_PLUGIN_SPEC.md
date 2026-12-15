@@ -1,9 +1,9 @@
-# New Manga v2 — 外置模型插件与对拍规范 (`MODEL_PLUGIN_SPEC.md`)
+# wheat-translator — 外置模型插件与对拍规范 (`MODEL_PLUGIN_SPEC.md`)
 
 > 适用范围：阶段 2 接入 `ort`（ONNX CUDA）与 `candle`（SafeTensors CUDA）前先对齐此接口，确保所有模型热插拔、无硬编码、可量化对拍。
 
 ## 1. 外置 `models/` 目录结构
-默认位于 `%APPDATA%\NewMangaV2\models\`（便携模式位于程序同级 `data\models\`），启动时由 `src-tauri/src/ai/registry.rs` 自动扫描注册：
+默认位于 `%APPDATA%\wheat-translator\models\`（兼容旧版 `NewMangaV2\models\`；便携模式位于程序同级 `data\models\`），启动时由 `src-tauri/src/ai/registry.rs` 自动扫描注册：
 
 ```text
 models/
@@ -128,7 +128,7 @@ pub trait UpscaleEngine: Send + Sync {
 - 如果要让备选模型也服从全局阈值，需要改代码（让 `RtDetrDetector` 覆写 `set_conf_threshold`）；那会让它偏离参考实现使用的 0.35，与 `tools/model-bench` 的对拍达标冲突，做之前要先解决这一点。
 
 ### 局部重擦与 `inpaint_locked` 底图合成规则
-- 页面首次批处理擦除生成 `%APPDATA%\NewMangaV2\cache\clean\{book_id}\{page_id}.png`（便携模式位于 `data\cache\clean\...`）。
+- 页面首次批处理擦除生成 `%APPDATA%\wheat-translator\cache\clean\{book_id}\{page_id}.png`（便携模式位于 `data\cache\clean\...`）。
 - 当页面已存在 `clean_image_path` 且触发「整页重擦」或工作台「单框强制重擦 / 生成式重绘」时：以现有 `clean_image_path` 为画布基底，**严格跳过所有 `inpaint_locked = 1` 的框**；对目标未锁定框先从原图恢复膨胀掩膜及周边上下文像素，执行局部裁剪（crop + context pad）动态 LaMa 推理后，仅将目标掩膜内像素贴回 `clean_image_path` 并更新 `pages.updated_at`。
 
 ## 4. 16GB 显存协同规则（RTX 5070 Ti）

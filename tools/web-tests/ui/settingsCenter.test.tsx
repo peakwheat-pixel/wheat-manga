@@ -71,9 +71,10 @@ it('数字失败立即回滚，字色和自动字号开关控制实际写入参�
   await screen.findByText(/部分偏好保存失败/);
   await waitFor(() => expect(line).toHaveProperty('value', '1.15'));
   expect(screen.getByLabelText('默认行高滑块')).toHaveProperty('value', '1.15');
-  expect(screen.getByLabelText('默认字色')).toHaveProperty('disabled', true);
-  fireEvent.click(screen.getByLabelText('沿用原文字色'));
+  expect(screen.getByLabelText('默认字色')).toHaveProperty('disabled', false);
   fireEvent.change(screen.getByLabelText('默认字色'), { target: { value: '#314159' } });
+  await waitFor(() => expect(api.setSettingValue).toHaveBeenCalledWith('typeset.auto_text_color', false));
+  expect(screen.getByLabelText('沿用原文字色')).toHaveProperty('checked', false);
   fireEvent.click(screen.getByLabelText('按气泡面积自动适配字号'));
   expect(screen.getByLabelText('固定字号数值')).toHaveProperty('value', '26');
   await waitFor(() => expect(api.setSettingValue).toHaveBeenCalledWith('typeset.default_text_color', '#314159'));

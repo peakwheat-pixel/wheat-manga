@@ -32,6 +32,18 @@ pub fn restore(app: &AppHandle) {
     }
 }
 
+fn tray_icon(app: &AppHandle) -> Option<tauri::image::Image<'_>> {
+    tauri::image::Image::from_bytes(include_bytes!("../../icons/tray.png"))
+        .ok()
+        .or_else(|| app.default_window_icon().cloned())
+}
+
+fn window_icon(app: &AppHandle) -> Option<tauri::image::Image<'_>> {
+    tauri::image::Image::from_bytes(include_bytes!("../../icons/128x128.png"))
+        .ok()
+        .or_else(|| app.default_window_icon().cloned())
+}
+
 fn install(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开主窗口", true, None::<&str>)?;
     let progress = MenuItem::with_id(app, "progress", "显示翻译进度", true, None::<&str>)?;
@@ -40,11 +52,11 @@ fn install(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "退出软件", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &progress, &release, &separator, &quit])?;
     let mut tray = TrayIconBuilder::with_id("desktop")
-        .tooltip("New Manga v2")
+        .tooltip("wheat-translator")
         .menu(&menu)
         .show_menu_on_left_click(false);
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
+    if let Some(icon) = tray_icon(app) {
+        tray = tray.icon(icon);
     }
     tray.on_tray_icon_event(|tray, event| {
         if matches!(
@@ -82,6 +94,9 @@ fn install(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn setup(app: &tauri::App, signal: instance::Signal) {
     let handle = app.handle();
+    if let (Some(window), Some(icon)) = (handle.get_webview_window("main"), window_icon(handle)) {
+        let _ = window.set_icon(icon);
+    }
     let available = match install(handle) {
         Ok(()) => true,
         Err(e) => {
@@ -232,11 +247,11 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
 mod tests {
     use crate::{ai::idle_reaper::read_kill_llm_on_idle, commands::settings_validation::save_setting_validated};
     #[test]
-    fn tray_blocks_old_idle_termination_and_reopens_with_saved_preferences() {
+    fn idle_service_policy_is_independent_of_tray_and_persists() {
         let (_root, paths, db) = crate::tests_final_audit::tmp_fa("tray");
         let set = |key: &str, val: bool| save_setting_validated(&db, key.into(), val.into()).unwrap();
         set("vram.kill_llm_on_idle", true);
-        assert!(!read_kill_llm_on_idle(&db));
+        assert!(read_kill_llm_on_idle(&db));
         set("desktop.close_to_tray", false);
         assert!(read_kill_llm_on_idle(&db));
         set("desktop.close_to_tray", true);
@@ -245,9 +260,28 @@ mod tests {
         assert!(save_setting_validated(&db, "desktop.close_to_tray".into(), 1.into()).is_err());
         drop(db);
         let db = crate::db::DbManager::open(paths).unwrap();
-        assert!(!read_kill_llm_on_idle(&db));
+        assert!(read_kill_llm_on_idle(&db));
         let settings = crate::db::repo_settings::get_all_settings(&db).unwrap();
         assert_eq!(settings["desktop.start_hidden"], true);
         assert_eq!(settings["desktop.stop_services"], false);
+    }
+
+    #[test]
+    fn embedded_tray_and_window_icons_decode_with_rich_rgba_pixels() {
+        for (bytes, expected) in [
+            (include_bytes!("../../icons/tray.png").as_slice(), 32u32),
+            (include_bytes!("../../icons/128x128.png").as_slice(), 128u32),
+        ] {
+            let img = tauri::image::Image::from_bytes(bytes).expect("PNG 图标必须能被解码");
+            assert_eq!(img.width(), expected);
+            assert_eq!(img.height(), expected);
+            let rgba = img.rgba();
+            assert_eq!(rgba.len(), (expected * expected * 4) as usize);
+            // 校验包含透明圆角边角、丰富色彩（非纯色占位块）
+            assert!(rgba.chunks_exact(4).any(|px| px[3] == 0));
+            assert!(rgba.chunks_exact(4).filter(|px| px[3] > 200).count() > (expected * expected / 2) as usize);
+            let unique: std::collections::HashSet<[u8; 4]> = rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
+            assert!(unique.len() > 20);
+        }
     }
 }

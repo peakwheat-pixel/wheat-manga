@@ -31,7 +31,7 @@ EXPORTS = (
     Export("book.zip", "选择路径并导出", f"导出 {BOOK}", "create", "使用原图继续"),
     Export("book.pdf", "选择路径并导出", f"导出 {BOOK}", "rewrite", "使用原图继续"),
     Export("page.png", "导出PNG", "导出第 1 页 PNG", "create", "使用原图导出"),
-    Export("proof.json", "导出 NewManga JSON", "导出整书校对 JSON", "replace"),
+    Export("proof.json", "导出 wheat-translator JSON", "导出整书校对 JSON", "replace"),
     Export("proof.txt", "导出 LabelPlus TXT", "导出整书 LabelPlus TXT", "create"),
 )
 ACTIONS = ("cancel", "changed", "saved")
@@ -63,7 +63,7 @@ class WebView:
             except (URLError, TimeoutError, ConnectionError):
                 return None
             matches = [target for target in targets
-                       if target["url"] == "http://tauri.localhost/" and target["title"] == "New Manga v2"]
+                       if target["url"] == "http://tauri.localhost/" and target["title"] == "wheat-translator"]
             require(len(matches) <= 1, "发现多个应用调试目标")
             if matches:
                 url = matches[0]["webSocketDebuggerUrl"]
@@ -224,7 +224,7 @@ def run_worker(run, tool, schema, desktop):
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1",
     }
     env.pop("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", None)
-    app = subprocess.Popen([str(app_dir / "new-manga-v2.exe")], cwd=app_dir, env=env,
+    app = subprocess.Popen([str(app_dir / "wheat-translator.exe")], cwd=app_dir, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            creationflags=CREATE_NO_WINDOW)
     print(f"独立桌面 {desktop}，测试进程 {app.pid}", flush=True)

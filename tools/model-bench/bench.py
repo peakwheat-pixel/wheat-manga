@@ -217,7 +217,7 @@ def evaluate_case(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="New Manga v2 模型对拍评估")
+    parser = argparse.ArgumentParser(description="wheat-translator 模型对拍评估")
     parser.add_argument("--ref-dir", required=True)
     parser.add_argument("--rust-dir", required=True)
     parser.add_argument("--out-dir", required=True)

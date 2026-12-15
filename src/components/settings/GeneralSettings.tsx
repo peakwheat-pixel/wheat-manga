@@ -25,6 +25,6 @@ export function GeneralSettings({values, save}: {
         <span>{label}<span className="mt-1 block text-xs text-[var(--ink-muted)]">{unavailable ? '仅支持 Windows' : note}</span></span>
       </label>;
     })}
-    <p className="text-xs text-[var(--ink-secondary)]">启用关闭到托盘后，闲置释放只卸载模型权重，保留服务进程。下次翻译可能需要重新加载权重。</p>
+    <p className="text-xs text-[var(--ink-secondary)]">关闭到托盘不会立即停止服务。可在「流水线策略」中单独设置闲置后是否结束服务。</p>
   </Card>;
 }

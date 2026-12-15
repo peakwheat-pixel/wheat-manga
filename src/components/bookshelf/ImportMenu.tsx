@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, FileArchive, FileText, FolderOpen, Images } from 'lucide-react';
+import { ChevronDown, FileArchive, FileText, FolderOpen, Images, Scissors } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
@@ -15,6 +15,7 @@ interface ImportMenuProps {
   onImportArchive: (path: string) => void;
   onImportPdf: (path: string) => void;
   onImportImages: (paths: string[]) => void;
+  onOpenWebtoonSplit: () => void;
 }
 
 export function ImportMenu({
@@ -27,6 +28,7 @@ export function ImportMenu({
   onImportArchive,
   onImportPdf,
   onImportImages,
+  onOpenWebtoonSplit,
 }: ImportMenuProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -103,7 +105,7 @@ export function ImportMenu({
           </div>
           <div className="grid grid-cols-1 gap-1 border-t border-[var(--border)] pt-2">
             <Button size="sm" variant="ghost" className="justify-start" onClick={() => void pickFolder()}>
-              <FolderOpen className="h-3.5 w-3.5" /> 导入文件夹成书
+              <FolderOpen className="h-3.5 w-3.5" /> 导入文件夹成书 · 按目录分章
             </Button>
             <Button size="sm" variant="ghost" className="justify-start" onClick={() => void pickArchive()}>
               <FileArchive className="h-3.5 w-3.5" /> 导入 ZIP / CBZ 成书
@@ -113,6 +115,19 @@ export function ImportMenu({
             </Button>
             <Button size="sm" variant="ghost" className="justify-start" onClick={() => void pickImages()}>
               <Images className="h-3.5 w-3.5" /> 导入零散多图成书
+            </Button>
+          </div>
+          <div className="border-t border-[var(--border)] pt-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="w-full justify-start text-[var(--accent)]"
+              onClick={() => {
+                setExpanded(false);
+                onOpenWebtoonSplit();
+              }}
+            >
+              <Scissors className="h-3.5 w-3.5" /> 条漫智能切图并导入
             </Button>
           </div>
         </div>

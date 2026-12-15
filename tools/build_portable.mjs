@@ -1,11 +1,11 @@
 // 默认打包交付口径（AGENTS.md §6）：只产出 CUDA 免安装便携版文件夹，不生成安装包与压缩包。
-// 默认输出到 release-dist/New-Manga-v2_x64_cuda_portable/（不带版本号，覆盖同一个使用中的便携目录）；
-// 只有「全量打包」时才加 --versioned，按版本号输出到 release-dist/v<version>/New-Manga-v2_<version>_x64_cuda_portable/。
+// 默认输出到 release-dist/wheat-translator_x64_cuda_portable/（不带版本号，覆盖同一个使用中的便携目录）；
+// 只有「全量打包」时才加 --versioned，按版本号输出到 release-dist/v<version>/wheat-translator_<version>_x64_cuda_portable/。
 // 步骤：设置 NM_CUDA_BUNDLE=1 后执行 `tauri build --features cuda --no-bundle`，构建期由 stage_win_crt.mjs
 // 把运行库暂存到 src-tauri/gen/win-crt/；再把 exe、运行库 DLL、LICENSE、便携标记与使用说明组装到目标目录。
 // 用法：node tools/build_portable.mjs [--dry-run] [--skip-build] [--versioned]
 //   --dry-run    只打印将要做的事与已具备的文件，不构建、不写任何文件
-//   --skip-build 跳过构建只组装（要求 target/release/new-manga-v2.exe 已经是 --features cuda 构建出来的）
+//   --skip-build 跳过构建只组装（要求 target/release/wheat-translator.exe 已经是 --features cuda 构建出来的）
 //   --versioned  按版本号输出到 v<version>/ 子目录（「全量打包」口径），默认不带版本号
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +17,7 @@ const TAURI_DIR = path.join(REPO_ROOT, "src-tauri");
 const RELEASE_DIR = path.join(TAURI_DIR, "target", "release");
 const DIST_ROOT = path.join(TAURI_DIR, "target", "release-dist");
 const STAGED_DIR = path.join(TAURI_DIR, "gen", "win-crt");
-const EXE_NAME = "new-manga-v2.exe";
+const EXE_NAME = "wheat-translator.exe";
 const README_NAME = "使用说明-免安装便携版.txt";
 // CUDA 便携版缺了任何一个都不算完整：MSVC CRT 四件套、ORT CUDA Provider 两个、CUDA 运行时与 cuDNN 主库
 const REQUIRED_DLLS = [
@@ -34,7 +34,7 @@ const BUILD_ARGS = ["tauri", "build", "--features", "cuda", "--no-bundle"];
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has("--dry-run");
 const skipBuild = args.has("--skip-build");
-// 「全量打包」口径才按版本号分子目录；默认输出到固定的 New-Manga-v2_x64_cuda_portable/，升级时就地覆盖程序文件
+// 「全量打包」口径才按版本号分子目录；默认输出到固定的 wheat-translator_x64_cuda_portable/，升级时就地覆盖程序文件
 const versioned = args.has("--versioned");
 const say = (msg) => console.log(`[build_portable] ${msg}`);
 
@@ -56,8 +56,8 @@ function fail(msg) {
   process.exit(1);
 }
 
-// 默认目标：release-dist/New-Manga-v2_x64_cuda_portable/（不带版本号，同一目录多次覆盖，便于长期使用）
-// --versioned 目标：release-dist/v<version>/New-Manga-v2_<version>_x64_cuda_portable/（保留每个版本各一份）
+// 默认目标：release-dist/wheat-translator_x64_cuda_portable/（不带版本号，同一目录多次覆盖，便于长期使用）
+// --versioned 目标：release-dist/v<version>/wheat-translator_<version>_x64_cuda_portable/（保留每个版本各一份）
 function readInfo() {
   const conf = JSON.parse(fs.readFileSync(path.join(TAURI_DIR, "tauri.conf.json"), "utf8"));
   const version = String(conf.version);
@@ -90,13 +90,13 @@ function build() {
 }
 
 function readme(version, dllCount) {
-  return `New Manga v2 (v${version}) - Windows x64 CUDA 免安装便携版使用说明
+  return `wheat-translator (v${version}) - Windows x64 CUDA 免安装便携版使用说明
 ==============================================================
 
 1. 快速启动
    - 左下「使用帮助」打开内置离线手册；按 F1 查看当前功能教程，Esc 返回。
    - 请把整个文件夹放在有写权限的磁盘目录（不要放在压缩包预览里直接运行，也不要放在只读位置）。
-   - 直接双击 new-manga-v2.exe 即可使用。
+   - 直接双击 wheat-translator.exe 即可使用。
    - 本目录自带 portable.flag 标记文件，所有个人数据保存在程序同级的 data\\ 目录（不写入系统 AppData）：
      - data\\library.sqlite      主数据库（导入只建立只读引用，不会修改或删除磁盘上的原漫画文件）
      - data\\backups\\            整库备份
@@ -106,7 +106,7 @@ function readme(version, dllCount) {
      - data\\models\\             外置 AI 模型目录
      - data\\fonts\\              自定义 .ttf / .otf 漫画字体
      - data\\logs\\               运行日志
-   - 想改用系统目录（%APPDATA%\\NewMangaV2）时，先退出程序，再把本目录的 portable.flag 移走。
+   - 想改用系统目录（%APPDATA%\\wheat-translator，升级兼容旧版 %APPDATA%\\NewMangaV2）时，先退出程序，再把本目录的 portable.flag 移走。
 
 2. 运行环境要求
    - Windows 10 / 11 x64，以及 Microsoft Edge WebView2 Runtime（Windows 11 自带）。
@@ -135,6 +135,29 @@ function readme(version, dllCount) {
 `;
 }
 
+function refreshWinShellIcon(exePath) {
+  if (process.platform !== "win32") return;
+  const escaped = exePath.replace(/'/g, "''");
+  const dirEscaped = path.dirname(exePath).replace(/'/g, "''");
+  const ps = `
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WinShellNotify {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  public static extern void SHChangeNotify(int wEventId, uint uFlags, string dwItem1, IntPtr dwItem2);
+  [DllImport("shell32.dll")]
+  public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+}
+'@
+[WinShellNotify]::SHChangeNotify(0x00002000, 0x0005, '${escaped}', [IntPtr]::Zero)
+[WinShellNotify]::SHChangeNotify(0x00001000, 0x0005, '${dirEscaped}', [IntPtr]::Zero)
+[WinShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+`;
+  spawnSync("powershell", ["-NoProfile", "-Command", ps], { stdio: "ignore", windowsHide: true });
+  spawnSync("ie4uinit.exe", ["-show"], { stdio: "ignore", windowsHide: true });
+}
+
 function assemble({ version, distDir }, exe, dlls) {
   fs.mkdirSync(distDir, { recursive: true });
   // 不清空目标目录：它可能是正在使用中的便携目录，data\\、models\\、fonts\\ 里是用户数据
@@ -146,6 +169,7 @@ function assemble({ version, distDir }, exe, dlls) {
   }
   fs.writeFileSync(path.join(distDir, "portable.flag"), "portable\n");
   fs.writeFileSync(path.join(distDir, README_NAME), readme(version, dlls.length), "utf8");
+  refreshWinShellIcon(path.join(distDir, EXE_NAME));
   if (stale.length > 0) say(`目标目录里有 ${stale.length} 个本次构建不再携带的旧 DLL（${stale.join(", ")}），没有删除，确认不需要后可手动清理`);
 }
 

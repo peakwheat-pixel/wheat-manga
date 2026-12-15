@@ -19,7 +19,10 @@ from transformers import AutoImageProcessor, AutoModel
 REPO_ID = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
 HAYAI_REVISION = os.environ.get("HAYAI_REVISION", "90fc61482c33858ee9ea227cd797f6fdff33345c")
 APPDATA_ROOT = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData/Roaming"))
-DEFAULT_OUT = pathlib.Path(os.environ.get("NEW_MANGA_MODELS_DIR") or (APPDATA_ROOT / "NewMangaV2/models")) / "ocr/hayai-v2.7-onnx"
+DEFAULT_OUT = pathlib.Path(
+    os.environ.get("NEW_MANGA_MODELS_DIR")
+    or (APPDATA_ROOT / "wheat-translator/models" if (APPDATA_ROOT / "wheat-translator/models").exists() else APPDATA_ROOT / "NewMangaV2/models")
+) / "ocr/hayai-v2.7-onnx"
 
 
 def _rms(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:

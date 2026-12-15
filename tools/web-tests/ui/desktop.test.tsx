@@ -19,13 +19,13 @@ it('常规设置四个默认值及保存键对应真实功能', () => {
     ['desktop.start_hidden',true],['desktop.autostart',true]]);
 });
 
-it('常驻优先于旧的闲置杀进程设置，关闭常驻后恢复旧偏好', () => {
+it('托盘常驻不影响用户主动选择的闲置结束策略', () => {
   const renderCard = (tray:boolean) => <PipelineDefaultsCard settingsMap={{
     'desktop.close_to_tray':tray,'vram.kill_llm_on_idle':true,
   }} onSetSetting={vi.fn()}/>;
   const {rerender} = render(renderCard(true));
   const box = screen.getByLabelText('闲置释放时结束本软件启动的本机翻译服务') as HTMLInputElement;
-  expect(box.disabled && !box.checked).toBe(true);
+  expect(!box.disabled && box.checked).toBe(true);
   rerender(renderCard(false));
   expect(!box.disabled && box.checked).toBe(true);
 });

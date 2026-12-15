@@ -206,6 +206,7 @@ export const api = {
   upsertGlossaryTerm: (input: SaveGlossaryInput) =>
     invoke<GlossaryTermItem>('upsert_glossary_term', { input }),
   deleteGlossaryTerm: (id: string) => invoke<void>('delete_glossary_term', { id }),
+  cancelGlossary: () => invoke<void>('cancel_glossary'),
   extractBookGlossary: (bookId: string, providerId?: string) =>
     invoke<GlossaryTermItem[]>('extract_book_glossary', {
       bookId,

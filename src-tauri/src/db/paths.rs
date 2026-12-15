@@ -20,7 +20,17 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// 自动探测便携模式（仅认 portable.flag 防误判）或 %APPDATA%\NewMangaV2 并确保标准子目录存在
+    pub(crate) fn resolve_standard_root(data_dir: &Path) -> PathBuf {
+        let new_root = data_dir.join("wheat-translator");
+        let legacy_root = data_dir.join("NewMangaV2");
+        if !new_root.join("library.sqlite").exists() && legacy_root.join("library.sqlite").exists() {
+            legacy_root
+        } else {
+            new_root
+        }
+    }
+
+    /// 自动探测便携模式（仅认 portable.flag 防误判）或 %APPDATA%\wheat-translator（兼容历史 NewMangaV2）并确保标准子目录存在
     pub fn resolve_default() -> AppResult<Self> {
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(exe_dir) = exe_path.parent() {
@@ -32,8 +42,7 @@ impl AppPaths {
 
         let base_dirs =
             BaseDirs::new().ok_or_else(|| AppError::Validation("无法获取系统 AppData 目录".to_string()))?;
-        let root = base_dirs.data_dir().join("NewMangaV2");
-        Self::from_root(root, false)
+        Self::from_root(Self::resolve_standard_root(base_dirs.data_dir()), false)
     }
 
     /// 基于指定根目录初始化标准目录树（亦用于单元测试隔离）
@@ -91,5 +100,23 @@ impl AppPaths {
             }
         }
         Some(joined)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppPaths;
+    #[test]
+    fn resolve_standard_root_falls_back_to_legacy_only_when_new_missing() {
+        let base = std::env::temp_dir().join(format!("wt_paths_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(AppPaths::resolve_standard_root(&base), base.join("wheat-translator"));
+        std::fs::create_dir_all(base.join("NewMangaV2")).unwrap();
+        std::fs::write(base.join("NewMangaV2").join("library.sqlite"), b"stub").unwrap();
+        assert_eq!(AppPaths::resolve_standard_root(&base), base.join("NewMangaV2"));
+        std::fs::create_dir_all(base.join("wheat-translator")).unwrap();
+        std::fs::write(base.join("wheat-translator").join("library.sqlite"), b"stub").unwrap();
+        assert_eq!(AppPaths::resolve_standard_root(&base), base.join("wheat-translator"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

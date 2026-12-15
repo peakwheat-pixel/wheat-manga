@@ -19,6 +19,8 @@ pub struct ChapterSummary {
     pub page_count: i64,
     pub done_count: i64,
     pub failed_count: i64,
+    #[serde(default)]
+    pub awaiting_translation: i64,
     pub first_page_index: Option<i64>,
     pub created_at: String,
     pub updated_at: String,
@@ -28,6 +30,7 @@ pub struct ChapterSummary {
 pub struct BookSummary {
     pub id: String,
     pub title: String,
+    pub chinese_title: String,
     pub source_type: String,
     pub source_path: String,
     pub language_hint: String,

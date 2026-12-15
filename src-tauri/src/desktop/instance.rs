@@ -14,7 +14,7 @@ mod windows {
     fn name(root: &Path) -> Vec<u16> {
         let path = root.canonicalize().unwrap_or_else(|_| root.to_owned());
         let hash = Sha256::digest(path.to_string_lossy().to_lowercase().as_bytes());
-        format!(r"Local\NewMangaV2-{:x}", hash)
+        format!(r"Local\wheat-translator-{:x}", hash)
             .encode_utf16()
             .chain([0])
             .collect()

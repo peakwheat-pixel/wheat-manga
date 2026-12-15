@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 TARGET = ROOT / "src-tauri" / "target"
 WORK = TARGET / "portable-export-qa"
-DEFAULT_PACKAGE = TARGET / "release-dist" / "New-Manga-v2_x64_cuda_portable"
+DEFAULT_PACKAGE = TARGET / "release-dist" / "wheat-translator_x64_cuda_portable"
 WINAPP_VERSION = "0.8.0"
 WINAPP_URL = f"https://github.com/microsoft/winappCli/releases/download/v{WINAPP_VERSION}/winappcli-x64.zip"
 WINAPP_ZIP_SHA256 = "67a8e1d39421a5ef5309c7017327c6a70ea6215a0e56e47ec22a7e9ec3b914e6"
@@ -89,7 +89,7 @@ def worker_python(temporary):
 
 
 def package_files(package):
-    exe = package / "new-manga-v2.exe"
+    exe = package / "wheat-translator.exe"
     marker = package / "portable.flag"
     dlls = sorted(path for path in package.glob("*.dll") if path.is_file())
     names = {path.name.lower() for path in dlls}

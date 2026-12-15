@@ -5,6 +5,7 @@ import {
   DEFAULT_WORKBENCH_PREFS,
   isBasaltProvider,
   parseWorkbenchPrefs,
+  recommendedTemplateForProvider,
   resolveModeForProviderChange,
 } from '../../src/lib/workbenchPrefs.ts';
 
@@ -48,4 +49,7 @@ test('选择 Basalt 供应商自动默认切换错峰模式，其他供应商保
   assert.equal(resolveModeForProviderChange('full', 'custom-basalt', providers), 'staggered');
   assert.equal(resolveModeForProviderChange('full', 'ollama-local', providers), 'full');
   assert.equal(resolveModeForProviderChange('detect', 'ollama-local', providers), 'detect');
+  assert.equal(recommendedTemplateForProvider('basalt-plan3-gemma4-26b'), 'builtin-ja-casual');
+  assert.equal(recommendedTemplateForProvider('basalt-plan1b-qwen4-heretic'), 'builtin-ko-webtoon');
+  assert.equal(recommendedTemplateForProvider('ollama-local'), null);
 });

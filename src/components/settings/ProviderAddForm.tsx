@@ -14,53 +14,7 @@ interface ProviderAddFormProps {
 
 const THINKING_NOTE = '附带 reasoning_effort=off 跳过思考过程以提速（不支持时自动降级）。';
 
-const PROVIDER_PRESETS = [
-  {
-    id: 'basalt-qwen4',
-    label: 'Basalt · Qwen4-35B NVFP4',
-    name: 'Basalt · Qwen4-35B NVFP4',
-    base_url: 'http://127.0.0.1:8080/v1',
-    model: 'Qwen4-35B-A3B',
-    vlm_enabled: true,
-    disable_thinking: true,
-  },
-  {
-    id: 'ollama-local',
-    label: 'Ollama 本地',
-    name: '本地 Ollama',
-    base_url: 'http://127.0.0.1:11434/v1',
-    model: 'qwen3.5:9b',
-    vlm_enabled: true,
-    disable_thinking: true,
-  },
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    name: 'DeepSeek 云端',
-    base_url: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
-    vlm_enabled: false,
-    disable_thinking: false,
-  },
-  {
-    id: 'siliconflow',
-    label: 'SiliconFlow',
-    name: 'SiliconFlow 云端',
-    base_url: 'https://api.siliconflow.cn/v1',
-    model: 'Qwen/Qwen2.5-72B-Instruct',
-    vlm_enabled: false,
-    disable_thinking: false,
-  },
-  {
-    id: 'gemini-openai',
-    label: 'Gemini OpenAI 兼容',
-    name: 'Gemini (OpenAI 兼容)',
-    base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-2.5-flash',
-    vlm_enabled: false,
-    disable_thinking: false,
-  },
-] as const;
+import { PROVIDER_PRESETS, groups } from './providerPresets';
 
 export function ProviderAddForm({
   existingProviders,
@@ -71,7 +25,7 @@ export function ProviderAddForm({
   const [form, setForm] = useState({
     provider_id: '',
     name: '',
-    base_url: 'https://api.openai.com/v1',
+    base_url: '',
     model: '',
     vlm_enabled: false,
     disable_thinking: false,
@@ -125,13 +79,16 @@ export function ProviderAddForm({
 
   return (
     <div className="mt-3 space-y-2.5 rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg)] p-3.5">
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <span className="text-[var(--ink-muted)]">常用预设一键填充：</span>
-        {PROVIDER_PRESETS.map((p) => (
-          <Button key={p.id} size="sm" variant="outline" onClick={() => applyPreset(p)}>
-            {p.label}
-          </Button>
-        ))}
+      <div className="space-y-2 text-xs">
+        <h3 className="font-semibold">选择服务，再填写模型名和密钥</h3>
+        {groups.map(group => <div key={group} className="flex flex-wrap items-center gap-1.5">
+          <span className="w-24 text-[var(--ink-muted)]">{group}</span>
+          {PROVIDER_PRESETS.filter(p => p.group === group).map(p =>
+            <Button key={p.id} size="sm" variant={form.name === p.name ? 'primary' : 'outline'}
+              disabled={saving} onClick={() => applyPreset(p)}>{p.name}</Button>)}
+        </div>)}
+        <p>本机需运行对应服务。云端和网关使用各自的 API Key，默认不发送漫画图片。切换预设会清空密钥和启动命令。</p>
+        <p>仅支持 OpenAI 兼容的 Chat Completions。填入基础地址，模型名以账号可用列表为准。保存后测试连接。</p>
       </div>
 
       <div className="grid gap-2 md:grid-cols-2">
@@ -140,20 +97,20 @@ export function ProviderAddForm({
       </div>
       <div className="grid gap-2 md:grid-cols-3">
         <Input value={form.base_url} onChange={(e) => setForm((s) => ({ ...s, base_url: e.target.value, vlm_enabled: false, api_key: '', launch_command: '' }))} placeholder="Base URL" aria-label="接口地址" />
-        <Input value={form.model} onChange={(e) => setForm((s) => ({ ...s, model: e.target.value }))} placeholder="模型名" />
+        <Input value={form.model} onChange={(e) => setForm((s) => ({ ...s, model: e.target.value }))} aria-label="模型名" placeholder="模型名" />
         <Input type="password" value={form.api_key} onChange={(e) => setForm((s) => ({ ...s, api_key: e.target.value }))} placeholder="API Key (可选)" />
       </div>
-      <div className="space-y-1">
+      {isLoopbackUrl(form.base_url) && <div className="space-y-1">
         <Input
-          disabled={!isLoopbackUrl(form.base_url)} value={form.launch_command}
+         value={form.launch_command}
           onChange={(e) => setForm((s) => ({ ...s, launch_command: e.target.value }))}
           placeholder="启动命令（可选，如 C:\path\basalt.exe serve --port 8080）"
         />
         <p className="text-[10px] text-[var(--ink-muted)]">
           翻译前若该地址没有在监听，自动执行这条命令把本机服务拉起来，等端口就绪后再发请求；留空则不自动拉起。
-          只有本机回环地址（127.0.0.1 / localhost）会执行命令。闲置后自动卸载模型，下次翻译时再次拉起。
+          只有本机回环地址（127.0.0.1 / localhost）会执行命令。闲置时是否结束服务由流水线策略控制。
         </p>
-      </div>
+      </div>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] cursor-pointer" title={vlmSendNote}>

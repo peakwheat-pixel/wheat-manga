@@ -1,4 +1,7 @@
 pub mod archive_order;
+pub mod book_titles;
+pub mod title_catalog;
+mod gemini_title;
 pub mod books;
 pub mod chapters;
 pub mod export;
@@ -13,3 +16,4 @@ pub mod plugin_auth;
 pub(crate) mod provider_store;
 pub mod vision;
 pub mod assistance;
+pub mod webtoon_split;

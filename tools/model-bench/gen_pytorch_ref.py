@@ -21,7 +21,10 @@ from detector_preprocess import detector_preprocess, run_reference_detector
 warnings.filterwarnings("ignore")
 
 _APPDATA = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData/Roaming"))
-DEFAULT_MODELS = pathlib.Path(os.environ.get("NEW_MANGA_MODELS_DIR") or (_APPDATA / "NewMangaV2/models"))
+DEFAULT_MODELS = pathlib.Path(
+    os.environ.get("NEW_MANGA_MODELS_DIR")
+    or (_APPDATA / "wheat-translator/models" if (_APPDATA / "wheat-translator/models").exists() else _APPDATA / "NewMangaV2/models")
+)
 HAYAI_REPO = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
 HAYAI_REVISION = os.environ.get("HAYAI_REVISION", "90fc61482c33858ee9ea227cd797f6fdff33345c")
 RTDETR_REPO = "ogkalu/comic-text-and-bubble-detector"

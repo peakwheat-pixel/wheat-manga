@@ -1,237 +1,171 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, CheckCheck, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { api } from '@/lib/tauri';
-import type { GlossaryTermItem } from '@/lib/types';
+import type { GlossaryTermItem, PipelineProgressEvent } from '@/lib/types';
 
-function isAutoPending(note: string | null): boolean {
-  const t = (note ?? '').trim();
-  return t === 'auto' || t.startsWith('auto:');
-}
+const pending = (t: GlossaryTermItem) => /^auto(:|$)/.test(t.note?.trim() ?? '');
 
-interface GlossaryModalProps {
+interface Props {
   open: boolean;
-  bookId: string;
+  bookId: string | null;
   providerId?: string;
   onClose: () => void;
   onNotify: (kind: 'info' | 'error', text: string) => void;
+  settings?: boolean;
 }
 
-export function GlossaryModal({
-  open,
-  bookId,
-  providerId,
-  onClose,
-  onNotify,
-}: GlossaryModalProps) {
-  const dlgRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
+export function GlossaryModal({ open, bookId, providerId, onClose, onNotify, settings }: Props) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const title = useId();
   const [terms, setTerms] = useState<GlossaryTermItem[]>([]);
-  const [sourceTerm, setSourceTerm] = useState('');
-  const [targetTerm, setTargetTerm] = useState('');
-  const [doNotTranslate, setDoNotTranslate] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const loadTerms = async () => {
-    try {
-      setTerms(await api.listGlossaryTerms(bookId));
-    } catch (err) {
-      onNotify('error', String(err));
-    }
+  const [editing, edit] = useState<string | null>(null);
+  const [source, setSource] = useState('');
+  const [target, setTarget] = useState('');
+  const [keep, setKeep] = useState(false);
+  const [message, report] = useState('');
+  const [busy, setBusy] = useState('');
+  const [automatic, setAutomatic] = useState(false);
+  const [deadline, setDeadline] = useState(0);
+  const [now, tick] = useState(0);
+  const [refresh, reload] = useState(0);
+  const visible = open || automatic;
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const activeCount = new Set(terms.filter(t => !pending(t) && (t.is_do_not_translate || t.target_term.trim())).map(t => t.source_term)).size;
+  const candidates = terms.filter(t => t.book_id === bookId && pending(t));
+  const reset = (term?: GlossaryTermItem) => {
+    edit(term?.id ?? null);
+    setSource(term?.source_term ?? '');
+    setTarget(term?.target_term ?? '');
+    setKeep(term?.is_do_not_translate ?? false);
   };
 
   useEffect(() => {
-    const dlg = dlgRef.current;
-    if (!dlg) return;
-    if (open) {
-      if (!dlg.open) dlg.showModal();
-      void loadTerms();
-    } else if (dlg.open) {
-      dlg.close();
-    }
-  }, [open, bookId]);
+    if (settings) return;
+    const receive = (event: Event) => {
+      const ev = (event as CustomEvent<PipelineProgressEvent>).detail;
+      if (ev.book_id !== bookId) return;
+      if (ev.step_status === 'failed') {
+        onNotify('error', ev.message);
+        report(ev.message);
+      }
+      if (ev.step_status === 'review' || ev.step_status === 'pending') {
+        const start = Date.now();
+        tick(start);
+        setDeadline(ev.step_status === 'review' ? start + 10000 : 0);
+        setAutomatic(true);
+        reload(n => n + 1);
+        report(ev.step_status === 'review' ? '未确认的条目保留为建议，后续确认后可重译。' : ev.message);
+      }
+      if (ev.step_status === 'done' && visible) {
+        setDeadline(0);
+        report(ev.message);
+      }
+    };
+    window.addEventListener('glossary:progress', receive);
+    return () => window.removeEventListener('glossary:progress', receive);
+  }, [bookId, settings, onNotify, visible]);
 
-  const handleAdd = async () => {
-    if (!sourceTerm.trim()) return;
-    try {
-      await api.upsertGlossaryTerm({
-        id: null,
-        book_id: bookId,
-        source_term: sourceTerm.trim(),
-        target_term: doNotTranslate ? '' : targetTerm.trim(),
-        is_do_not_translate: doNotTranslate,
-        note: null,
-      });
-      setSourceTerm('');
-      setTargetTerm('');
-      setDoNotTranslate(false);
-      await loadTerms();
-    } catch (err) {
-      onNotify('error', String(err));
-    }
-  };
+  useEffect(() => {
+    if (!deadline || !visible) return;
+    const id = window.setInterval(() => {
+      tick(Date.now());
+      if (Date.now() >= deadline) window.clearInterval(id);
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [deadline, visible]);
 
-  const handleExtract = async () => {
-    setBusy(true);
+  useEffect(() => {
+    if (!visible) { ref.current?.close(); return; }
+    if (!ref.current?.open) ref.current?.showModal();
+    let current = true;
+    setTerms([]);
+    void api.listGlossaryTerms(bookId ?? undefined).then(items => {
+      if (current) setTerms(items);
+    }, err => { if (current) report(String(err)); });
+    return () => { current = false; };
+  }, [visible, bookId, refresh]);
+
+  const run = async (action: () => Promise<string>, kind = '保存') => {
+    if (busy) return;
+    setBusy(kind);
+    report('');
     try {
-      const next = await api.extractBookGlossary(bookId, providerId || undefined);
-      setTerms(next);
-      const pending = next.filter((t) => isAutoPending(t.note)).length;
-      onNotify('info', `术语提取完成，新增待确认 ${pending} 条（确认后方才生效）`);
-    } catch (err) {
-      onNotify('error', String(err));
+      const msg = await action();
+      reset();
+      report(msg);
+    } catch (e) {
+      report(String(e));
     } finally {
-      setBusy(false);
+      try { setTerms(await api.listGlossaryTerms(bookId ?? undefined)); }
+      catch (err) { report(String(err)); }
+      setBusy('');
     }
   };
+  const save = () => run(async () => {
+    await api.upsertGlossaryTerm({ id: editing, book_id: bookId, source_term: source.trim(),
+      target_term: keep ? '' : target.trim(), is_do_not_translate: keep, note: null });
+    return '已保存，后续翻译使用此规则。';
+  });
+  const extract = () => bookId && run(async () => {
+    const next = await api.extractBookGlossary(bookId, providerId || undefined);
+    const ids = new Set(terms.map(t => t.id));
+    const added = next.filter(t => !ids.has(t.id) && pending(t)).length;
+    return added ? '新增 ' + added + ' 条建议，请确认后使用。' : '没有新增候选，模型未找到新词或候选已存在。';
+  }, '提取');
 
-  const pendingCount = terms.filter((t) => isAutoPending(t.note)).length;
-
-  return (
-    <dialog
-      data-help-topic="p08"
-      ref={dlgRef}
-      aria-labelledby={titleId}
-      onClose={() => {
-        if (dlgRef.current) dlgRef.current.returnValue = '';
-        onClose();
-      }}
-      className="m-auto w-full max-w-2xl rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-[var(--ink)] shadow-xl"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 id={titleId} className="text-base font-bold text-[var(--ink)]">
-          书籍术语表与禁翻表（10 秒快速确认）
-        </h1>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {pendingCount > 0 && (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    const n = await api.confirmBookGlossary(bookId);
-                    await loadTerms();
-                    onNotify('info', `已确认 ${n} 条术语，后续翻译生效`);
-                  } catch (err) { onNotify('error', String(err)); }
-                }}
-              >
-                <CheckCheck className="h-3.5 w-3.5" />
-                全部确认（{pendingCount}）
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={async () => {
-                  try {
-                    const n = await api.discardBookGlossary(bookId);
-                    await loadTerms();
-                    onNotify('info', `已丢弃 ${n} 条未确认术语`);
-                  } catch (err) { onNotify('error', String(err)); }
-                }}
-              >
-                丢弃未确认
-              </Button>
-            </>
-          )}
-          <Button size="sm" variant="primary" disabled={busy} onClick={handleExtract}>
-            <Sparkles className="h-3.5 w-3.5" />
-            {busy ? '正在汇总提取...' : '整卷 OCR 自动提取'}
-          </Button>
-        </div>
+  return <dialog ref={ref} aria-labelledby={title} data-help-topic="p08"
+    onCancel={e => { if (busy) e.preventDefault(); }}
+    onClose={() => { reset(); setAutomatic(false); setDeadline(0); report(''); onClose(); }}
+    className="m-auto w-full max-w-3xl space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs text-[var(--ink)] shadow-xl">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 id={title} className="text-base font-semibold">{bookId ? '本书' : '全局'}术语表与禁翻表</h2>
+      {bookId && (busy === '提取'
+        ? <Button size="sm" onClick={() => void api.cancelGlossary().catch(e => report(String(e)))}>取消提取</Button>
+        : <Button size="sm" variant="primary" disabled={!!busy || seconds > 0} onClick={extract}>从已有 OCR 提取</Button>)}
+    </div>
+    <p className="leading-5 text-[var(--ink-secondary)]">{bookId
+      ? '提取会将本书已有的 OCR 文字样本发给' + (settings ? '默认翻译供应商' : '当前翻译供应商') + '，不发送图片。建议确认后生效。本书同名规则优先于全局。'
+      : '全局规则应用于所有书籍。可在每本书的术语表中单独覆盖。'}已完成的页面需重译才会变化。</p>
+    {busy === '提取' ? <p role="status">正在汇总原文并等待模型返回，可以取消。</p>
+      : (message || seconds > 0) && <p role="status" className="rounded bg-[var(--bg)] p-2 text-[var(--accent)]">
+        {seconds > 0 ? '还剩约 ' + seconds + ' 秒，确认的条目用于本轮，超时保留其余建议。' : message}</p>}
+    <fieldset disabled={!!busy} className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="min-w-28 flex-1" aria-label="原文术语" placeholder="原文，如 太郎" value={source} onChange={e => setSource(e.target.value)} />
+        <Input className="min-w-28 flex-1" aria-label="目标译名" placeholder={keep ? '保持原文' : '目标译名'} disabled={keep}
+          value={keep ? '' : target} onChange={e => setTarget(e.target.value)} />
+        <label className="flex gap-1"><input type="checkbox" checked={keep} onChange={e => setKeep(e.target.checked)} />禁翻</label>
+        <Button size="sm" disabled={!source.trim() || (!keep && !target.trim())} onClick={save}>{editing ? '保存并确认' : '添加'}</Button>
+        {editing && <Button size="sm" onClick={() => reset()}>取消编辑</Button>}
       </div>
-
-      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
-        <Input
-          value={sourceTerm}
-          onChange={(e) => setSourceTerm(e.target.value)}
-          placeholder="原文专有名词（如 太郎）"
-        />
-        <Input
-          value={targetTerm}
-          disabled={doNotTranslate}
-          onChange={(e) => setTargetTerm(e.target.value)}
-          placeholder={doNotTranslate ? '禁翻：保持原文' : '目标译名'}
-        />
-        <label className="flex items-center gap-1.5 px-2 text-xs text-[var(--ink-secondary)]">
-          <input
-            type="checkbox"
-            checked={doNotTranslate}
-            onChange={(e) => setDoNotTranslate(e.target.checked)}
-          />
-          禁翻
-        </label>
-        <Button size="sm" variant="secondary" onClick={handleAdd}>
-          <Plus className="h-3.5 w-3.5" />
-          添加
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <span>已生效 {activeCount} 条 · 待确认 {candidates.length} 条</span>
+        {!!candidates.length && bookId && <>
+          <Button size="sm" variant="primary" onClick={() => run(async () => '已确认 ' + await api.confirmBookGlossary(bookId) + ' 条')}>全部确认</Button>
+          <Button size="sm" onClick={() => { if (window.confirm('丢弃本书所有待确认建议？')) void run(async () => '已丢弃 ' + await api.discardBookGlossary(bookId) + ' 条'); }}>丢弃未确认</Button>
+        </>}
       </div>
-
-      <div className="mt-4 max-h-72 space-y-1.5 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3">
-        {terms.length === 0 ? (
-          <div className="py-6 text-center text-xs text-[var(--ink-muted)]">
-            暂无术语约束。可手动添加，或跑完 OCR 后点击「整卷 OCR 自动提取」。
-          </div>
-        ) : (
-          terms.map((t) => (
-            <div
-              key={t.id}
-              className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium text-[var(--ink)]">{t.source_term}</span>
-                <span>→</span>
-                {t.is_do_not_translate ? (
-                  <Badge tone="amber">禁翻</Badge>
-                ) : (
-                  <span className="text-[var(--accent)]">{t.target_term}</span>
-                )}
-                {isAutoPending(t.note) && <Badge tone="amber">待确认</Badge>}
-                <Badge tone="neutral">{t.book_id ? '本书' : '全局'}</Badge>
-              </div>
-              <div className="flex items-center gap-1">
-                {isAutoPending(t.note) && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    title="确认此条"
-                    onClick={async () => {
-                      try {
-                        await api.upsertGlossaryTerm({ ...t, note: null });
-                        await loadTerms();
-                      } catch (err) { onNotify('error', String(err)); }
-                    }}
-                  >
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  </Button>
-                )}
-                <Button
-                size="icon"
-                variant="ghost"
-                onClick={async () => {
-                  try {
-                    await api.deleteGlossaryTerm(t.id);
-                    await loadTerms();
-                  } catch (err) {
-                    onNotify('error', String(err));
-                  }
-                }}
-              >
-                <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
-              </Button>
-              </div>
-            </div>
-          ))
-        )}
+      <div className="max-h-72 divide-y divide-[var(--border)] overflow-y-auto rounded-lg border border-[var(--border)]">
+        {!terms.length && <p className="p-4 text-center">暂无术语。填写原文和目标译名，或勾选禁翻保留原文。</p>}
+        {terms.map(t => <div key={t.id} className="flex flex-wrap items-center gap-2 p-2">
+          <span className="text-[var(--ink-muted)]">{t.book_id ? '本书' : '全局'}</span>
+          <span className="min-w-24 flex-1 break-all">{t.source_term} → {t.is_do_not_translate ? '禁翻 · 保持原文' : t.target_term}</span>
+          {pending(t) && <span className="text-amber-600">待确认</span>}
+          {t.book_id === bookId && <>
+            {pending(t) && <Button size="sm" onClick={() => run(async () => {
+              await api.upsertGlossaryTerm({ ...t, note: null }); return '已确认此条';
+            })}>确认</Button>}
+            <Button size="sm" onClick={() => reset(t)}>编辑</Button>
+            <Button size="sm" variant="ghost" onClick={() => {
+              if (window.confirm('删除术语「' + t.source_term + '」？')) void run(async () => {
+                await api.deleteGlossaryTerm(t.id); return '已删除';
+              });
+            }}>删除</Button>
+          </>}
+        </div>)}
       </div>
-
-      <form method="dialog" className="mt-4 flex justify-end">
-        <Button type="submit" value="close" variant="outline" autoFocus>
-          关闭
-        </Button>
-      </form>
-    </dialog>
-  );
+    </fieldset>
+    <div className="flex justify-end"><Button disabled={!!busy} onClick={() => ref.current?.close()}>关闭</Button></div>
+  </dialog>;
 }

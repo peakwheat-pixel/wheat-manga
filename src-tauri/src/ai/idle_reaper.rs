@@ -31,7 +31,6 @@ pub fn read_idle_release_secs(db: &DbManager) -> u64 {
 pub fn read_kill_llm_on_idle(db: &DbManager) -> bool {
     repo_settings::get_all_settings(db)
         .ok()
-        .filter(|s| s.get("desktop.close_to_tray").and_then(|v|v.as_bool()) == Some(false))
         .and_then(|s| s.get("vram.kill_llm_on_idle").and_then(|v| v.as_bool()))
         .unwrap_or(false)
 }

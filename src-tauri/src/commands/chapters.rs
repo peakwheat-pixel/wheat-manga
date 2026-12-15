@@ -165,3 +165,11 @@ pub async fn import_dropped_paths(
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?
 }
+
+#[tauri::command]
+pub async fn split_folder_chapters(state: State<'_, AppState>, book_id: String) -> AppResult<usize> {
+    let _guard = state.try_acquire_lock("目录分章", "按文件夹分章")?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::db::folder_chapters::rebuild(&db, book_id))
+        .await.map_err(|e| AppError::Channel(e.to_string()))?
+}

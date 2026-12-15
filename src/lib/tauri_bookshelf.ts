@@ -23,7 +23,46 @@ export interface BatchDeleteBooksResult {
   failures: { book_id: string; error: string }[];
 }
 
+export interface WebtoonSplitOptions {
+  merge_first: boolean;
+  target_height: number;
+  min_height: number;
+  max_height: number;
+  hard_max_height: number;
+  output_format: 'auto' | 'png';
+}
+
+export interface WebtoonSplitReport {
+  output_dir: string;
+  input_image_count: number;
+  output_image_count: number;
+  passthrough_count: number;
+  solid_seam_cuts: number;
+  low_grad_cuts: number;
+  fallback_cuts: number;
+  chapter_dirs: number;
+}
+
+export interface WebtoonSplitImportInput {
+  source_type: 'folder' | 'images';
+  paths: string[];
+  output_dir: string;
+  language_hint?: LanguageHint;
+  sfx_policy?: SfxPolicy;
+  options: WebtoonSplitOptions;
+}
+
+export interface WebtoonSplitImportResult {
+  book: BookSummary;
+  report: WebtoonSplitReport;
+}
+
 export const bookshelfApi = {
+  suggestBookTitle: (bookId: string, original: string, providerId: string | null, googleSearch = false, catalog?: string) =>
+    invoke<{ title: string; original: string; id?: number; evidence?: { sources: [string, string][]; suggestions: string[] } }[]>('suggest_book_title', { bookId, original, providerId, googleSearch, catalog }),
+  openGeminiWeb: () => invoke<void>('open_gemini_web'),
+  saveBookTitles: (entries: { id: string; original: string; expected: string; title: string }[]) =>
+    invoke<void>('save_book_titles', { entries }),
   createBook: (
     title: string,
     languageHint: LanguageHint,
@@ -61,6 +100,7 @@ export const bookshelfApi = {
   batchDeleteBooks: (bookIds: string[]) =>
     invoke<BatchDeleteBooksResult>('batch_delete_books', { bookIds }),
 
+  splitFolderChapters: (bookId: string) => invoke<number>('split_folder_chapters', { bookId }),
   listBookChapters: (bookId: string) =>
     invoke<ChapterSummary[]>('list_book_chapters', { bookId }),
 
@@ -131,4 +171,7 @@ export const bookshelfApi = {
       targetBookId: targetBookId ?? null,
       chapterTitle: chapterTitle ?? null,
     }),
+
+  smartSplitImportWebtoon: (input: WebtoonSplitImportInput) =>
+    invoke<WebtoonSplitImportResult>('smart_split_import_webtoon', { input }),
 };

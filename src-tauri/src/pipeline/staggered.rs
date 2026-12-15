@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use reqwest::Url;
 use tauri::{AppHandle, Emitter};
@@ -21,10 +20,10 @@ use crate::pipeline::cancel_scope;
 use crate::pipeline::orchestrator::{
     resolve_active_models, resolve_detector_conf_threshold, resolve_inpaint_strategy,
     resolve_llm_config, resolve_mask_dilate_offset, seed_window_from_preceding, select_target_pages,
-    BookPipelineParams, GLOSSARY_DONE_HINT,
+    BookPipelineParams,
 };
 use crate::pipeline::page_runner::{OnlyBranch, PageRunConfig, TranslationSource};
-use crate::pipeline::step_progress::{elapsed_ms_since, make_step_event, run_page_streaming};
+use crate::pipeline::step_progress::run_page_streaming;
 
 fn resolved_loopback_target(translation: TranslationSource<'_>) -> Option<(String, Option<String>)> {
     let TranslationSource::Resolved(llm, _) = translation else {
@@ -213,18 +212,10 @@ where
         }
 
         let is_full_book = params.only_page_id.is_none() && params.page_indices.is_none_or(|v| v.is_empty());
-        if is_full_book {
-            let t_len = translate_queue.len();
-            let g_started = Instant::now();
-            let extracted = crate::pipeline::auto_glossary::maybe_auto_extract_book_glossary(
-                db, &client, translation, params.book_id,
-                || emit(make_step_event(params.book_id, "staggered", 0, t_len, "glossary", "started", None, None, "正在自动提取整卷专有名词术语表…")),
-            ).await;
-            if extracted.is_some() {
-                emit(make_step_event(params.book_id, "staggered", t_len, t_len, "glossary", "done", Some(elapsed_ms_since(g_started)), None, GLOSSARY_DONE_HINT));
-            }
-        }
-
+        let reviewed = if is_full_book {
+            Box::pin(crate::pipeline::auto_glossary::run(db, &client, translation, params.book_id,
+                "staggered", translate_queue.len(), cancel_flag, &mut emit)).await
+        } else { None };
         let t_total = translate_queue.len();
         let mut window: VecDeque<TranslatePageContext> = VecDeque::with_capacity(4);
         let mut last_page_idx: Option<i64> = None;
@@ -239,7 +230,7 @@ where
                     .map_err(|e| AppError::Channel(e.to_string()))?;
             }
             let ctx_slice: Vec<_> = window.iter().cloned().collect();
-            let tr_cfg = PageRunConfig { only_branch: Some(OnlyBranch::Translate), retry_only_failed_branch: is_translate_resume(page) || cfg.retry_only_failed_branch, ..cfg };
+            let tr_cfg = PageRunConfig { glossary: reviewed.as_deref().unwrap_or(cfg.glossary), only_branch: Some(OnlyBranch::Translate), retry_only_failed_branch: is_translate_resume(page) || cfg.retry_only_failed_branch, ..cfg };
             ran_any_translate = true;
             let run_page = cancel_scope::with_cancel_flag(Some(cancel_flag.clone()), run_page_streaming(db, page, &ctx_slice, &tr_cfg, params.book_id, t_idx + 1, t_total, &mut emit));
             match run_page.await {

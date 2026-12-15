@@ -101,7 +101,11 @@ impl HttpPluginEndpoint {
             .map(|v| v.clamp(2, 4) as u8)
             .unwrap_or(2);
         crate::security::endpoint::canonical(&endpoint)?;
-        let client = Client::builder()
+        let mut builder = Client::builder();
+        if crate::security::endpoint::is_loopback_url(&endpoint) {
+            builder = builder.no_proxy();
+        }
+        let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(timeout_secs))
             .build()

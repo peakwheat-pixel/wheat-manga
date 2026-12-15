@@ -96,7 +96,8 @@ pub fn list_book_chapters(db: &DbManager, book_id: &str) -> AppResult<Vec<Chapte
                     COALESCE(SUM(CASE WHEN p.status = 'done' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN p.status = 'failed' AND p.is_trashed = 0 THEN 1 ELSE 0 END), 0),
                     MIN(CASE WHEN p.is_trashed = 0 THEN p.page_index END),
-                    c.created_at, c.updated_at
+                    c.created_at, c.updated_at,
+                    SUM(CASE WHEN p.status='inpainted' AND p.translate_status='pending' AND p.inpaint_status='done' AND p.is_trashed=0 THEN 1 ELSE 0 END)
              FROM chapters c
              LEFT JOIN pages p ON p.chapter_id = c.id
              WHERE c.book_id = ?1
@@ -114,6 +115,7 @@ pub fn list_book_chapters(db: &DbManager, book_id: &str) -> AppResult<Vec<Chapte
                 page_count: r.get(6)?,
                 done_count: r.get(7)?,
                 failed_count: r.get(8)?,
+                awaiting_translation: r.get(12)?,
                 first_page_index: r.get(9)?,
                 created_at: r.get(10)?,
                 updated_at: r.get(11)?,

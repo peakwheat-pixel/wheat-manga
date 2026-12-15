@@ -14,16 +14,18 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Input';
+import { BasaltPlanSwitcher } from '@/components/workbench/BasaltPlanSwitcher';
 import { PipelineProgressPanel } from '@/components/workbench/PipelineProgressPanel';
 import type { PipelineProgressBoard } from '@/components/workbench/usePipelineProgress';
 import { WorkbenchEditBar } from '@/components/workbench/WorkbenchEditBar';
 import { isBasaltProvider } from '@/lib/workbenchPrefs';
-import type { PageItem, PipelineMode, PromptTemplateItem, ProviderConfig, VramResidencyStatus, WorkbenchToolMode } from '@/lib/types';
+import type { LanguageHint, PageItem, PipelineMode, PromptTemplateItem, ProviderConfig, VramResidencyStatus, WorkbenchToolMode } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 interface WorkbenchToolbarProps {
   title: string;
   isQuickWorkspace?: boolean;
+  bookLanguageHint?: LanguageHint;
   progressText: string | null;
   progressBoard: PipelineProgressBoard | null;
   pages: PageItem[];
@@ -64,6 +66,7 @@ interface WorkbenchToolbarProps {
   onOpenShortcuts: () => void;
   onTemplateChange: (id: string) => void;
   onProviderChange: (id: string) => void;
+  onApplyBasaltPlan?: (id: string) => void;
   onPipelineModeChange: (mode: PipelineMode) => void;
   onPageRangeChange: (text: string) => void;
   onRunBook: () => void;
@@ -96,12 +99,12 @@ const MODE_LABELS: { value: PipelineMode; label: string }[] = [
 
 export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
   const {
-    title, isQuickWorkspace = false, progressText, progressBoard, pages, vramStatus, templates, providers,
+    title, isQuickWorkspace = false, bookLanguageHint, progressText, progressBoard, pages, vramStatus, templates, providers,
     templateId, providerId, assistance, savingMode, onModeChange, pipelineMode, pageRangeText, pageRangeError,
     hasActivePage, pageIndex, pageCount, regionCount, pageLocked, running, toolMode,
     brushRadiusNorm, canUndo, canRedo, selectedCount, selectionHasLock, onToolModeChange, onBrushRadiusChange,
     onUndo, onRedo, onMergeSelected, onTogglePageLock, onPrevPage, onNextPage,
-    onPrevRegion, onNextRegion, onOpenShortcuts, onTemplateChange, onProviderChange,
+    onPrevRegion, onNextRegion, onOpenShortcuts, onTemplateChange, onProviderChange, onApplyBasaltPlan,
     onPipelineModeChange, onPageRangeChange, onRunBook, onRunPage, onRetryFailed,
     onCancel, onOpenGlossary, onOpenTextExchange, onOpenExport, onReleaseVram,
     onDismissProgress, onJumpToPageId,
@@ -117,109 +120,133 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
     ? `模型驻留中（${[vramStatus.active_visual_slot ? `视觉:${vramStatus.active_visual_slot}` : '', vramStatus.local_llm_origins.length > 0 ? '本地LLM' : ''].filter(Boolean).join(' + ')}）${vramStatus.remaining_secs != null ? `，约 ${Math.ceil(vramStatus.remaining_secs / 60)} 分钟后自动卸载` : ''}；点击立即释放`
     : '释放视觉显存并卸载本机大模型';
 
+  const statusText = pageRangeError ?? progressText ?? (noTranslation ? '当前运行模式不涉及翻译' : provider ? summary(provider) : '请选择翻译模型');
+  const formatProviderOption = (p: ProviderConfig) => {
+    if (!p.model || isBasaltProvider(p.provider_id, providers) || p.name.toLowerCase().includes(p.model.toLowerCase())) {
+      return p.name;
+    }
+    const shortModel = p.model.replace(/^models\//, '');
+    return `${p.name} · ${shortModel}`;
+  };
+
   return (
     <div className="space-y-1.5">
-      {/* 第 1 层：紧凑主控制栏（标题 + 模式/范围 + 运行与辅助工具） */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
-        <div className="min-w-0 flex-1 basis-56">
-          <div className="flex items-center gap-2">
-            <h1 className="truncate text-sm font-bold text-[var(--ink)]" title={title}>
+      {/* 第 1 层：上下双行自适应控制栏（第 1 行：书名+方案切换+低频工具；第 2 行：模型/模式/运行+状态摘要） */}
+      <div className="space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <h1 className="max-w-[260px] truncate text-sm font-bold text-[var(--ink)] xl:max-w-[420px]" title={title}>
               工作台 · {title}
             </h1>
             {showBasaltHint && (
               <button
                 type="button"
                 onClick={() => onPipelineModeChange('staggered')}
-                className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 cursor-pointer"
+                className="shrink-0 whitespace-nowrap rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 cursor-pointer"
                 title="Basalt 本地大模型建议错峰运行以防 16GB 显存溢出"
               >
                 切回错峰一键翻
               </button>
             )}
+            <BasaltPlanSwitcher
+              providers={providers}
+              providerId={providerId}
+              templateId={templateId}
+              languageHint={bookLanguageHint}
+              disabled={running || savingMode}
+              onChange={onApplyBasaltPlan ?? onProviderChange}
+            />
           </div>
-          <p className={cn('truncate text-[11px]', pageRangeError ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]')}>
-            {pageRangeError ?? progressText ?? 'Ctrl+Enter 保存跳下框 · PageUp/Down 翻页 · 列表右键可单页运行'}
-          </p>
-          <p className="break-all text-[11px] text-[var(--ink-secondary)]" role="status">
-            {noTranslation ? '当前运行模式不涉及翻译' : provider ? summary(provider) : '请选择翻译模型'}
-          </p>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={onOpenGlossary}>
+              <BookText className="h-3 w-3" />
+              术语表
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running} onClick={onOpenTextExchange}>
+              <FileSpreadsheet className="h-3 w-3" />
+              文本
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running} onClick={onOpenExport}>
+              <Download className="h-3 w-3" />
+              导出
+            </Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={onReleaseVram} title={vramTooltip}>
+              {resident && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+              <Trash2 className="h-3 w-3" />
+              释显存
+            </Button>
+            {isQuickWorkspace && (
+              <>
+                <Button size="sm" variant="primary" className="h-7 px-2 text-xs" disabled={running} onClick={onPromoteQuick}>
+                  <BookmarkPlus className="h-3 w-3" />
+                  转存
+                </Button>
+                <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running} onClick={onResetQuick}>
+                  <Eraser className="h-3 w-3" />
+                  清空
+                </Button>
+              </>
+            )}
+            <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onOpenShortcuts} title="查看快捷键" aria-label="快捷键帮助">
+              <HelpCircle className="h-3.5 w-3.5" />
+            </Button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
-          <Select className="h-7 max-w-44 text-xs" disabled={running || savingMode} value={providerId} onChange={(e) => onProviderChange(e.target.value)} aria-label="翻译模型" title={provider?.model}>
-            {providers.map((p) => <option key={p.provider_id} value={p.provider_id}>{p.name} · {p.model}</option>)}
-          </Select>
-          <Select className="h-7 max-w-36 text-xs" disabled={running || savingMode} value={templateId} onChange={(e) => onTemplateChange(e.target.value)} aria-label="翻译模板">
-            {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-          </Select>
-          {provider && <TranslationModeSelect provider={provider} disabled={running || savingMode || noTranslation} onChange={onModeChange} />}
-          <Select className="h-7 max-w-36 text-xs" disabled={running} value={pipelineMode} onChange={(e) => onPipelineModeChange(e.target.value as PipelineMode)} aria-label="运行模式">
-            {MODE_LABELS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-          </Select>
-          <Input
-            className={cn('h-7 w-24 text-xs', pageRangeError && 'border-[var(--danger)] focus:border-[var(--danger)]')}
-            disabled={running}
-            value={pageRangeText}
-            onChange={(e) => onPageRangeChange(e.target.value)}
-            placeholder="页码 1-5"
-            title={pageRangeError ?? '留空整卷增量；如 1-5, 8 仅跑指定页'}
-          />
-
-          <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" disabled={running || savingMode || blocked || !!pageRangeError} onClick={onRunBook}>
-            <Play className="h-3 w-3" />
-            {pageRangeText.trim() ? '运行指定页' : '整卷运行'}
-          </Button>
-          {hasActivePage && (
-            <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" disabled={running || savingMode || blocked} onClick={onRunPage}>
-              当前页
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[var(--border)]/70 pt-1.5">
+          <div className="flex flex-wrap items-center gap-1">
+            <Select className="h-7 w-48 max-w-full text-xs" disabled={running || savingMode} value={providerId} onChange={(e) => onProviderChange(e.target.value)} aria-label="翻译模型" title={provider ? `${provider.name} (${provider.model})` : undefined}>
+              {providers.map((p) => <option key={p.provider_id} value={p.provider_id} title={p.model}>{formatProviderOption(p)}</option>)}
+            </Select>
+            <Select className="h-7 w-40 max-w-full text-xs" disabled={running || savingMode} value={templateId} onChange={(e) => onTemplateChange(e.target.value)} aria-label="翻译模板">
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}{t.id === 'builtin-ja-casual' || t.id === 'builtin-ko-webtoon' ? '（推荐）' : ''}
+                </option>
+              ))}
+            </Select>
+            {provider && <TranslationModeSelect provider={provider} disabled={running || savingMode || noTranslation} onChange={onModeChange} />}
+            <Select className="h-7 w-36 max-w-full text-xs" disabled={running} value={pipelineMode} onChange={(e) => onPipelineModeChange(e.target.value as PipelineMode)} aria-label="运行模式">
+              {MODE_LABELS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+            </Select>
+            <Input
+              className={cn('h-7 w-20 text-xs', pageRangeError && 'border-[var(--danger)] focus:border-[var(--danger)]')}
+              disabled={running}
+              value={pageRangeText}
+              onChange={(e) => onPageRangeChange(e.target.value)}
+              placeholder="页码 1-5"
+              title={pageRangeError ?? '留空整卷增量；如 1-5, 8 仅跑指定页'}
+            />
+            <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" disabled={running || savingMode || blocked || !!pageRangeError} onClick={onRunBook}>
+              <Play className="h-3 w-3" />
+              {pageRangeText.trim() ? '运行指定页' : '整卷运行'}
             </Button>
-          )}
-          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running || savingMode} onClick={onRetryFailed} title="仅重跑未完成分支或失败页">
-            <RotateCcw className="h-3 w-3" />
-            重跑失败
-          </Button>
-          {assistance}
-          {running && (
-            <Button size="sm" variant="danger" className="h-7 px-2 text-xs" onClick={onCancel}>
-              <Square className="h-3 w-3" />
-              停止
+            {hasActivePage && (
+              <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" disabled={running || savingMode || blocked} onClick={onRunPage}>
+                当前页
+              </Button>
+            )}
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running || savingMode} onClick={onRetryFailed} title="重试失败页，保留已完成的分支。已擦除待翻译的队列请用错峰整卷运行继续。">
+              <RotateCcw className="h-3 w-3" />
+              重跑失败
             </Button>
-          )}
-
-          <div className="mx-0.5 h-4 w-px bg-[var(--border)]" />
-
-          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={onOpenGlossary}>
-            <BookText className="h-3 w-3" />
-            术语表
-          </Button>
-          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running} onClick={onOpenTextExchange}>
-            <FileSpreadsheet className="h-3 w-3" />
-            文本
-          </Button>
-          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running} onClick={onOpenExport}>
-            <Download className="h-3 w-3" />
-            导出
-          </Button>
-          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={onReleaseVram} title={vramTooltip}>
-            {resident && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
-            <Trash2 className="h-3 w-3" />
-            释显存
-          </Button>
-          {isQuickWorkspace && (
-            <>
-              <Button size="sm" variant="primary" className="h-7 px-2 text-xs" disabled={running} onClick={onPromoteQuick}>
-                <BookmarkPlus className="h-3 w-3" />
-                转存
+            {assistance}
+            {running && (
+              <Button size="sm" variant="danger" className="h-7 px-2 text-xs" onClick={onCancel}>
+                <Square className="h-3 w-3" />
+                停止
               </Button>
-              <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={running} onClick={onResetQuick}>
-                <Eraser className="h-3 w-3" />
-                清空
-              </Button>
-            </>
-          )}
-          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onOpenShortcuts} title="查看快捷键" aria-label="快捷键帮助">
-            <HelpCircle className="h-3.5 w-3.5" />
-          </Button>
+            )}
+          </div>
+
+          <p
+            className={cn('min-w-[180px] flex-1 truncate text-right text-[11px]', pageRangeError ? 'text-[var(--danger)]' : 'text-[var(--ink-secondary)]')}
+            role="status"
+            title={`${statusText} · Ctrl+Enter 保存跳下框 · PageUp/Down 翻页`}
+          >
+            {statusText}
+          </p>
         </div>
       </div>
 

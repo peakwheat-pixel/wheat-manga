@@ -2,7 +2,7 @@
 
 ## 先找到当前资料库
 
-打开「设置 → 备份与日志」，记录根目录。安装模式可在资源管理器输入 `%APPDATA%\NewMangaV2`，便携模式看 exe 同级的 data。显示空架先查运行的是哪个 exe、有没有 portable.flag，别立即重建书库。
+打开「设置 → 备份与日志」，记录根目录。安装模式可在资源管理器输入 `%APPDATA%\wheat-translator`（或旧目录 `%APPDATA%\NewMangaV2`），便携模式看 exe 同级的 data。显示空架先查运行的是哪个 exe、有没有 portable.flag，别立即重建书库。
 
 |项目|备份 ZIP 包含吗|处理建议|
 |---|---|---|

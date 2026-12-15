@@ -20,6 +20,13 @@ impl TranslationRequest<'_> {
                 ..*self
             };
             match Box::pin(part.send_round(draft)).await {
+                // 部分本机接口仅返回笼统 400。只尝试一次去掉前文，保留原图文模式与当前页编号。
+                Err(AppError::LocalInput(_)) if !history.is_empty() => {
+                    if let Some(err) = crate::pipeline::cancel_scope::check_canceled() { return Err(err); }
+                    crate::logging::log_info("translate", "local_input_retry", "本机拒绝输入，去掉历史上下文后重试一次");
+                    history = &[];
+                    parts.push((rows, depth));
+                }
                 Err(AppError::ContextLimit) if !history.is_empty() => {
                     history = &[];
                     parts.push((rows, depth));
