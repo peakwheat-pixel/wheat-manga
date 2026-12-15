@@ -167,7 +167,7 @@ export function useWorkbenchState(
     },
   );
   const runPipeline = async (
-    fn: () => Promise<Pick<import('@/lib/types').PipelineRunSummary, 'succeeded'|'failed'|'skipped'|'translation'|'canceled'>>,
+    fn: () => Promise<Pick<import('@/lib/types').PipelineRunSummary, 'succeeded'|'failed'|'skipped'|'translation'|'canceled'|'halt_reason'>>,
     modeOverride?: PipelineMode,
     totalGuess?: number,
   ) => {
@@ -185,7 +185,7 @@ export function useWorkbenchState(
       const t = res.translation;
       const details = t ? [t.mode, t.batches + ' 批', t.requests + ' 次请求', '已校对 ' + t.reviewed + ' 框',
         '待校对 ' + t.review_pending + ' 框', '跳过锁定 ' + t.locked + ' 框'].filter(Boolean).join(' · ') : '';
-      onNotify(res.failed ? 'error' : 'info', (res.canceled ? '已取消，' : '') + '成功 ' + res.succeeded + ' 页，失败 ' + res.failed + ' 页，跳过 ' + res.skipped + ' 页。' + details);
+      onNotify(res.failed || res.halt_reason ? 'error' : 'info', `${res.halt_reason ? `${res.halt_reason}（` : res.canceled ? '已取消，' : ''}成功 ${res.succeeded} 页，失败 ${res.failed} 页，跳过 ${res.skipped} 页${res.halt_reason ? '）' : '。'}${details}`);
     } catch (err) { onNotify('error', String(err)); } finally {
       setActivity(null);
       progressCtrl.markStopped();

@@ -21,10 +21,18 @@ export interface FailedPageNote {
   message: string;
 }
 
+export const MAX_RECORDED_FAILURES = 300;
+
+export interface FailureReasonSummary {
+  message: string;
+  count: number;
+}
+
 export interface PipelineProgressBoard {
   active: boolean;
   finished: boolean;
   canceled: boolean;
+  halted: boolean;
   mode: PipelineMode;
   current: number;
   total: number;
@@ -33,6 +41,8 @@ export interface PipelineProgressBoard {
   message: string;
   steps: StepMetrics[];
   failures: FailedPageNote[];
+  failureTotal: number;
+  failureSummary: FailureReasonSummary[];
 }
 
 const STEP_LABELS: Record<StepKey, string> = {
@@ -75,6 +85,9 @@ export function usePipelineProgress() {
   const stepElapsedRef = useRef<Map<StepKey, number>>(new Map());
   const glossaryFlagRef = useRef<{ active: number; done: number; ms: number; failed?: number }>({ active: 0, done: 0, ms: 0 });
   const failuresRef = useRef<FailedPageNote[]>([]);
+  const failedKeySetRef = useRef<Set<string>>(new Set());
+  const failureTotalRef = useRef(0);
+  const failureReasonsRef = useRef<Map<string, number>>(new Map());
 
   const beginRun = useCallback((mode: PipelineMode, totalGuess = 0) => {
     startedAtRef.current = Date.now();
@@ -85,12 +98,16 @@ export function usePipelineProgress() {
     stepElapsedRef.current.clear();
     glossaryFlagRef.current = { active: 0, done: 0, ms: 0 };
     failuresRef.current = [];
+    failedKeySetRef.current.clear();
+    failureTotalRef.current = 0;
+    failureReasonsRef.current.clear();
 
     const keys = stepsForMode(mode);
     setBoard({
       active: true,
       finished: false,
       canceled: false,
+      halted: false,
       mode,
       current: 0,
       total: totalGuess,
@@ -99,6 +116,8 @@ export function usePipelineProgress() {
       message: '准备流水线任务…',
       steps: keys.map((k) => ({ key: k, label: STEP_LABELS[k], completed: 0, inProgress: 0, failed: 0, total: totalGuess, elapsedMs: 0 })),
       failures: [],
+      failureTotal: 0,
+      failureSummary: [],
     });
   }, []);
 
@@ -106,7 +125,7 @@ export function usePipelineProgress() {
     const mode = ((ev.mode as PipelineMode | null) ?? activeModeRef.current) || 'full';
     activeModeRef.current = mode;
     if (!startedAtRef.current) startedAtRef.current = Date.now();
-    const isEnd = ev.stage === 'finished' || ev.stage === 'canceled';
+    const isEnd = ev.stage === 'finished' || ev.stage === 'canceled' || ev.stage === 'halted';
     const total = Math.max(0, ev.total_pages);
     const current = Math.max(0, Math.min(ev.page_index, total));
 
@@ -133,8 +152,15 @@ export function usePipelineProgress() {
         } else if (st === 'failed') {
           actSet.delete(pid);
           failSet.add(pid);
-          if (ev.page_id && !failuresRef.current.some((f) => f.pageId === ev.page_id && f.stage === sk)) {
-            failuresRef.current.push({ pageId: ev.page_id, stage: STEP_LABELS[sk], message: ev.message });
+          const fKey = `${ev.page_id ?? pid}:${sk}`;
+          if (ev.page_id && !failedKeySetRef.current.has(fKey)) {
+            failedKeySetRef.current.add(fKey);
+            failureTotalRef.current += 1;
+            const reasonKey = ev.message.trim() || `${STEP_LABELS[sk]}失败`;
+            failureReasonsRef.current.set(reasonKey, (failureReasonsRef.current.get(reasonKey) ?? 0) + 1);
+            if (failuresRef.current.length < MAX_RECORDED_FAILURES) {
+              failuresRef.current.push({ pageId: ev.page_id, stage: STEP_LABELS[sk], message: ev.message });
+            }
           }
         }
         activeStepPagesRef.current.set(sk, actSet);
@@ -171,10 +197,15 @@ export function usePipelineProgress() {
     const displayCurrent = isEnd ? total : Math.max(donePages, current > 0 ? current - 1 : 0);
     const percent = total > 0 ? Math.min(100, Math.round(((isEnd ? total : Math.max(donePages, current)) / total) * 100)) : 0;
 
+    const failureSummary: FailureReasonSummary[] = Array.from(failureReasonsRef.current.entries())
+      .map(([message, count]) => ({ message, count }))
+      .sort((a, b) => b.count - a.count);
+
     setBoard({
       active: !isEnd,
       finished: isEnd,
       canceled: ev.stage === 'canceled',
+      halted: ev.stage === 'halted',
       mode,
       current: displayCurrent,
       total,
@@ -183,6 +214,8 @@ export function usePipelineProgress() {
       message: ev.message,
       steps,
       failures: [...failuresRef.current],
+      failureTotal: failureTotalRef.current,
+      failureSummary,
     });
   }, []);
 
@@ -234,7 +267,7 @@ export function usePipelineProgressFeed(
         window.dispatchEvent(new CustomEvent('glossary:progress', { detail: ev.payload }));
       }
       handlersRef.current.onEvent(ev);
-      if (ev.payload.stage === 'finished' || ev.payload.stage === 'canceled') {
+      if (ev.payload.stage === 'finished' || ev.payload.stage === 'canceled' || ev.payload.stage === 'halted') {
         throttle.pushNow(ev.payload.message);
         handlersRef.current.onEnd(ev);
       } else {

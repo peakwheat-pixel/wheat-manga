@@ -240,13 +240,15 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             )}
           </div>
 
-          <p
-            className={cn('min-w-[180px] flex-1 truncate text-right text-[11px]', pageRangeError ? 'text-[var(--danger)]' : 'text-[var(--ink-secondary)]')}
-            role="status"
-            title={`${statusText} · Ctrl+Enter 保存跳下框 · PageUp/Down 翻页`}
-          >
-            {statusText}
-          </p>
+          {(pageRangeError || !progressBoard) && (
+            <p
+              className={cn('min-w-[180px] flex-1 truncate text-right text-[11px]', pageRangeError ? 'text-[var(--danger)]' : 'text-[var(--ink-secondary)]')}
+              role="status"
+              title={`${statusText} · Ctrl+Enter 保存跳下框 · PageUp/Down 翻页`}
+            >
+              {statusText}
+            </p>
+          )}
         </div>
       </div>
 

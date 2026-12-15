@@ -259,6 +259,7 @@ export interface PipelineRunSummary {
   failed: number;
   skipped: number;
   canceled: boolean;
+  halt_reason?: string | null;
 }
 
 export interface VramResidencyStatus {

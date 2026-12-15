@@ -14,6 +14,7 @@ use crate::db::repo_regions::list_page_regions;
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::cancel_scope;
+use crate::pipeline::circuit_breaker::{finish_stage_and_message, ServiceCircuitBreaker};
 use crate::pipeline::page_runner::{run_single_page, OnlyBranch, PageRunConfig, TranslationSource};
 use crate::pipeline::step_progress::{make_step_event, mode_label, with_step_emitter, StepEmitFn};
 pub use crate::pipeline::region_ops::{
@@ -176,6 +177,8 @@ pub async fn run_book_pages(
     let total_pages = pages.len();
     let (mut succeeded, mut failed, mut skipped, mut canceled) = (0usize, 0usize, pre_skipped, false);
     let mut ran_any_translate = false;
+    let mut halt_reason: Option<String> = None;
+    let mut breaker = ServiceCircuitBreaker::default_batch();
     let mut window: VecDeque<TranslatePageContext> = VecDeque::with_capacity(4);
     let mut last_page_idx: Option<i64> = None;
 
@@ -238,6 +241,7 @@ pub async fn run_book_pages(
         );
         match with_step_emitter(emitter, run_page).await {
             Ok(lines) => {
+                breaker.record_success();
                 succeeded += 1;
                 last_page_idx = Some(page.page_index);
                 if !lines.is_empty() {
@@ -250,23 +254,17 @@ pub async fn run_book_pages(
             }
             Err(e) => {
                 // 用户点了停止：这一页是在阶段边界或在途翻译请求上被中断的，不算失败
-                if cancel_flag.load(Ordering::Relaxed) {
-                    canceled = true;
-                    break;
-                }
-                crate::logging::log_error(
-                    "orchestrator",
-                    "page_failed",
-                    &e.to_string(),
-                    serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }),
-                );
+                if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
+                crate::logging::log_error("orchestrator", "page_failed", &e.to_string(),
+                    serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
                 failed += 1;
+                if let Some(reason) = breaker.record_failure(&e) { halt_reason = Some(reason); break; }
             }
         }
     }
 
     let is_full_book = params.only_page_id.is_none() && params.page_indices.is_none_or(|v| v.is_empty());
-    if is_full_book && !canceled && ran_any_translate {
+    if is_full_book && !canceled && halt_reason.is_none() && ran_any_translate {
         Box::pin(crate::pipeline::auto_glossary::run(db, &client, cfg.translation, params.book_id,
             mode_str, total_pages, cancel_flag, |ev| { let _ = app.emit("pipeline:progress", ev); })).await;
         canceled = cancel_flag.load(Ordering::Relaxed);
@@ -274,16 +272,10 @@ pub async fn run_book_pages(
 
     crate::ai::vram_reclaim::finalize_book_resources(db, hub, params.provider_id, None, ran_any_translate).await;
 
+    let (end_stage, end_msg) = finish_stage_and_message(canceled, halt_reason.as_deref(), succeeded, failed, skipped);
     let _ = app.emit("pipeline:progress", PipelineProgressEvent {
-        book_id: params.book_id.to_string(),
-        page_id: None,
-        page_index: total_pages,
-        total_pages,
-        stage: if canceled { "canceled" } else { "finished" }.to_string(),
-        message: format!("流水线完成：成功 {succeeded}，失败 {failed}，跳过 {skipped}"),
-        mode: Some(mode_str.to_string()),
-        ..Default::default()
+        book_id: params.book_id.to_string(), page_id: None, page_index: total_pages, total_pages,
+        stage: end_stage, message: end_msg, mode: Some(mode_str.to_string()), ..Default::default()
     });
-
-    Ok(PipelineRunSummary { translation: Default::default(), book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })
+    Ok(PipelineRunSummary { translation: Default::default(), book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled, halt_reason })
 }

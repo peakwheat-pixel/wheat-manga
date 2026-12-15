@@ -23,7 +23,11 @@ async fn fetch(site: &str, request: reqwest::RequestBuilder) -> AppResult<Value>
     let response = request
         .header(
             "User-Agent",
-            "wheat-translator/1.0.0 (https://github.com/peakwheat-pixel/wheat-manga)",
+            concat!(
+                "wheat-translator/",
+                env!("CARGO_PKG_VERSION"),
+                " (https://github.com/peakwheat-pixel/wheat-manga)"
+            ),
         )
         .timeout(std::time::Duration::from_secs(14))
         .send()

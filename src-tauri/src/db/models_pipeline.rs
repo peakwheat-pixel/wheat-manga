@@ -93,6 +93,8 @@ pub struct PipelineRunSummary {
     pub failed: usize,
     pub skipped: usize,
     pub canceled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halt_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -33,6 +33,7 @@ mod g18_archive_order;
 mod g19_bookshelf_state;
 mod pipeline_support;
 mod webtoon_split;
+mod circuit_breaker_and_ram_guard;
 
 /// 把进程级全局日志目录切到临时目录，结束时恢复；调用方须持有 `crate::tests::LOG_TEST_LOCK`
 struct LogDirGuard {

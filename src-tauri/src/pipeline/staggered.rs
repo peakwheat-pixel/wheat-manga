@@ -17,6 +17,7 @@ use crate::db::models_pipeline::{PipelineProgressEvent, PipelineRunSummary};
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::cancel_scope;
+use crate::pipeline::circuit_breaker::{finish_stage_and_message, ServiceCircuitBreaker};
 use crate::pipeline::orchestrator::{
     resolve_active_models, resolve_detector_conf_threshold, resolve_inpaint_strategy,
     resolve_llm_config, resolve_mask_dilate_offset, seed_window_from_preceding, select_target_pages,
@@ -196,6 +197,7 @@ where
 
     if !canceled && cancel_flag.load(Ordering::Relaxed) { canceled = true; }
     let mut ran_any_translate = false;
+    let mut halt_reason: Option<String> = None;
     if !canceled && !translate_queue.is_empty() {
         if ran_any_visual || hub.has_loaded_slots() {
             hub.release_all();
@@ -219,6 +221,7 @@ where
         let t_total = translate_queue.len();
         let mut window: VecDeque<TranslatePageContext> = VecDeque::with_capacity(4);
         let mut last_page_idx: Option<i64> = None;
+        let mut breaker = ServiceCircuitBreaker::default_batch();
         for (t_idx, page) in translate_queue.iter().enumerate() {
             if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
             emit(stage_event(params.book_id, page, "translate", format!("错峰 2/2 · 大模型翻译 第 {}/{} 页（第 {} 页）", t_idx + 1, t_total, page.page_index + 1), t_idx + 1, t_total));
@@ -235,6 +238,7 @@ where
             let run_page = cancel_scope::with_cancel_flag(Some(cancel_flag.clone()), run_page_streaming(db, page, &ctx_slice, &tr_cfg, params.book_id, t_idx + 1, t_total, &mut emit));
             match run_page.await {
                 Ok(lines) => {
+                    breaker.record_success();
                     succeeded += 1;
                     last_page_idx = Some(page.page_index);
                     if !lines.is_empty() {
@@ -250,6 +254,10 @@ where
                     crate::logging::log_error("staggered", "translate", &e.to_string(),
                         serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
                     failed += 1;
+                    if let Some(reason) = breaker.record_failure(&e) {
+                        halt_reason = Some(reason);
+                        break;
+                    }
                 }
             }
         }
@@ -264,15 +272,16 @@ where
     )
     .await;
 
+    let (end_stage, end_msg) = finish_stage_and_message(canceled, halt_reason.as_deref(), succeeded, failed, skipped);
     emit(PipelineProgressEvent {
         book_id: params.book_id.to_string(),
         page_id: None,
         page_index: total_pages,
         total_pages,
-        stage: if canceled { "canceled" } else { "finished" }.to_string(),
-        message: format!("流水线完成：成功 {succeeded}，失败 {failed}，跳过 {skipped}"),
+        stage: end_stage,
+        message: end_msg,
         mode: Some("staggered".to_string()),
         ..Default::default()
     });
-    Ok(PipelineRunSummary { translation: Default::default(), book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled })
+    Ok(PipelineRunSummary { translation: Default::default(), book_id: params.book_id.to_string(), total_pages, succeeded, failed, skipped, canceled, halt_reason })
 }

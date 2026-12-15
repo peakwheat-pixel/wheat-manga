@@ -149,7 +149,76 @@ fn known_error_code<'a>(value: &'a str, secrets: &[&str]) -> Option<&'a str> {
     (!leaks_secret).then_some(matched)
 }
 
-/// 构造安全 HTTP 错误摘要：绝不原文拼接远端错误正文，远端错误码仅在命中应用白名单时回显
+/// 从纯小写文本中提取 `1655 mib free < 2048 mib` 形式的两个纯数值
+fn extract_ram_low_mib(lower: &str) -> Option<(u64, u64)> {
+    let idx = lower.find("mib free")?;
+    let before = lower[..idx].trim_end();
+    let free_str: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let free = free_str.parse::<u64>().ok()?;
+    let after = &lower[idx + "mib free".len()..];
+    let lt_idx = after.find('<')?;
+    let rest = after[lt_idx + 1..].trim_start();
+    let guard_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let guard = guard_str.parse::<u64>().ok()?;
+    Some((free, guard))
+}
+
+/// 仅匹配受控白名单技术故障模式，绝不原样拼接远端或本地任意错误正文
+fn classify_http_error_hint(raw_body: &str) -> Option<String> {
+    let msg = serde_json::from_str::<serde_json::Value>(raw_body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .or_else(|| v.get("message"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| raw_body.to_string());
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("ram low") {
+        return Some(match extract_ram_low_mib(&lower) {
+            Some((free, guard)) => format!(
+                "本机可用内存不足（剩余 {free} MiB，低于保护线 {guard} MiB），请关闭部分后台程序或调整服务内存保留值"
+            ),
+            None => "本机可用内存不足，低于服务保护阈值，请关闭部分后台程序".to_string(),
+        });
+    }
+    if lower.contains("cuda out of memory")
+        || lower.contains("not enough vram")
+        || lower.contains("insufficient vram")
+        || (lower.contains("vram") && lower.contains("out of memory"))
+    {
+        return Some("显卡显存不足（OOM），请释放显存或缩小模型上下文".to_string());
+    }
+    if lower.contains("out of memory")
+        || lower.contains("cannot allocate memory")
+        || lower.contains("memory allocation failed")
+    {
+        return Some("系统内存不足（OOM），请关闭部分后台程序后重试".to_string());
+    }
+    if lower.contains("engine died") || lower.contains("engine stuck") || lower.contains("engine is not running") {
+        return Some("本机模型引擎异常退出或未就绪，请检查本机服务状态".to_string());
+    }
+    if lower.contains("model_busy")
+        || lower.contains("model is busy")
+        || lower.contains("queue full")
+        || lower.contains("server busy")
+        || lower.contains("overloaded")
+    {
+        return Some("模型服务当前繁忙，请稍后重试".to_string());
+    }
+    None
+}
+
+/// 构造安全 HTTP 错误摘要：绝不原文拼接远端错误正文，远端错误码及故障提示仅在命中白名单时回显
 pub fn safe_http_error_summary(prefix: &str, status: reqwest::StatusCode, raw_body: &str, secrets: &[&str]) -> String {
     let code_opt = serde_json::from_str::<serde_json::Value>(raw_body)
         .ok()
@@ -162,8 +231,12 @@ pub fn safe_http_error_summary(prefix: &str, status: reqwest::StatusCode, raw_bo
                 .and_then(|c| known_error_code(c, secrets))
                 .map(str::to_string)
         });
-    match code_opt {
+    let base = match code_opt {
         Some(code) => format!("{prefix} (HTTP {}, code: {code})", status.as_u16()),
         None => format!("{prefix} (HTTP {})", status.as_u16()),
+    };
+    match classify_http_error_hint(raw_body) {
+        Some(hint) => format!("{base}：{hint}"),
+        None => base,
     }
 }
