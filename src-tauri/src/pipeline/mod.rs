@@ -17,6 +17,7 @@ pub(crate) mod retry;
 pub mod retypeset;
 pub mod staggered;
 pub mod step_progress;
+pub(crate) mod translate_batch;
 pub mod vlm_overlay;
 pub mod translation_job;
 mod vision_preview;

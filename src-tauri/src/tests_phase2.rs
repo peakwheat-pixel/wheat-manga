@@ -60,16 +60,44 @@ fn test_color_sampling_and_rope_tables() {
     for y in 20..44 {
         for x in 20..44 {
             let idx = (y * 64 + x) * 3;
-            rgb[idx] = 15;
-            rgb[idx + 1] = 15;
-            rgb[idx + 2] = 20;
+            rgb[idx] = 46;
+            rgb[idx + 1] = 25;
+            rgb[idx + 2] = 22;
         }
     }
     let img = ImageBuffer { width: 64, height: 64, rgb };
     let sample = analyze_region_style(&img, [0.0, 0.0, 1.0, 1.0], "ja");
     assert_eq!(sample.bg_color.as_deref(), Some("#ffffff"));
-    assert_eq!(sample.text_color, "#0f0f14");
+    // 白底上的近黑/微暖暗灰（如 #2e1916）应吸附为纯黑，且抗锯齿边缘不得误采成假描边
+    assert_eq!(sample.text_color, "#000000");
+    assert_eq!(sample.stroke_color, None);
     assert!(sample.outer_ring_low_variance);
+
+    // 真彩色字（高饱和红色）应保留真实色号
+    let mut red_rgb = vec![255u8; 64 * 64 * 3];
+    for y in 20..44 {
+        for x in 20..44 {
+            let idx = (y * 64 + x) * 3;
+            red_rgb[idx] = 210;
+            red_rgb[idx + 1] = 45;
+            red_rgb[idx + 2] = 55;
+        }
+    }
+    let red_sample = analyze_region_style(&ImageBuffer { width: 64, height: 64, rgb: red_rgb }, [0.0, 0.0, 1.0, 1.0], "ko");
+    assert_eq!(red_sample.text_color, "#d22d37");
+
+    // 黑底白字应保留浅色/白色字，不得误吸附为纯黑
+    let mut inv_rgb = vec![16u8; 64 * 64 * 3];
+    for y in 20..44 {
+        for x in 20..44 {
+            let idx = (y * 64 + x) * 3;
+            inv_rgb[idx] = 240;
+            inv_rgb[idx + 1] = 240;
+            inv_rgb[idx + 2] = 240;
+        }
+    }
+    let inv_sample = analyze_region_style(&ImageBuffer { width: 64, height: 64, rgb: inv_rgb }, [0.0, 0.0, 1.0, 1.0], "ja");
+    assert_eq!(inv_sample.text_color, "#f0f0f0");
 
     let (c, s) = build_mrope_pair(2.0, 3.0);
     assert!((c[0] - 2.0_f32.cos()).abs() < 1e-5);

@@ -203,6 +203,7 @@ pub fn get_book_summary(db: &DbManager, book_id: &str) -> AppResult<Option<BookS
 }
 
 pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
+    let known_clean = db.paths().list_clean_filenames(book_id);
     db.read(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id, book_id, chapter_id, page_index, rel_path, width, height, is_webtoon_strip,
@@ -215,9 +216,7 @@ pub fn list_pages(db: &DbManager, book_id: &str) -> AppResult<Vec<PageItem>> {
         let rows = stmt.query_map(params![book_id], |row| {
             let clean_image_path: Option<String> = row.get(15)?;
             let clean_file_missing = clean_image_path.as_deref().is_some_and(|rel| {
-                !db.paths()
-                    .resolve_clean_image(rel)
-                    .is_some_and(|abs| abs.is_file())
+                db.paths().is_clean_image_missing(rel, book_id, &known_clean)
             });
             Ok(PageItem {
                 id: row.get(0)?,

@@ -176,10 +176,9 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
                 <div className="flex items-center gap-2">
                   <input
                     type="color"
-                    disabled={typesetPolicy.autoTextColor}
                     value={typesetPolicy.defaultTextColor}
                     onChange={(e) => onUpdateSetting('typeset.default_text_color', e.target.value)}
-                    className="h-8 flex-1 cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5 disabled:opacity-45"
+                    className="h-8 flex-1 cursor-pointer rounded border border-[var(--border)] bg-transparent p-0.5"
                   />
                   <label className="inline-flex h-8 items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[var(--ink-secondary)] cursor-pointer">
                     <input
@@ -190,6 +189,9 @@ export function WorkbenchTranslationSettings(props: WorkbenchTranslationSettings
                     自动
                   </label>
                 </div>
+                <p className="text-[10px] text-[var(--ink-muted)]">
+                  {typesetPolicy.autoTextColor ? '自动：黑/灰字用此默认色配描边，仅彩色与反白字取原色。' : '已固定使用此颜色（未手动精修气泡）。'}
+                </p>
               </div>
 
               <label className="block space-y-1">

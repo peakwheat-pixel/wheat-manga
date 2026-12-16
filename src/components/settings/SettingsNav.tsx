@@ -8,7 +8,7 @@ export const sections = {
   canvas: ['工作台画布', Monitor, 'p12', '原图 擦除图 对照 译文层 气泡框 打点 问题 显示'],
   fonts: ['字体管理', BookOpenText, 'p12', '系统字体 字体目录 外置字体 扫描 fonts ttf otf'],
   models: ['模型管理', Blocks, 'p04', '检测 OCR LaMa 擦除 超分 GPU CUDA 插件 权重 Token 显存 SHA'],
-  pipeline: ['流水线策略', ScanText, 'p04', '置信度 检测 擦除 掩膜 拟声词 术语 翻译 超时 显存 卸载 空闲 LaMa'],
+  pipeline: ['流水线策略', ScanText, 'p04', '置信度 检测 擦除 掩膜 拟声词 术语 翻译 超时 显存 卸载 空闲 LaMa 缓存 临时 目录 Basalt'],
   translation: ['翻译供应商', Languages, 'p05', '服务商 连接 接口 模型 API Key 密钥 凭据 看图纠错 VLM 思考 Ollama GPT OpenAI Gemini DeepSeek OpenCode Command Code 智谱 云端 网关 本地'],
   templates: ['提示词模板', BookOpenText, 'p05', '翻译 Prompt 自定义 系统指令'],
   backup: ['备份与日志', Archive, 'p14', '数据目录 便携 恢复 数据库 缓存 清空 错误 日志 ZIP'],

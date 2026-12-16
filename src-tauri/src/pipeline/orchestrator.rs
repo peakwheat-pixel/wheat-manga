@@ -130,7 +130,7 @@ pub async fn run_book_pages(
     } else { Some((resolve_llm_config(db,params.provider_id)?,resolve_template(db,params.template_id)?)) };
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold) =
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold, concurrency) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
@@ -140,7 +140,8 @@ pub async fn run_book_pages(
             let act = resolve_active_models(&db_r);
             let dil_off = resolve_mask_dilate_offset(&db_r);
             let det_conf = resolve_detector_conf_threshold(&db_r);
-            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf))
+            let conc = crate::pipeline::translate_batch::resolve_translation_concurrency(&db_r);
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf, conc))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -182,6 +183,20 @@ pub async fn run_book_pages(
     let mut window: VecDeque<TranslatePageContext> = VecDeque::with_capacity(4);
     let mut last_page_idx: Option<i64> = None;
 
+    if params.only_branch == Some(OnlyBranch::Translate) && concurrency > 1 && pages.len() > 1 {
+        let mut queue = Vec::new();
+        for p in &pages {
+            if p.page_locked { skipped += 1; } else { queue.push(p.clone()); }
+        }
+        if !queue.is_empty() {
+            ran_any_translate = true;
+            let outcome = crate::pipeline::translate_batch::run_translate_queue(
+                db, &all_pages, &queue, &cfg, params.book_id, mode_str, concurrency, cancel_flag, |_| false,
+                &mut |ev| { let _ = app.emit("pipeline:progress", ev); },
+            ).await?;
+            (succeeded, failed, canceled, halt_reason) = (outcome.succeeded, outcome.failed, outcome.canceled, outcome.halt_reason);
+        }
+    } else {
     for (idx, page) in pages.iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
             canceled = true;
@@ -261,6 +276,7 @@ pub async fn run_book_pages(
                 if let Some(reason) = breaker.record_failure(&e) { halt_reason = Some(reason); break; }
             }
         }
+    }
     }
 
     let is_full_book = params.only_page_id.is_none() && params.page_indices.is_none_or(|v| v.is_empty());

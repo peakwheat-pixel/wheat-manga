@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -100,6 +101,39 @@ impl AppPaths {
             }
         }
         Some(joined)
+    }
+
+    /// 一次性扫描单本书的擦除缓存目录，返回普通文件名集合，避免 `list_pages` 对数千页逐个 stat
+    pub fn list_clean_filenames(&self, book_id: &str) -> HashSet<String> {
+        let mut names = HashSet::new();
+        let Ok(entries) = fs::read_dir(self.clean_cache_dir.join(book_id)) else {
+            return names;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                if let Some(name) = entry.file_name().to_str() {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// 判定擦除缓存是否缺失：同书标准路径走 O(1) 内存集合查询，历史或跨目录路径回退原盘检验
+    pub fn is_clean_image_missing(
+        &self,
+        rel_path: &str,
+        book_id: &str,
+        known_book_files: &HashSet<String>,
+    ) -> bool {
+        let normalized = rel_path.replace('\\', "/");
+        let prefix = format!("cache/clean/{book_id}/");
+        if let Some(file_name) = normalized.strip_prefix(&prefix) {
+            if !file_name.is_empty() && !file_name.contains('/') && !file_name.contains("..") {
+                return !known_book_files.contains(file_name);
+            }
+        }
+        !self.resolve_clean_image(rel_path).is_some_and(|abs| abs.is_file())
     }
 }
 

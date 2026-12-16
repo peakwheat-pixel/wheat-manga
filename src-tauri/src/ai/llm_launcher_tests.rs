@@ -25,7 +25,7 @@ async fn unreachable_origin_is_not_listening() {
 #[test]
 fn empty_command_is_not_configured() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let out = rt.block_on(ensure_running("http://127.0.0.1:9", None));
+    let out = rt.block_on(ensure_running("http://127.0.0.1:9", None, None));
     assert_eq!(out, SpawnOutcome::NotConfigured);
     assert!(out.can_proceed());
 }
@@ -33,7 +33,7 @@ fn empty_command_is_not_configured() {
 #[test]
 fn remote_origin_refuses_to_run_command() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let out = rt.block_on(ensure_running("https://example.com", Some("echo hi")));
+    let out = rt.block_on(ensure_running("https://example.com", Some("echo hi"), None));
     assert_eq!(out, SpawnOutcome::RefusedRemote);
     assert!(!out.can_proceed());
 }
@@ -72,4 +72,50 @@ fn only_executable_suffixes_are_accepted() {
     assert!(!is_allowed_program(r"C:\ai\readme.txt"));
     assert!(!is_allowed_program("powershell"));
     assert!(!is_allowed_program("cmd"));
+}
+
+#[test]
+fn prepare_cache_dir_creates_and_cleans_only_basalt_vision_dirs() {
+    let root = crate::tests::TempDirGuard::new("llm-cache-dir");
+    let target = root.join("nested").join("basalt");
+    assert!(!target.exists());
+    super::llm_autostart::prepare_cache_dir(&target).unwrap();
+    assert!(target.is_dir());
+
+    let stale = target.join("basalt-vision-abc123");
+    let keep_dir = target.join("other-cache");
+    let keep_file = target.join("basalt-vision-file.txt");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("dummy.sve"), b"123").unwrap();
+    std::fs::create_dir_all(&keep_dir).unwrap();
+    std::fs::write(keep_dir.join("keep.txt"), b"ok").unwrap();
+    std::fs::write(&keep_file, b"keep").unwrap();
+
+    super::llm_autostart::prepare_cache_dir(&target).unwrap();
+    assert!(!stale.exists());
+    assert!(keep_dir.exists());
+    assert!(keep_file.is_file());
+
+    assert!(super::llm_autostart::prepare_cache_dir(std::path::Path::new("relative/cache")).is_err());
+    #[cfg(windows)]
+    assert!(super::llm_autostart::prepare_cache_dir(std::path::Path::new(r"E:\")).is_err());
+}
+
+#[test]
+fn llm_cache_dir_setting_validation_checks_paths() {
+    use crate::commands::settings_validation::{validate_setting_key, validate_setting_value};
+    use serde_json::json;
+
+    validate_setting_key("llm.cache_dir").unwrap();
+    validate_setting_value("llm.cache_dir", &json!("")).unwrap();
+    #[cfg(windows)]
+    validate_setting_value("llm.cache_dir", &json!(r"E:\Temp\basalt")).unwrap();
+    #[cfg(not(windows))]
+    validate_setting_value("llm.cache_dir", &json!("/tmp/basalt")).unwrap();
+
+    assert!(validate_setting_value("llm.cache_dir", &json!(123)).is_err());
+    assert!(validate_setting_value("llm.cache_dir", &json!("relative/path")).is_err());
+    assert!(validate_setting_value("llm.cache_dir", &json!("E:\\Temp\nbasalt")).is_err());
+    #[cfg(windows)]
+    assert!(validate_setting_value("llm.cache_dir", &json!(r"E:\")).is_err());
 }

@@ -102,7 +102,7 @@ export function WorkbenchRightPanel(props: WorkbenchRightPanelProps) {
       {rightTab === 'list' && (
         <RegionListPanel
           regions={regions} selectedIds={selectedRegionIds} pageLocked={pageLocked || blocked}
-          busyRegionId={busyRegionId} onSelectRegions={onSelectRegions}
+          busyRegionId={busyRegionId} typesetPolicy={typesetPolicy} onSelectRegions={onSelectRegions}
           onMergeSelected={onMergeSelected} onDeleteSelected={onDeleteSelected}
           onReInpaint={(rid) => onReInpaint(rid)} onOcrRegion={onOcrRegion} onRetranslate={onRetranslate}
         />

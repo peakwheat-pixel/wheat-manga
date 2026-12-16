@@ -1,4 +1,5 @@
 import { GlossarySettings } from './GlossarySettings';
+import { LlmCacheDirField } from './LlmCacheDirField';
 import { Card } from '@/components/ui/Card';
 import { Select } from '@/components/ui/Input';
 import { PipelineNumber } from '@/components/settings/PipelineNumber';
@@ -13,6 +14,7 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
   const inpaintStrategy = String(settingsMap['inpaint.strategy'] ?? 'lama');
   const defaultSfx = String(settingsMap['default.sfx_policy'] ?? 'skip');
   const timeoutSecs = Number(settingsMap['translation.timeout_secs'] ?? 120);
+  const concurrency = Number(settingsMap['translation.concurrency'] ?? 2);
   const dilateOffset = Number(settingsMap['inpaint.mask_dilate_offset'] ?? 0);
   const detectorConf = Number(settingsMap['detector.conf_threshold'] ?? 0.28);
   const rawIdleSecs = settingsMap['vram.idle_auto_release_secs'];
@@ -20,6 +22,7 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
   const idleReleaseSecs = Number(rawIdleSecs || 300);
   const autoUnloadOnBookDone = Boolean(settingsMap['vram.auto_unload_llm_on_book_done'] ?? false);
   const killLlmOnIdle = Boolean(settingsMap['vram.kill_llm_on_idle'] ?? false);
+  const llmCacheDir = String(settingsMap['llm.cache_dir'] ?? '');
   const autoExtractGlossary = Boolean(settingsMap['glossary.auto_extract_on_book_run'] ?? true);
 
   return (
@@ -31,7 +34,7 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
 
       <section className="mt-4">
         <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">任务默认值</h3>
-        <div className="mt-2 grid gap-4 md:grid-cols-3">
+        <div className="mt-2 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <div>
             <label className="block text-xs font-medium text-[var(--ink-secondary)]">文字擦除方式</label>
             <Select aria-label="文字擦除方式" className="mt-1.5 w-full" value={inpaintStrategy} onChange={(event) => void onSetSetting('inpaint.strategy', event.target.value)}>
@@ -59,6 +62,18 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
             showSlider={false}
             saveRevision={saveRevision}
             onCommit={(value) => void onSetSetting('translation.timeout_secs', value)}
+          />
+          <PipelineNumber
+            label="翻译并发页数"
+            value={concurrency}
+            min={1}
+            max={8}
+            step={1}
+            unit=" 页"
+            description="范围 1–8（默认 2）。1=顺序；2=本机 16GB 显存推荐；3–4=云端 API 推荐。"
+            showSlider={false}
+            saveRevision={saveRevision}
+            onCommit={(value) => void onSetSetting('translation.concurrency', value)}
           />
         </div>
       </section>
@@ -129,6 +144,11 @@ export function PipelineDefaultsCard({ settingsMap, onSetSetting, saveRevision =
           <input className="mt-0.5" type="checkbox" aria-label="闲置释放时结束本软件启动的本机翻译服务" checked={idleAutoRelease && killLlmOnIdle} disabled={!idleAutoRelease} onChange={(event) => void onSetSetting('vram.kill_llm_on_idle', event.target.checked)} />
           <span>闲置释放时结束本软件启动的本机翻译服务<span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">{idleAutoRelease ? '独立于托盘。到时仅结束本软件拉起的服务，下次使用时重新启动。' : '请先开启上方的闲置释放并设置等待时间。'}</span></span>
         </label>
+        <LlmCacheDirField
+          value={llmCacheDir}
+          saveRevision={saveRevision}
+          onCommit={(value) => onSetSetting('llm.cache_dir', value)}
+        />
       </section>
     </Card>
   );

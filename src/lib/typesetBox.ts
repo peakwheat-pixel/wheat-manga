@@ -43,14 +43,49 @@ export function resolveEffectiveWritingMode(
   return region.writing_mode === 'horizontal' ? 'horizontal' : 'vertical';
 }
 
+export function parseHexRgb(hex?: string | null): [number, number, number] | null {
+  if (!hex) return null;
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+export function hexLuma(hex?: string | null): number {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return 0;
+  return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+}
+
+/** 方案 A：识别到近黑或中性灰字色时归位到默认字色（保护深底/偏暗底上的反白亮字） */
+export function isNearBlackOrGrayHex(textHex?: string | null, bgHex?: string | null): boolean {
+  const rgb = parseHexRgb(textHex);
+  if (!rgb) return true;
+  const chroma = Math.max(...rgb) - Math.min(...rgb);
+  const luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+  const bg = parseHexRgb(bgHex);
+  if (bg) {
+    const bgLuma = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2];
+    if (bgLuma >= 145) {
+      return ((chroma <= 28 && luma + 35 <= bgLuma) || (luma <= 80 && chroma <= 38)) && luma <= 225;
+    }
+    return luma <= 95 && chroma <= 38;
+  }
+  return (chroma <= 28 && luma <= 165) || (luma <= 80 && chroma <= 38);
+}
+
 export function resolveEffectiveTextColor(
-  region: Pick<RegionItem, 'text_color' | 'manual_edited'>,
+  region: Pick<RegionItem, 'text_color' | 'manual_edited'> & { bg_color?: string | null },
   policy: TypesetPolicy,
 ): string {
-  if (!region.manual_edited && !policy.autoTextColor && policy.defaultTextColor) {
-    return policy.defaultTextColor;
-  }
-  return region.text_color || '#000000';
+  const fallback = policy.defaultTextColor || '#000000';
+  if (region.manual_edited) return region.text_color || '#000000';
+  if (!policy.autoTextColor) return fallback;
+  if (isNearBlackOrGrayHex(region.text_color, region.bg_color)) return fallback;
+  return region.text_color || fallback;
 }
 
 export function resolveEffectiveTextAlign(

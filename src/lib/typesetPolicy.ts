@@ -1,4 +1,4 @@
-import { resolveEffectiveTextColor, resolveEffectiveWritingMode, resolveEffectiveTextAlign, resolveEffectiveBlockAlign } from './typesetBox.ts';
+import { hexLuma, resolveEffectiveTextColor, resolveEffectiveWritingMode, resolveEffectiveTextAlign, resolveEffectiveBlockAlign } from './typesetBox.ts';
 import { customFontCssFamily, findMatchingCustomFont, resolveRegionFontFamily } from './fontFamily.ts';
 import type { FontItem, RegionItem } from './types.ts';
 
@@ -169,22 +169,13 @@ export function resolveEffectiveFontFamily(
   return '"Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", "SimHei", "PingFang SC", sans-serif';
 }
 
-function hexLuma(hex: string): number {
-  const clean = hex.trim().replace(/^#/, '');
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return 0;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return 0.299 * r + 0.587 * g + 0.114 * b;
-}
-
 export function resolveEffectiveStroke(
-  region: Pick<RegionItem, 'stroke_width' | 'stroke_color' | 'text_color' | 'manual_edited'>,
+  region: Pick<RegionItem, 'stroke_width' | 'stroke_color' | 'text_color' | 'manual_edited'> & { bg_color?: string | null },
   policy: TypesetPolicy,
   pageW: number,
   pageH: number,
 ): { color: string | null; width: number } {
-  if (region.stroke_width > 0 || region.manual_edited) {
+  if (region.manual_edited) {
     const w = region.stroke_width > 0 ? region.stroke_width : 0;
     const c = w > 0 ? (region.stroke_color || '#ffffff') : null;
     return { color: c, width: w };
@@ -197,7 +188,7 @@ export function resolveEffectiveStroke(
   const baseColor = policy.defaultStrokeColor || '#ffffff';
   const textLuma = hexLuma(resolveEffectiveTextColor(region, policy));
   const strokeLuma = hexLuma(baseColor);
-  const color = textLuma > 195 && strokeLuma > 180 ? '#000000' : baseColor;
+  const color = textLuma > 185 && strokeLuma > 175 ? '#000000' : baseColor;
   return { color, width };
 }
 
@@ -218,7 +209,7 @@ export function resolveEffectiveRegionDraftDefaults(
   region: Pick<
     RegionItem,
     'font_size' | 'stroke_width' | 'stroke_color' | 'text_color' | 'line_height' | 'manual_edited' | 'region_locked' | 'translation_locked'
-  >,
+  > & { bg_color?: string | null },
   policy: TypesetPolicy,
 ): { fontSize: number | null; strokeWidth: number; strokeColor: string; lineHeight: number } {
   if (region.manual_edited) {
@@ -230,13 +221,10 @@ export function resolveEffectiveRegionDraftDefaults(
     };
   }
   const fontSize = effectiveFontSize(region, policy);
-  const strokeWidth =
-    region.stroke_width === 0 && policy.defaultStrokeEnabled && policy.defaultStrokeWidth > 0
-      ? policy.defaultStrokeWidth
-      : region.stroke_width;
-  const baseStrokeColor = (region.stroke_width > 0 && region.stroke_color) || policy.defaultStrokeColor || '#ffffff';
+  const strokeWidth = policy.defaultStrokeEnabled && policy.defaultStrokeWidth > 0 ? policy.defaultStrokeWidth : 0;
+  const baseStrokeColor = policy.defaultStrokeColor || '#ffffff';
   const strokeColor =
-    strokeWidth > 0 && region.stroke_width === 0 && hexLuma(resolveEffectiveTextColor(region, policy)) > 195 && hexLuma(baseStrokeColor) > 180
+    strokeWidth > 0 && hexLuma(resolveEffectiveTextColor(region, policy)) > 185 && hexLuma(baseStrokeColor) > 175
       ? '#000000'
       : baseStrokeColor;
   const lineHeight =

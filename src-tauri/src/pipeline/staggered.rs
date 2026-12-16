@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -8,7 +7,7 @@ use tauri::{AppHandle, Emitter};
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::glossary::filter_confirmed_glossary;
 use crate::ai::registry::ModelPluginInfo;
-use crate::ai::translate::{is_local_loopback_endpoint, TranslatePageContext};
+use crate::ai::translate::is_local_loopback_endpoint;
 use crate::ai::vram_reclaim::{
     finalize_book_resources, resolve_loopback_target, unload_loopback_llm,
 };
@@ -17,14 +16,14 @@ use crate::db::models_pipeline::{PipelineProgressEvent, PipelineRunSummary};
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::cancel_scope;
-use crate::pipeline::circuit_breaker::{finish_stage_and_message, ServiceCircuitBreaker};
+use crate::pipeline::circuit_breaker::finish_stage_and_message;
 use crate::pipeline::orchestrator::{
     resolve_active_models, resolve_detector_conf_threshold, resolve_inpaint_strategy,
-    resolve_llm_config, resolve_mask_dilate_offset, seed_window_from_preceding, select_target_pages,
-    BookPipelineParams,
+    resolve_llm_config, resolve_mask_dilate_offset, select_target_pages, BookPipelineParams,
 };
 use crate::pipeline::page_runner::{OnlyBranch, PageRunConfig, TranslationSource};
 use crate::pipeline::step_progress::run_page_streaming;
+use crate::pipeline::translate_batch::{resolve_translation_concurrency, run_translate_queue};
 
 fn resolved_loopback_target(translation: TranslationSource<'_>) -> Option<(String, Option<String>)> {
     let TranslationSource::Resolved(llm, _) = translation else {
@@ -74,7 +73,7 @@ where
 {
     let db_r = db.clone();
     let bid_r = params.book_id.to_string();
-    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold) =
+    let (book, all_pages, glossary, strategy, (act_det, act_ocr, act_inp), mask_dilate_offset, detector_conf_threshold, concurrency) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let book = repo_books::get_book_summary(&db_r, &bid_r)?
                 .ok_or_else(|| AppError::NotFound("书籍不存在".to_string()))?;
@@ -84,7 +83,8 @@ where
             let act = resolve_active_models(&db_r);
             let dil_off = resolve_mask_dilate_offset(&db_r);
             let det_conf = resolve_detector_conf_threshold(&db_r);
-            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf))
+            let conc = resolve_translation_concurrency(&db_r);
+            Ok((book, all_pages, filter_confirmed_glossary(&raw_glossary), strategy, act, dil_off, det_conf, conc))
         })
         .await
         .map_err(|e| AppError::Channel(e.to_string()))??;
@@ -218,49 +218,16 @@ where
             Box::pin(crate::pipeline::auto_glossary::run(db, &client, translation, params.book_id,
                 "staggered", translate_queue.len(), cancel_flag, &mut emit)).await
         } else { None };
-        let t_total = translate_queue.len();
-        let mut window: VecDeque<TranslatePageContext> = VecDeque::with_capacity(4);
-        let mut last_page_idx: Option<i64> = None;
-        let mut breaker = ServiceCircuitBreaker::default_batch();
-        for (t_idx, page) in translate_queue.iter().enumerate() {
-            if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
-            emit(stage_event(params.book_id, page, "translate", format!("错峰 2/2 · 大模型翻译 第 {}/{} 页（第 {} 页）", t_idx + 1, t_total, page.page_index + 1), t_idx + 1, t_total));
-            let is_contiguous = last_page_idx == Some(page.page_index - 1);
-            if !is_contiguous || window.is_empty() {
-                let (db_w, ap, pid_w) = (db.clone(), all_pages.clone(), page.id.clone());
-                window = tokio::task::spawn_blocking(move || seed_window_from_preceding(&db_w, &ap, &pid_w))
-                    .await
-                    .map_err(|e| AppError::Channel(e.to_string()))?;
-            }
-            let ctx_slice: Vec<_> = window.iter().cloned().collect();
-            let tr_cfg = PageRunConfig { glossary: reviewed.as_deref().unwrap_or(cfg.glossary), only_branch: Some(OnlyBranch::Translate), retry_only_failed_branch: is_translate_resume(page) || cfg.retry_only_failed_branch, ..cfg };
-            ran_any_translate = true;
-            let run_page = cancel_scope::with_cancel_flag(Some(cancel_flag.clone()), run_page_streaming(db, page, &ctx_slice, &tr_cfg, params.book_id, t_idx + 1, t_total, &mut emit));
-            match run_page.await {
-                Ok(lines) => {
-                    breaker.record_success();
-                    succeeded += 1;
-                    last_page_idx = Some(page.page_index);
-                    if !lines.is_empty() {
-                        if window.len() >= 4 { window.pop_front(); }
-                        window.push_back(TranslatePageContext {
-                            page_label: format!("第 {} 页", page.page_index + 1),
-                            lines,
-                        });
-                    }
-                }
-                Err(e) => {
-                    if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
-                    crate::logging::log_error("staggered", "translate", &e.to_string(),
-                        serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
-                    failed += 1;
-                    if let Some(reason) = breaker.record_failure(&e) {
-                        halt_reason = Some(reason);
-                        break;
-                    }
-                }
-            }
-        }
+        let tr_cfg = PageRunConfig { glossary: reviewed.as_deref().unwrap_or(cfg.glossary), ..cfg };
+        ran_any_translate = true;
+        let outcome = run_translate_queue(
+            db, &all_pages, &translate_queue, &tr_cfg, params.book_id,
+            "staggered", concurrency, cancel_flag, is_translate_resume, &mut emit,
+        ).await?;
+        succeeded += outcome.succeeded;
+        failed += outcome.failed;
+        canceled = outcome.canceled;
+        halt_reason = outcome.halt_reason;
     }
 
     finalize_book_resources(

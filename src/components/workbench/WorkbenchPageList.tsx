@@ -8,6 +8,7 @@ import {
   type PageContextMenuPayload,
   type PageListContextMenuHandle,
 } from '@/components/workbench/PageListContextMenu';
+import { useVirtualList } from '@/components/workbench/useVirtualList';
 import { nmPageThumbUrl } from '@/lib/tauri';
 import type { ChapterSummary, PageItem, PipelineMode } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -66,16 +67,27 @@ export function WorkbenchPageList({
           if (filter === 'failed') return page.status === 'failed';
           if (filter === 'issues') return (openIssueCountByPage.get(page.id) ?? 0) > 0;
           return true;
+        })
+        .map((entry, vIdx, arr) => {
+          const prevChId = vIdx > 0 ? arr[vIdx - 1].page.chapter_id : null;
+          const showGroupHeader = chapters.length > 1 && !!entry.page.chapter_id && entry.page.chapter_id !== prevChId;
+          const chTitle = showGroupHeader && entry.page.chapter_id ? chapterMap.get(entry.page.chapter_id)?.title ?? null : null;
+          return { ...entry, showGroupHeader: showGroupHeader && !!chTitle, chTitle };
         }),
-    [pages, filter, openIssueCountByPage],
+    [pages, filter, openIssueCountByPage, chapters.length, chapterMap],
   );
 
+  const itemHeights = useMemo(
+    () =>
+      visibleEntries.map((e) => (listView === 'thumb' ? 142 : 36) + (e.showGroupHeader ? 32 : 0)),
+    [visibleEntries, listView],
+  );
+  const virtual = useVirtualList(itemHeights, listRef);
+
   useEffect(() => {
-    const box = listRef.current;
-    if (!box) return;
-    const el = box.querySelector<HTMLElement>(`[data-wb-page-idx="${activePageIdx}"]`);
-    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [activePageIdx, listView]);
+    const vIdx = visibleEntries.findIndex((e) => e.idx === activePageIdx);
+    if (vIdx >= 0) virtual.scrollToIndex(vIdx);
+  }, [activePageIdx, listView, visibleEntries, virtual.scrollToIndex]);
 
   const openContext = (ev: React.MouseEvent, page: PageItem) => {
     ev.preventDefault();
@@ -155,86 +167,87 @@ export function WorkbenchPageList({
         </Select>
       )}
 
-      <div ref={listRef} className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+      <div ref={listRef} className="flex-1 overflow-y-auto pr-0.5">
         {visibleEntries.length === 0 ? (
           <div className="py-6 text-center text-[11px] text-[var(--ink-muted)]">当前筛选无页面</div>
-        ) : visibleEntries.map(({ page: p, idx }, vIdx) => {
-          const openIssues = openIssueCountByPage.get(p.id) ?? 0;
-          const prevChId = vIdx > 0 ? visibleEntries[vIdx - 1].page.chapter_id : null;
-          const showGroupHeader = chapters.length > 1 && p.chapter_id && p.chapter_id !== prevChId;
-          const chTitle = p.chapter_id ? chapterMap.get(p.chapter_id)?.title : null;
-          const isActive = idx === activePageIdx;
+        ) : (
+          <div className="space-y-1.5" style={{ paddingTop: virtual.padTop, paddingBottom: virtual.padBottom }}>
+            {visibleEntries.slice(virtual.start, virtual.end).map(({ page: p, idx, showGroupHeader, chTitle }) => {
+              const openIssues = openIssueCountByPage.get(p.id) ?? 0;
+              const isActive = idx === activePageIdx;
 
-          return (
-            <div key={p.id} data-wb-page-idx={idx}>
-              {showGroupHeader && chTitle && (
-                <div className="mt-1.5 mb-1 truncate border-t border-[var(--border)] px-1.5 pt-1.5 text-[11px] font-semibold text-[var(--ink-muted)]" title={chTitle}>
-                  {chTitle}
+              return (
+                <div key={p.id} data-wb-page-idx={idx}>
+                  {showGroupHeader && chTitle && (
+                    <div className="mt-1.5 mb-1 truncate border-t border-[var(--border)] px-1.5 pt-1.5 text-[11px] font-semibold text-[var(--ink-muted)]" title={chTitle}>
+                      {chTitle}
+                    </div>
+                  )}
+
+                  {listView === 'compact' ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectPage(idx)}
+                      onContextMenu={(e) => openContext(e, p)}
+                      title="左键切页；右键打开单页操作菜单"
+                      className={cn(
+                        'flex w-full items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-left text-xs cursor-pointer',
+                        isActive ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--surface-muted)]',
+                      )}
+                    >
+                      <span className="flex items-center gap-1 truncate">
+                        {p.page_locked && <Lock className="h-3 w-3 shrink-0 text-amber-600" />}
+                        第 {p.page_index + 1} 页
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {openIssues > 0 && <Badge tone="danger">{openIssues}</Badge>}
+                        <Badge tone={p.status === 'done' ? 'success' : p.status === 'failed' ? 'danger' : 'neutral'}>{pageLabel(p)}</Badge>
+                      </div>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSelectPage(idx)}
+                      onContextMenu={(e) => openContext(e, p)}
+                      title={`第 ${p.page_index + 1} 页（${pageLabel(p)}）· 右键打开单页菜单`}
+                      className={cn(
+                        'group relative block w-full overflow-hidden rounded-lg border p-1 text-left cursor-pointer transition-colors',
+                        isActive
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] ring-2 ring-[var(--accent)]/40'
+                          : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]/60',
+                      )}
+                    >
+                      <div className="relative h-32 w-full overflow-hidden rounded bg-slate-900/10">
+                        <img
+                          src={nmPageThumbUrl(p.id, p.updated_at)}
+                          alt={`第 ${p.page_index + 1} 页`}
+                          loading="lazy"
+                          decoding="async"
+                          draggable={false}
+                          className="h-full w-full object-contain"
+                        />
+                        <span className="absolute left-1 top-1 inline-flex items-center gap-1 rounded bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                          <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(p.status))} />
+                          P{p.page_index + 1}
+                        </span>
+                        {p.page_locked && (
+                          <span className="absolute right-1 top-1 rounded bg-amber-500/90 p-0.5 text-white" title="整页锁定">
+                            <Lock className="h-2.5 w-2.5" />
+                          </span>
+                        )}
+                        {openIssues > 0 && (
+                          <span className="absolute bottom-1 right-1 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow">
+                            {openIssues}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  )}
                 </div>
-              )}
-
-              {listView === 'compact' ? (
-                <button
-                  type="button"
-                  onClick={() => onSelectPage(idx)}
-                  onContextMenu={(e) => openContext(e, p)}
-                  title="左键切页；右键打开单页操作菜单"
-                  className={cn(
-                    'flex w-full items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-left text-xs cursor-pointer',
-                    isActive ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--surface-muted)]',
-                  )}
-                >
-                  <span className="flex items-center gap-1 truncate">
-                    {p.page_locked && <Lock className="h-3 w-3 shrink-0 text-amber-600" />}
-                    第 {p.page_index + 1} 页
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {openIssues > 0 && <Badge tone="danger">{openIssues}</Badge>}
-                    <Badge tone={p.status === 'done' ? 'success' : p.status === 'failed' ? 'danger' : 'neutral'}>{pageLabel(p)}</Badge>
-                  </div>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onSelectPage(idx)}
-                  onContextMenu={(e) => openContext(e, p)}
-                  title={`第 ${p.page_index + 1} 页（${pageLabel(p)}）· 右键打开单页菜单`}
-                  className={cn(
-                    'group relative block w-full overflow-hidden rounded-lg border p-1 text-left cursor-pointer transition-colors',
-                    isActive
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] ring-2 ring-[var(--accent)]/40'
-                      : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]/60',
-                  )}
-                >
-                  <div className="relative h-32 w-full overflow-hidden rounded bg-slate-900/10">
-                    <img
-                      src={nmPageThumbUrl(p.id, p.updated_at)}
-                      alt={`第 ${p.page_index + 1} 页`}
-                      loading="lazy"
-                      decoding="async"
-                      draggable={false}
-                      className="h-full w-full object-contain"
-                    />
-                    <span className="absolute left-1 top-1 inline-flex items-center gap-1 rounded bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                      <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(p.status))} />
-                      P{p.page_index + 1}
-                    </span>
-                    {p.page_locked && (
-                      <span className="absolute right-1 top-1 rounded bg-amber-500/90 p-0.5 text-white" title="整页锁定">
-                        <Lock className="h-2.5 w-2.5" />
-                      </span>
-                    )}
-                    {openIssues > 0 && (
-                      <span className="absolute bottom-1 right-1 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow">
-                        {openIssues}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              )}
-            </div>
-          );
-        })}
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <PageListContextMenu

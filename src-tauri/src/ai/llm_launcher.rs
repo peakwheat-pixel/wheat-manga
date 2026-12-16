@@ -62,7 +62,11 @@ pub fn is_loopback_origin(origin: &str) -> bool {
 /// 按需拉起本机服务：已在监听就什么都不做；否则执行配置的启动命令并等待端口可用。
 ///
 /// `command` 为空表示用户没配置启动命令，直接返回 `NotConfigured`，不产生任何副作用。
-pub async fn ensure_running(origin: &str, command: Option<&str>) -> SpawnOutcome {
+pub async fn ensure_running(
+    origin: &str,
+    command: Option<&str>,
+    cache_dir: Option<&std::path::Path>,
+) -> SpawnOutcome {
     let Some(cmd) = command.map(str::trim).filter(|c| !c.is_empty()) else {
         return SpawnOutcome::NotConfigured;
     };
@@ -80,7 +84,7 @@ pub async fn ensure_running(origin: &str, command: Option<&str>) -> SpawnOutcome
     if is_listening(origin).await {
         return SpawnOutcome::AlreadyRunning;
     }
-    match run_command(origin, cmd) {
+    match run_command(origin, cmd, cache_dir) {
         Ok(pid) => {
             logging::log_info(
                 "llm_launcher",
@@ -166,7 +170,11 @@ pub(crate) fn is_allowed_program(program: &str) -> bool {
 ///
 /// 不用 `cmd /C "<整条命令>"` 有两个原因：Windows 的引号规则会让 `cd /d X && app.exe`
 /// 这类复合命令解析错位（实测只开了个交互 shell 就退出）；把输入交给 shell 也带来注入面。
-fn run_command(origin: &str, command: &str) -> Result<u32, String> {
+fn run_command(
+    origin: &str,
+    command: &str,
+    cache_dir: Option<&std::path::Path>,
+) -> Result<u32, String> {
     let (program, args) = parse_argv(command)?;
     if !is_allowed_program(&program) {
         return Err(format!(
@@ -174,6 +182,13 @@ fn run_command(origin: &str, command: &str) -> Result<u32, String> {
         ));
     }
     let mut process = Command::new(&program);
+    if let Some(dir) = cache_dir {
+        super::llm_autostart::prepare_cache_dir(dir)?;
+        process
+            .env("TEMP", dir)
+            .env("TMP", dir)
+            .env("WHEAT_LLM_CACHE_DIR", dir);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut process,

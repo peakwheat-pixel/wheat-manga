@@ -2,6 +2,7 @@ import { Eraser, Languages, Lock, Merge, ScanText, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { selectionHasLockedRegion } from '@/components/workbench/regionLockCheck';
+import { DEFAULT_TYPESET_POLICY, resolveEffectiveTextColor, type TypesetPolicy } from '@/lib/typesetPolicy';
 import type { RegionItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -10,6 +11,7 @@ interface RegionListPanelProps {
   selectedIds: string[];
   pageLocked: boolean;
   busyRegionId: string | null;
+  typesetPolicy?: TypesetPolicy;
   onSelectRegions: (ids: string[]) => void;
   onMergeSelected: () => void;
   onDeleteSelected: () => void;
@@ -23,6 +25,7 @@ export function RegionListPanel({
   selectedIds,
   pageLocked,
   busyRegionId,
+  typesetPolicy = DEFAULT_TYPESET_POLICY,
   onSelectRegions,
   onMergeSelected,
   onDeleteSelected,
@@ -85,7 +88,7 @@ export function RegionListPanel({
                   <span className="font-mono font-bold text-[var(--accent)]">#{idx + 1}</span>
                   <Badge tone={r.in_bubble ? 'accent' : 'amber'}>{r.in_bubble ? '气泡内' : '跨画面'}</Badge>
                   {r.is_sfx && <Badge tone="neutral">拟声词</Badge>}
-                  <span className="inline-block h-3 w-3 rounded-full border border-slate-300" style={{ backgroundColor: r.text_color }} />
+                  <span className="inline-block h-3 w-3 rounded-full border border-slate-300" style={{ backgroundColor: resolveEffectiveTextColor(r, typesetPolicy) }} />
                 </div>
                 <div className="flex items-center gap-1">
                   {r.translation_locked && <Badge tone="success"><Lock className="h-2.5 w-2.5" />译</Badge>}

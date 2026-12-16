@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::security::{credentials, endpoint};
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 41] = [
+    const ALLOWED: [&str; 43] = [
         "inpaint.strategy",
         "inpaint.mask_dilate_offset",
         "detector.conf_threshold",
@@ -15,9 +15,11 @@ pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
         "vram.idle_auto_release_secs",
         "vram.auto_unload_llm_on_book_done",
         "vram.kill_llm_on_idle",
+        "llm.cache_dir",
         "translation.active_provider_id",
         "translation.active_template_id",
         "translation.timeout_secs",
+        "translation.concurrency",
         "model.active.detector",
         "model.active.ocr",
         "model.active.inpaint",
@@ -169,6 +171,13 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
                 ));
             }
         }
+        "translation.concurrency" => {
+            if !value.as_u64().is_some_and(|v| (1..=8).contains(&v)) {
+                return Err(AppError::Validation(
+                    "translation.concurrency 仅允许 1..=8 页整数".into(),
+                ));
+            }
+        }
         // 与 validate_provider_input 的 provider_id 规则一致
         "translation.active_provider_id" => {
             if !value.as_str().is_some_and(|s| {
@@ -199,6 +208,23 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
                 return Err(AppError::Validation(
                     "typeset.default_stroke_width 仅允许 0..=12 数值".into(),
                 ));
+            }
+        }
+        "llm.cache_dir" => {
+            let Some(raw) = value.as_str() else {
+                return Err(AppError::Validation("llm.cache_dir 仅允许字符串".into()));
+            };
+            let s = raw.trim();
+            if s.chars().count() > 512 || s.chars().any(|c| c.is_control()) {
+                return Err(AppError::Validation("llm.cache_dir 长度或字符无效".into()));
+            }
+            if !s.is_empty() {
+                let p = std::path::Path::new(s);
+                if !p.is_absolute() || p.parent().is_none() {
+                    return Err(AppError::Validation(
+                        "llm.cache_dir 必须是绝对路径且不能为盘符根目录".into(),
+                    ));
+                }
             }
         }
         _ => {}

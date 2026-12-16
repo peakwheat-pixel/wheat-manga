@@ -186,7 +186,7 @@ export function TypesetDefaultsCard({ settingsMap, fonts, onSetSetting, saveRevi
                 if ('#' + value !== defaultTextColor) selectTextColor('#' + value);
               }} />
           </div>
-          <p className="mt-1 text-[var(--ink-muted)]">{autoTextColor ? "选色或输入色值后关闭沿用原文字色" : "应用于未手动精修的文字"}</p>
+          <p className="mt-1 text-[var(--ink-muted)]">{autoTextColor ? "智能沿用中：黑/灰字使用默认黑字白边，仅彩字/反白字取原色；选色后切为全局固定字色" : "应用于未手动精修的文字"}</p>
         </div>
         <label className="text-xs">描边色
           <input type="color" disabled={!strokeEnabled} value={defaultStrokeColor}

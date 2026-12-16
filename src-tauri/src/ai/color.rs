@@ -14,8 +14,76 @@ fn to_hex(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
 
+fn parse_hex(hex: &str) -> Option<[u8; 3]> {
+    let clean = hex.trim().strip_prefix('#')?;
+    if clean.len() != 6 || !clean.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
 fn luma(rgb: [u8; 3]) -> f32 {
     0.299 * rgb[0] as f32 + 0.587 * rgb[1] as f32 + 0.114 * rgb[2] as f32
+}
+
+fn chroma(rgb: [u8; 3]) -> u8 {
+    rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2])
+}
+
+/// 方案 A：将中性灰/近黑（含 JPEG 轻微偏色暗黑）归一化为纯黑，同时保护深底上的反白/浅灰字
+pub(crate) fn is_near_black_or_gray(rgb: [u8; 3], bg_luma: Option<f32>) -> bool {
+    let c = chroma(rgb);
+    let l = luma(rgb);
+    match bg_luma {
+        Some(bl) if bl >= 145.0 => {
+            ((c <= 28 && l + 35.0 <= bl) || (l <= 80.0 && c <= 38)) && l <= 225.0
+        }
+        Some(_) => l <= 95.0 && c <= 38,
+        None => (c <= 28 && l <= 165.0) || (l <= 80.0 && c <= 38),
+    }
+}
+
+pub(crate) fn normalize_sampled_text_hex(text_hex: &str, bg_hex: Option<&str>) -> String {
+    let Some(rgb) = parse_hex(text_hex) else {
+        return text_hex.to_string();
+    };
+    let bg_l = bg_hex.and_then(parse_hex).map(luma);
+    if is_near_black_or_gray(rgb, bg_l) {
+        "#000000".to_string()
+    } else {
+        text_hex.to_string()
+    }
+}
+
+/// 判定候选像素是否偏离「文字色-背景色」线性混合线段（过滤 1px 抗锯齿灰边）
+fn dist_to_segment(p: [u8; 3], a: [u8; 3], b: [u8; 3]) -> f32 {
+    let ab = [
+        b[0] as f32 - a[0] as f32,
+        b[1] as f32 - a[1] as f32,
+        b[2] as f32 - a[2] as f32,
+    ];
+    let ap = [
+        p[0] as f32 - a[0] as f32,
+        p[1] as f32 - a[1] as f32,
+        p[2] as f32 - a[2] as f32,
+    ];
+    let ab_len_sq = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    if ab_len_sq <= 1e-3 {
+        return color_dist(p, a);
+    }
+    let t = ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / ab_len_sq).clamp(0.0, 1.0);
+    let proj = [
+        a[0] as f32 + t * ab[0],
+        a[1] as f32 + t * ab[1],
+        a[2] as f32 + t * ab[2],
+    ];
+    let dx = p[0] as f32 - proj[0];
+    let dy = p[1] as f32 - proj[1];
+    let dz = p[2] as f32 - proj[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 /// Rust 原生像素聚类采样每个气泡的文字色、描边色、底色、外环方差与初始排版估算
@@ -27,8 +95,8 @@ pub fn analyze_region_style(page: &ImageBuffer, bbox: [f32; 4], lang_hint: &str)
 
     let mut ring_pixels = Vec::new();
     let mut inner_pixels = Vec::new();
-    let step_x = (bw / 32).max(1);
-    let step_y = (bh / 32).max(1);
+    let step_x = (bw / 64).max(1);
+    let step_y = (bh / 64).max(1);
 
     for dy in (0..bh).step_by(step_y as usize) {
         for dx in (0..bw).step_by(step_x as usize) {
@@ -56,31 +124,42 @@ pub fn analyze_region_style(page: &ImageBuffer, bbox: [f32; 4], lang_hint: &str)
     let ring_var = luma_variance(&ring_pixels);
     let bg_luma = luma(bg_rgb);
 
-    // 与背景色欧氏距离最显著的像素群作为文字主体颜色
-    let mut fg_candidates: Vec<[u8; 3]> = inner_pixels
+    // 按距背景色差排序后仅保留核心笔画像素（Top 45%），消除细笔画抗锯齿灰边拉偏
+    let mut fg_with_dist: Vec<(f32, [u8; 3])> = inner_pixels
         .iter()
         .copied()
-        .filter(|p| color_dist(*p, bg_rgb) > 48.0)
+        .filter_map(|p| {
+            let d = color_dist(p, bg_rgb);
+            (d > 48.0).then_some((d, p))
+        })
         .collect();
-    if fg_candidates.is_empty() {
-        fg_candidates.push(if bg_luma > 128.0 { [0, 0, 0] } else { [255, 255, 255] });
-    }
-    let text_rgb = median_rgb(&fg_candidates).unwrap_or([0, 0, 0]);
+    let raw_text_rgb = if fg_with_dist.is_empty() {
+        if bg_luma > 128.0 { [0, 0, 0] } else { [255, 255, 255] }
+    } else {
+        fg_with_dist.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let core_len = ((fg_with_dist.len() as f32 * 0.45).ceil() as usize).clamp(1, fg_with_dist.len());
+        let core_pixels: Vec<[u8; 3]> = fg_with_dist[..core_len].iter().map(|(_, p)| *p).collect();
+        median_rgb(&core_pixels).unwrap_or([0, 0, 0])
+    };
 
-    // 从介于文字色与背景色之间的抗锯齿/描边过渡像素真实中位采样，避免亮度阈值硬编码
-    let fg_bg_dist = color_dist(text_rgb, bg_rgb);
-    let stroke_rgb = if fg_bg_dist > 100.0 {
-        let mid_pixels: Vec<[u8; 3]> = inner_pixels
+    let snapped_black = is_near_black_or_gray(raw_text_rgb, Some(bg_luma));
+    let text_rgb = if snapped_black { [0, 0, 0] } else { raw_text_rgb };
+
+    // 方案 1：近黑/灰字或抗锯齿过渡带不误采描边（返回 None 交给全局默认白边）；
+    // 仅当存在明确偏离文字-背景混合线段的独立彩色硬描边簇时才保留
+    let fg_bg_dist = color_dist(raw_text_rgb, bg_rgb);
+    let stroke_rgb = if !snapped_black && fg_bg_dist > 90.0 {
+        let outline_pixels: Vec<[u8; 3]> = inner_pixels
             .iter()
             .copied()
             .filter(|p| {
-                let db = color_dist(*p, bg_rgb);
-                let dt = color_dist(*p, text_rgb);
-                db > 28.0 && db < fg_bg_dist * 0.65 && dt > 28.0 && dt < fg_bg_dist * 0.75
+                color_dist(*p, bg_rgb) > 36.0
+                    && color_dist(*p, raw_text_rgb) > 36.0
+                    && dist_to_segment(*p, raw_text_rgb, bg_rgb) > 32.0
             })
             .collect();
-        if mid_pixels.len() >= 3 {
-            median_rgb(&mid_pixels)
+        if outline_pixels.len() >= 12 {
+            median_rgb(&outline_pixels)
         } else {
             None
         }

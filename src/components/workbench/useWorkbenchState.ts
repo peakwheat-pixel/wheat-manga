@@ -1,5 +1,6 @@
 import { useDesktopDraft } from '@/lib/desktop';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useBookPagesSync } from '@/components/workbench/useBookPagesSync';
 import { usePageHistory } from '@/components/workbench/usePageHistory';
 import { usePipelineProgress, usePipelineProgressFeed } from '@/components/workbench/usePipelineProgress';
 import { useRegionEdits } from '@/components/workbench/useRegionEdits';
@@ -9,15 +10,15 @@ import { useWorkbenchIssues } from '@/components/workbench/useWorkbenchIssues';
 import { api } from '@/lib/tauri';
 import { currentActivity, setActivity, useActivity, whenIdle } from '@/lib/workbenchActivity';
 import type { PageSnapshot } from '@/components/workbench/regionJob';
-import type { BrushStrokePoint, ChapterSummary, PageItem, PipelineMode, RegionItem } from '@/lib/types';
+import type { BrushStrokePoint, PageItem, PipelineMode, RegionItem } from '@/lib/types';
 
 export function useWorkbenchState(
   selectedBookId: string | null,
   onNotify: (kind: 'info' | 'error', text: string) => void,
 ) {
   const cfg = useWorkbenchConfig(onNotify);
-  const [pages, setPages] = useState<PageItem[]>([]);
-  const [chapters, setChapters] = useState<ChapterSummary[]>([]);
+  const { pages, chapters, setPages, loadBookPages, resetPagesState, patchPageFromProgress, scheduleProgressReload } =
+    useBookPagesSync(selectedBookId, onNotify);
   const [loaded, setLoaded] = useState<{ id: string; rows: RegionItem[] } | null>(null);
   const [liveRegionOverride, setLiveRegionOverride] = useState<RegionItem | null>(null);
   const [activePageIdx, changePage] = useState(0);
@@ -30,10 +31,8 @@ export function useWorkbenchState(
   const { vramStatus, refreshVramStatus } = useVramStatus();
   const progressCtrl = usePipelineProgress();
 
-  const lastReloadAtRef = useRef(0);
   // 流水线开始时当前页的样子；结束时作为一步入栈，之后可以把当前页撤销回流水线之前
   const pipelineStartRef = useRef<PageSnapshot | null>(null);
-  const pagesSeq = useRef(0);
   const activePageIdRef = useRef<string | null>(null);
   const regionsReqSeqRef = useRef(0);
   const flushInspectorRef = useRef<(() => Promise<void>) | null>(null);
@@ -66,17 +65,6 @@ export function useWorkbenchState(
   );
   const setFocusPoint = issueCtrl.setFocusPoint;
 
-  const loadBookPages = useCallback(async (bid: string) => {
-    const seq = ++pagesSeq.current;
-    try {
-      const [list, chs] = await Promise.all([api.listBookPages(bid), api.listBookChapters(bid)]);
-      if (seq === pagesSeq.current) {
-        setPages(list);
-        setChapters(chs);
-      }
-    } catch (err) { onNotify('error', String(err)); }
-  }, [onNotify]);
-
   const loadRegions = useCallback(async (pid: string) => {
     if (activePageIdRef.current !== pid) return;
     setLoaded(null);
@@ -104,15 +92,15 @@ export function useWorkbenchState(
     history.clearAll();
     setLiveRegionOverride(null);
     if (!selectedBookId) {
-      setPages([]);
+      resetPagesState();
       issueCtrl.resetIssuesState();
       return;
     }
     changePage(0);
     setSelectedRegionIds([]);
     issueCtrl.resetIssuesState();
-    void loadBookPages(selectedBookId);
-  }, [selectedBookId, loadBookPages, issueCtrl.loadIssues]);
+    void loadBookPages(selectedBookId, true);
+  }, [selectedBookId, loadBookPages, resetPagesState, issueCtrl.loadIssues]);
 
   useEffect(() => {
     setSelectedRegionIds([]);
@@ -153,16 +141,14 @@ export function useWorkbenchState(
       if (!selectedBookId || ev.payload.book_id !== selectedBookId) return;
       // 不是从本面板发起的流水线：首个事件到达时记下当前页的样子，界面还没刷新，仍是变更前的内容
       pipelineStartRef.current ??= edits.capturePageSnapshot();
-      const now = Date.now();
-      if (now - lastReloadAtRef.current >= 300) {
-        lastReloadAtRef.current = now; void loadBookPages(selectedBookId);
-      }
+      patchPageFromProgress(ev.payload);
+      scheduleProgressReload(selectedBookId);
     },
     (ev) => {
       if (!selectedBookId || ev.payload.book_id !== selectedBookId) return;
       edits.finishBookWideChange(pipelineStartRef.current);
       pipelineStartRef.current = null;
-      void loadBookPages(selectedBookId);
+      void loadBookPages(selectedBookId, true);
       if (activePage) void loadRegions(activePage.id);
     },
   );

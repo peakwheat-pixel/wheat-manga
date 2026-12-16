@@ -1,8 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { open } from '@tauri-apps/plugin-dialog';
 
 import { PipelineDefaultsCard } from '@/components/settings/PipelineDefaultsCard';
 import { PipelineNumber } from '@/components/settings/PipelineNumber';
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 
 afterEach(() => cleanup());
 
@@ -13,6 +16,7 @@ it('显示各流水线设置的默认值和真实作用范围说明', () => {
   expect(screen.getByText(/不会改变已有书籍设置/)).toBeTruthy();
   expect(screen.getByText(/仅 RF-DETR 实现此设置/)).toBeTruthy();
   expect(screen.getByLabelText('翻译请求超时数值')).toHaveProperty('value', '120');
+  expect(screen.getByLabelText('翻译并发页数数值')).toHaveProperty('value', '2');
   expect(screen.getByLabelText('闲置时间数值')).toHaveProperty('value', '300');
   expect(screen.getByLabelText('擦除范围扩展数值')).toHaveProperty('value', '0');
   expect(screen.getByLabelText('文字检测置信度阈值数值')).toHaveProperty('value', '0.28');
@@ -45,6 +49,17 @@ it('翻译超时接受后端支持范围内的自定义秒数', () => {
   fireEvent.blur(input);
 
   expect(onSetSetting).toHaveBeenCalledWith('translation.timeout_secs', 75);
+});
+
+it('翻译并发页数支持提交合法的 1-8 数值', () => {
+  const onSetSetting = vi.fn().mockResolvedValue(undefined);
+  render(<PipelineDefaultsCard settingsMap={{}} onSetSetting={onSetSetting} />);
+  const input = screen.getByLabelText('翻译并发页数数值');
+
+  fireEvent.change(input, { target: { value: '4' } });
+  fireEvent.blur(input);
+
+  expect(onSetSetting).toHaveBeenCalledWith('translation.concurrency', 4);
 });
 
 it('释放滑块时保存一次，随后 blur 不会重复提交', () => {
@@ -88,4 +103,23 @@ it('收到保存失败版本变化后将未保存的滑块草稿回滚', () => {
   expect(slider).toHaveProperty('value', '0');
   expect(screen.getByLabelText('掩膜扩展数值')).toHaveProperty('value', '0');
   expect(onCommit).not.toHaveBeenCalled();
+});
+
+it('支持手动输入、选择目录与清空本机模型服务临时缓存目录', async () => {
+  const onSetSetting = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(open).mockResolvedValue('D:\\Cache\\basalt');
+
+  render(<PipelineDefaultsCard settingsMap={{ 'llm.cache_dir': 'C:\\Old\\cache' }} onSetSetting={onSetSetting} />);
+  const input = screen.getByLabelText('本机模型服务临时缓存目录') as HTMLInputElement;
+  expect(input.value).toBe('C:\\Old\\cache');
+
+  fireEvent.change(input, { target: { value: 'E:\\Temp\\basalt' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  expect(onSetSetting).toHaveBeenCalledWith('llm.cache_dir', 'E:\\Temp\\basalt');
+
+  fireEvent.click(screen.getByRole('button', { name: '选择目录' }));
+  await waitFor(() => expect(onSetSetting).toHaveBeenCalledWith('llm.cache_dir', 'D:\\Cache\\basalt'));
+
+  fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
+  expect(onSetSetting).toHaveBeenCalledWith('llm.cache_dir', '');
 });

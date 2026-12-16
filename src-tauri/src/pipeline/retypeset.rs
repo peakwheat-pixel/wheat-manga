@@ -32,13 +32,13 @@ pub fn apply_typeset_to_page(db: &DbManager, page_id: &str, override_manual: boo
         let tx = conn.transaction()?;
 
         let mut stmt = tx.prepare(
-            "SELECT id, bbox_w, bbox_h, text_color, style_json, manual_edited
+            "SELECT id, bbox_w, bbox_h, text_color, bg_color, style_json, manual_edited
              FROM regions
              WHERE page_id = ?1 AND region_locked = 0",
         )?;
-        let rows: Vec<(String, f64, f64, String, String, i64)> = stmt
+        let rows: Vec<(String, f64, f64, String, Option<String>, String, i64)> = stmt
             .query_map(params![pid], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
@@ -59,7 +59,7 @@ pub fn apply_typeset_to_page(db: &DbManager, page_id: &str, override_manual: boo
                      updated_at = ?10
                  WHERE id = ?11",
             )?;
-            for (rid, bw, bh, cur_tc, raw_style, manual_edited) in rows {
+            for (rid, bw, bh, cur_tc, cur_bg, raw_style, manual_edited) in rows {
                 if !override_manual && manual_edited != 0 {
                     continue;
                 }
@@ -80,7 +80,7 @@ pub fn apply_typeset_to_page(db: &DbManager, page_id: &str, override_manual: boo
                     }
                 };
                 let tc = if defaults.auto_text_color {
-                    cur_tc
+                    crate::ai::color::normalize_sampled_text_hex(&cur_tc, cur_bg.as_deref())
                 } else {
                     defaults.default_text_color.clone()
                 };

@@ -254,12 +254,12 @@ test('固定字号覆盖自动分析结果，绘制与精修初始化一致，�
   }
 });
 
-test('默认描边按实际字色保护对比度，显式描边不受影响', () => {
-  const r = makeRegion({ stroke_width: 0, stroke_color: '#ffffff', text_color: '#000000' });
+test('默认描边按实际字色保护对比度，手工显式描边不受影响', () => {
+  const r = makeRegion({ stroke_width: 3, stroke_color: '#a59592', text_color: '#2e1916', manual_edited: false });
   const p = { ...DEFAULT_TYPESET_POLICY, defaultStrokeColor: '#103050' };
   assert.equal(resolveEffectiveStroke(r, p, 1200, 1600).color, '#103050');
   assert.equal(resolveEffectiveRegionDraftDefaults(r, p).strokeColor, '#103050');
-  assert.equal(resolveEffectiveStroke({ ...r, stroke_width: 2 }, p, 1200, 1600).color, '#ffffff');
+  assert.equal(resolveEffectiveStroke({ ...r, manual_edited: true, stroke_width: 2, stroke_color: '#ffffff' }, p, 1200, 1600).color, '#ffffff');
   const light = { ...p, autoTextColor: false, defaultTextColor: '#ffffff', defaultStrokeColor: '#ffffff' };
   assert.equal(resolveEffectiveStroke(r, light, 1200, 1600).color, '#000000');
 });
