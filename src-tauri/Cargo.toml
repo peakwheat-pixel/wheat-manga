@@ -1,6 +1,6 @@
 [package]
 name = "wheat-translator"
-version = "1.0.1"
+version = "1.0.2"
 description = "wheat-translator - 单进程漫画翻译与精修桌面工作台"
 authors = ["wheat-translator Contributors"]
 edition = "2021"
