@@ -48,7 +48,10 @@ export function supportsOffscreenExportWorker(): boolean {
   );
 }
 
-function initSingleWorker(fontAssets: WorkerFontAsset[]): Promise<Worker> {
+const WORKER_INIT_TIMEOUT_MS = 3500;
+
+function initSingleWorker(fontAssets: WorkerFontAsset[], signal?: AbortSignal): Promise<Worker> {
+  if (signal?.aborted) return Promise.reject(new Error('导出已取消'));
   return new Promise((resolve, reject) => {
     let worker: Worker;
     try {
@@ -57,24 +60,37 @@ function initSingleWorker(fontAssets: WorkerFontAsset[]): Promise<Worker> {
       reject(err instanceof Error ? err : new Error(String(err)));
       return;
     }
+    let settled = false;
+    const timer = globalThis.setTimeout(() => {
+      fail(new Error('导出 Worker 初始化超时'));
+    }, WORKER_INIT_TIMEOUT_MS);
+    const onAbort = () => fail(new Error('导出已取消'));
     const cleanup = () => {
+      globalThis.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       worker.onmessage = null;
       worker.onerror = null;
+      worker.onmessageerror = null;
     };
-    worker.onerror = (ev) => {
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       worker.terminate();
-      reject(new Error(ev.message || '导出 Worker 启动失败'));
+      reject(err);
     };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    worker.onerror = (ev) => fail(new Error(ev.message || '导出 Worker 启动失败'));
+    worker.onmessageerror = () => fail(new Error('导出 Worker 消息解码失败'));
     worker.onmessage = (ev: MessageEvent<WorkerOutboundMessage>) => {
       const msg = ev.data;
       if (msg.type === 'ready') {
+        if (settled) return;
+        settled = true;
         cleanup();
         resolve(worker);
       } else if (msg.type === 'init_error') {
-        cleanup();
-        worker.terminate();
-        reject(new Error(msg.message));
+        fail(new Error(msg.message));
       }
     };
     // 每个 Worker 需要独立的 ArrayBuffer 副本，以便通过 Transferable 零拷贝送入
@@ -96,21 +112,26 @@ export class ExportWorkerPool {
       const slot: WorkerSlot = { worker, busy: false, current: null };
       worker.onmessage = (ev: MessageEvent<WorkerOutboundMessage>) => this.onMessage(slot, ev.data);
       worker.onerror = (ev) => this.onWorkerError(slot, new Error(ev.message || '导出 Worker 运行异常'));
+      worker.onmessageerror = () => this.onWorkerError(slot, new Error('导出 Worker 消息传输异常'));
       return slot;
     });
   }
 
-  static async create(workerCount: number, fontAssets: WorkerFontAsset[]): Promise<ExportWorkerPool> {
+  static async create(workerCount: number, fontAssets: WorkerFontAsset[], signal?: AbortSignal): Promise<ExportWorkerPool> {
     const count = Math.max(1, workerCount);
     const created: Worker[] = [];
     try {
       const workers = await Promise.all(
         Array.from({ length: count }, async () => {
-          const w = await initSingleWorker(fontAssets);
+          const w = await initSingleWorker(fontAssets, signal);
           created.push(w);
           return w;
         }),
       );
+      if (signal?.aborted) {
+        for (const w of workers) w.terminate();
+        throw new Error('导出已取消');
+      }
       return new ExportWorkerPool(workers);
     } catch (err) {
       for (const w of created) w.terminate();

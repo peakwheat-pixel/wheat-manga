@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -11,7 +12,7 @@ use crate::db::repo_export_queries::list_book_page_ids;
 use crate::db::repo_regions::list_page_regions;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::export::archive::{encode_image_bytes, stage_export_output};
+use crate::export::archive::{encode_image_bytes, stage_export_output_cancellable};
 use crate::export::chapter_layout::load_export_chapter_map;
 use crate::export::pdf_text::PdfTextRun;
 use crate::export::session_state::{ExportSession, InFlightGuard, SessionEntry};
@@ -90,7 +91,8 @@ impl ExportManager {
             image_format: input.image_format, target, tmp_dir,
             upscale_enabled: input.upscale_enabled, include_text: input.include_text,
             valid_page_ids, chapter_map, next_file_seq: 0, last_activity: Instant::now(),
-            cancelled: false, finalizing: false, finalized: false, in_flight_appends: 0,
+            cancelled: false, cancel_flag: Arc::new(AtomicBool::new(false)),
+            finalizing: false, finalized: false, in_flight_appends: 0,
             pages: HashMap::new(), pending_text: HashMap::new(),
         };
         self.sessions
@@ -226,7 +228,7 @@ impl ExportManager {
         let job = self.begin_finalize(&entry)?;
         let result = (|| {
             job.target.validate(db)?;
-            let staged = stage_export_output(&job)?;
+            let staged = stage_export_output_cancellable(&job)?;
             self.commit_staged(db, &entry, staged)
         })();
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
@@ -259,6 +261,7 @@ impl ExportManager {
             target: g.target.clone(),
             pages,
             chapter_map: std::mem::take(&mut g.chapter_map),
+            cancelled: g.cancel_flag.clone(),
         })
     }
 
@@ -286,6 +289,7 @@ impl ExportManager {
                 return;
             }
             g.cancelled = true;
+            g.cancel_flag.store(true, Ordering::Relaxed);
             g.pages.clear();
             g.pending_text.clear();
         }

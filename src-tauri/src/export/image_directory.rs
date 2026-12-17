@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -38,7 +39,7 @@ impl StagedImageDirectory {
         Ok(Self { path, identity, total_bytes: 0, cleanup: true })
     }
 
-    pub(super) fn stage(job: &FinalizeJob, split_by_chapter: bool) -> AppResult<Self> {
+    pub(super) fn stage(job: &FinalizeJob, split_by_chapter: bool, check_cancel: bool) -> AppResult<Self> {
         job.target.validate_parent()?;
         let path = job.target.path().with_file_name(format!(".nmv2-images-{}", Uuid::new_v4()));
         let mut staged = Self::create(path)?;
@@ -53,6 +54,9 @@ impl StagedImageDirectory {
                 None => staged.path.clone(),
             };
             for (index, page) in group.pages.iter().enumerate() {
+                if check_cancel && job.cancelled.load(Ordering::Relaxed) {
+                    return Err(AppError::NotFound("导出已取消".to_string()));
+                }
                 staged.ensure_owned()?;
                 let name = chapter_page_name(index, &page.file_path);
                 staged.total_bytes += copy_new_file(&page.file_path, &dest_dir.join(name))?;
@@ -61,18 +65,24 @@ impl StagedImageDirectory {
         Ok(staged)
     }
 
-    pub(super) fn stage_chapter_zips(job: &FinalizeJob) -> AppResult<Self> {
+    pub(super) fn stage_chapter_zips(job: &FinalizeJob, check_cancel: bool) -> AppResult<Self> {
         job.target.validate_parent()?;
         let path = job.target.path().with_file_name(format!(".nmv2-zips-{}", Uuid::new_v4()));
         let mut staged = Self::create(path)?;
         let groups = build_chapter_groups(&job.pages, &job.chapter_map, true, true);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         for group in groups {
+            if check_cancel && job.cancelled.load(Ordering::Relaxed) {
+                return Err(AppError::NotFound("导出已取消".to_string()));
+            }
             staged.ensure_owned()?;
             let zip_path = staged.path.join(format!("{}.zip", group.zip_stem));
             let file = OpenOptions::new().write(true).create_new(true).open(&zip_path)?;
             let mut zip = ZipWriter::new(BufWriter::with_capacity(1024 * 1024, file));
             for (index, page) in group.pages.iter().enumerate() {
+                if check_cancel && job.cancelled.load(Ordering::Relaxed) {
+                    return Err(AppError::NotFound("导出已取消".to_string()));
+                }
                 zip.start_file(chapter_page_name(index, &page.file_path), opts)?;
                 let mut src = File::open(&page.file_path)?;
                 std::io::copy(&mut src, &mut zip)?;
@@ -173,6 +183,7 @@ mod tests {
         let job = FinalizeJob {
             export_format: "images".into(), include_text: false, target, pages,
             chapter_map: Default::default(),
+            cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let output = job.target.path();
         let canceled = stage_export_output(&job).unwrap();

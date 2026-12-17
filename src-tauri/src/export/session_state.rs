@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -28,6 +29,8 @@ pub(crate) struct ExportSession {
     pub(crate) last_activity: Instant,
     /// 用户已请求取消：封装最多进行到提交点为止
     pub(crate) cancelled: bool,
+    /// 跨阶段无锁取消令牌：封装循环逐页轮询，取消时立即中断拷贝
+    pub(crate) cancel_flag: Arc<AtomicBool>,
     /// 已进入封装：拒绝新增页面与文本快照
     pub(crate) finalizing: bool,
     /// 成品已提交：此后取消不再生效，避免界面显示「已取消」而文件已经写出

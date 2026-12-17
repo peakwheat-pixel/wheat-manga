@@ -16,7 +16,7 @@ fn norm_key(p: &Path) -> String {
 }
 
 #[cfg(windows)]
-pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
+pub(super) fn file_identity_and_links(p: &Path) -> Option<((u64, u64), u64)> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
 
@@ -44,19 +44,23 @@ pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
     let info = unsafe { info.assume_init() };
     let vol = info.volume_serial_number as u64;
     let idx = ((info.file_index_high as u64) << 32) | (info.file_index_low as u64);
-    Some((vol, idx))
+    Some(((vol, idx), info.number_of_links as u64))
 }
 
 #[cfg(unix)]
-pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
+pub(super) fn file_identity_and_links(p: &Path) -> Option<((u64, u64), u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(p).ok()?;
-    Some((meta.dev(), meta.ino()))
+    Some(((meta.dev(), meta.ino()), meta.nlink()))
 }
 
 #[cfg(not(any(windows, unix)))]
-pub(super) fn file_identity(_p: &Path) -> Option<(u64, u64)> {
+pub(super) fn file_identity_and_links(_p: &Path) -> Option<((u64, u64), u64)> {
     None
+}
+
+pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
+    file_identity_and_links(p).map(|(id, _)| id)
 }
 
 pub(super) fn canonical_with_filename(target: &Path) -> AppResult<PathBuf> {
@@ -150,9 +154,10 @@ fn resolve_parent_canon(cache: &mut HashMap<PathBuf, Option<String>>, parent: &P
 
 fn page_matches_protected(
     p: &Path, target_key: &str, target_parent_key: &str, target_id: Option<(u64, u64)>,
-    target_is_network: bool, parent_cache: &mut HashMap<PathBuf, Option<String>>,
+    has_hardlinks: bool, target_is_network: bool, parent_cache: &mut HashMap<PathBuf, Option<String>>,
 ) -> AppResult<bool> {
-    if target_id.is_none() {
+    // 目标不存在或仅单一硬链接（nlink==1）时，跨目录不可能存在硬链接别名：按唯一父目录规范路径缓存过滤
+    if !has_hardlinks {
         if !target_is_network && is_network_path(p) {
             return Ok(norm_key(p) == target_key);
         }
@@ -173,18 +178,19 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
     let target_exists = canon_target
         .try_exists()
         .map_err(|e| AppError::Validation(format!("无法确认导出目标是否已存在（已拒绝覆盖）: {e}")))?;
-    let target_id = if target_exists {
+    let (target_id, has_hardlinks) = if target_exists {
         if !canon_target.is_file() {
             return Err(AppError::Validation("导出目标已存在且不是普通文件（已拒绝覆盖）".to_string()));
         }
-        Some(file_identity(&canon_target).ok_or_else(|| {
+        let (id, nlink) = file_identity_and_links(&canon_target).ok_or_else(|| {
             AppError::Validation(format!(
                 "无法读取导出目标 {} 的物理身份（已拒绝覆盖）",
                 canon_target.display()
             ))
-        })?)
+        })?;
+        (Some(id), nlink > 1)
     } else {
-        None
+        (None, false)
     };
 
     let root_canon = fs::canonicalize(&db.paths().root)
@@ -248,7 +254,7 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
             _ => None,
         };
         if let Some(p) = candidate {
-            if page_matches_protected(&p, &target_key, &target_parent_key, target_id, target_is_network, &mut parent_canon_cache)? {
+            if page_matches_protected(&p, &target_key, &target_parent_key, target_id, has_hardlinks, target_is_network, &mut parent_canon_cache)? {
                 return Err(AppError::Validation("导出路径不可覆盖书架中已引用的原始图片文件".to_string()));
             }
         }

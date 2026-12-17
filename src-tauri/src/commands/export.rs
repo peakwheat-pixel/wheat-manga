@@ -30,11 +30,14 @@ fn read_header(req: &tauri::ipc::Request<'_>, name: &str) -> AppResult<String> {
 }
 
 #[tauri::command]
-pub fn begin_export_session(
+pub async fn begin_export_session(
     state: State<'_, AppState>, input: BeginExportInput, target_token: String,
 ) -> AppResult<String> {
     let lease = state.acquire_export()?;
-    state.export_manager.begin_with_lease(&state.db, input, &target_token, lease)
+    let (manager, db) = (state.export_manager.clone(), state.db.clone());
+    tauri::async_runtime::spawn_blocking(move || manager.begin_with_lease(&db, input, &target_token, lease))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 /// 仅接受 Tauri 2 Raw 二进制 IPC 负载，严禁 JSON / Base64 回传成品图
@@ -44,22 +47,13 @@ pub async fn append_export_page(
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<()> {
     let session_id = read_header(&request, "x-export-session")?;
-    let page_index: usize = read_header(&request, "x-page-index")?
-        .parse()
-        .map_err(|_| AppError::Validation("无效的 x-page-index".to_string()))?;
+    let page_index: usize = read_header(&request, "x-page-index")?.parse().map_err(|_| AppError::Validation("无效的 x-page-index".into()))?;
     let page_id = read_header(&request, "x-page-id")?;
-    let width: u32 = read_header(&request, "x-width")?
-        .parse()
-        .map_err(|_| AppError::Validation("无效的 x-width".to_string()))?;
-    let height: u32 = read_header(&request, "x-height")?
-        .parse()
-        .map_err(|_| AppError::Validation("无效的 x-height".to_string()))?;
-
+    let width: u32 = read_header(&request, "x-width")?.parse().map_err(|_| AppError::Validation("无效的 x-width".into()))?;
+    let height: u32 = read_header(&request, "x-height")?.parse().map_err(|_| AppError::Validation("无效的 x-height".into()))?;
     let bytes = match request.body() {
         InvokeBody::Raw(raw) => raw.clone(),
-        InvokeBody::Json(_) => {
-            return Err(AppError::Validation("导出图像仅允许原始二进制 IPC，禁止 JSON/Base64 传输".to_string()));
-        }
+        InvokeBody::Json(_) => return Err(AppError::Validation("导出图像仅允许原始二进制 IPC，禁止 JSON/Base64 传输".into())),
     };
 
     let use_upscale = state.export_manager.is_upscale_enabled(&session_id)?;
@@ -115,11 +109,14 @@ pub async fn finalize_export_session(
 }
 
 #[tauri::command]
-pub fn list_pages_regions_batch(
+pub async fn list_pages_regions_batch(
     state: State<'_, AppState>,
     page_ids: Vec<String>,
 ) -> AppResult<HashMap<String, Vec<RegionItem>>> {
-    repo_export_queries::list_pages_regions_batch(&state.db, &page_ids)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || repo_export_queries::list_pages_regions_batch(&db, &page_ids))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }
 
 #[tauri::command]

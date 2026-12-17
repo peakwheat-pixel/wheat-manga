@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{BufWriter, Cursor};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, RgbImage};
@@ -56,7 +57,7 @@ fn stage_pdf(job: &FinalizeJob) -> AppResult<StagedExport> {
     Ok(staged)
 }
 
-fn stage_zip(job: &FinalizeJob, split_by_chapter: bool) -> AppResult<StagedExport> {
+fn stage_zip(job: &FinalizeJob, split_by_chapter: bool, check_cancel: bool) -> AppResult<StagedExport> {
     let staged = StagedExport::new(tmp_sibling(job.target.path(), "zip"), job.target.clone(), job.pages.len());
     let file = BufWriter::with_capacity(1024 * 1024, File::create(staged.tmp_path())?);
     let mut zip = ZipWriter::new(file);
@@ -64,6 +65,9 @@ fn stage_zip(job: &FinalizeJob, split_by_chapter: bool) -> AppResult<StagedExpor
     let groups = build_chapter_groups(&job.pages, &job.chapter_map, split_by_chapter, false);
     for group in groups {
         for (idx, p) in group.pages.iter().enumerate() {
+            if check_cancel && job.cancelled.load(Ordering::Relaxed) {
+                return Err(AppError::NotFound("导出已取消".to_string()));
+            }
             let page_file = chapter_page_name(idx, &p.file_path);
             let entry_name = match &group.folder_name {
                 Some(dir) => format!("{dir}/{page_file}"),
@@ -78,23 +82,32 @@ fn stage_zip(job: &FinalizeJob, split_by_chapter: bool) -> AppResult<StagedExpor
     Ok(staged)
 }
 
-/// 暂存 PDF、ZIP、分话多 ZIP 或独立图片，直到确认会话未取消才提交到目标。
-/// 提交由调用方在确认会话未被取消后进行
+/// 暂存 PDF、ZIP、分话多 ZIP 或独立图片（供直调验证提交点拦截逻辑）
+#[cfg(test)]
 pub(crate) fn stage_export_output(job: &FinalizeJob) -> AppResult<StagedExport> {
+    stage_export_output_inner(job, false)
+}
+
+/// 可中断封装入口：真实导出封装期间监听取消标记，用户中止时立即停写并自动清理暂存
+pub(crate) fn stage_export_output_cancellable(job: &FinalizeJob) -> AppResult<StagedExport> {
+    stage_export_output_inner(job, true)
+}
+
+fn stage_export_output_inner(job: &FinalizeJob, check_cancel: bool) -> AppResult<StagedExport> {
     if job.pages.is_empty() {
         return Err(AppError::Validation("导出会话内没有任何页面".to_string()));
     }
     match job.export_format.as_str() {
         "pdf" => stage_pdf(job),
         "images" | "images_flat" => {
-            let dir = super::image_directory::StagedImageDirectory::stage(job, job.export_format == "images")?;
+            let dir = super::image_directory::StagedImageDirectory::stage(job, job.export_format == "images", check_cancel)?;
             Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
         }
         "chapter_zips" => {
-            let dir = super::image_directory::StagedImageDirectory::stage_chapter_zips(job)?;
+            let dir = super::image_directory::StagedImageDirectory::stage_chapter_zips(job, check_cancel)?;
             Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
         }
-        "zip_flat" => stage_zip(job, false),
-        _ => stage_zip(job, true),
+        "zip_flat" => stage_zip(job, false, check_cancel),
+        _ => stage_zip(job, true, check_cancel),
     }
 }

@@ -3,6 +3,8 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +55,7 @@ pub(crate) struct FinalizeJob {
     pub(crate) target: ExportTarget,
     pub(crate) pages: Vec<StoredExportPage>,
     pub(crate) chapter_map: ExportChapterMap,
+    pub(crate) cancelled: Arc<AtomicBool>,
 }
 
 /// 保存对话框确认时的路径和文件状态，随令牌或会话持有直到提交。

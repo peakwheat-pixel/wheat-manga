@@ -10,6 +10,12 @@ import type { TypesetPolicy } from './typesetPolicy';
 const REGION_BATCH_SIZE = 150;
 const PROGRESS_INTERVAL_MS = 100;
 
+export interface ExportProgressState {
+  text: string;
+  /** 0..100 的进度百分比；null 表示阶段准备中（不确定进度） */
+  percent: number | null;
+}
+
 export interface RunBookExportPagesParams {
   sessionId: string;
   pages: PageItem[];
@@ -23,7 +29,7 @@ export interface RunBookExportPagesParams {
   confirmedRawIds: Set<string>;
   isCancelled: () => boolean;
   confirmFallback: (message: string) => Promise<boolean>;
-  onProgress: (text: string) => void;
+  onProgress: (state: ExportProgressState) => void;
   /** 可选自定义 Worker 数量（测试可传入 0 强制走主线程路径） */
   workerCountOverride?: number;
   /** 注册即时中止回调：用户点击中止时可立即中断在途 fetch 与 Worker */
@@ -55,14 +61,14 @@ export function resolveExportWorkerCount(upscaleActive: boolean, pageCount: numb
 async function fetchRegionsInBatches(
   pages: PageItem[],
   isCancelled: () => boolean,
-  onProgress: (text: string) => void,
+  onProgress: (state: ExportProgressState) => void,
 ): Promise<Map<string, RegionItem[]>> {
   const map = new Map<string, RegionItem[]>();
   for (let i = 0; i < pages.length; i += REGION_BATCH_SIZE) {
     if (isCancelled()) throw new Error('导出已取消');
     const slice = pages.slice(i, i + REGION_BATCH_SIZE);
     if (pages.length > REGION_BATCH_SIZE) {
-      onProgress(`正在预载气泡数据 (${Math.min(i + slice.length, pages.length)} / ${pages.length} 页)…`);
+      onProgress({ text: `正在准备气泡与排版数据（共 ${pages.length} 页）…`, percent: 0 });
     }
     const batch = await api.listPagesRegionsBatch(slice.map((p) => p.id));
     for (const p of slice) {
@@ -143,7 +149,7 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
       ? collectRequiredCustomFonts(allRegions, fonts, true, typesetPolicy)
       : [];
 
-    // 3. 优先初始化 OffscreenCanvas Worker 池；不支持环境（如 jsdom/旧内核）透明回退主线程
+    // 3. 优先初始化 OffscreenCanvas Worker 池；超时或不支持环境透明回退主线程，绝不卡死
     const desiredWorkers = workerCountOverride ?? resolveExportWorkerCount(upscaleActive, pages.length);
     if (desiredWorkers > 0 && supportsOffscreenExportWorker()) {
       try {
@@ -151,7 +157,7 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
           ? await loadCustomFontAssets(requiredFonts, abortController.signal)
           : [];
         if (isCancelled()) throw new Error('导出已取消');
-        pool = await ExportWorkerPool.create(desiredWorkers, fontAssets);
+        pool = await ExportWorkerPool.create(desiredWorkers, fontAssets, abortController.signal);
       } catch (err) {
         if (isCancelled() || abortController.signal.aborted) throw new Error('导出已取消');
         // 缺少外置字体属于硬错误，不降级掩盖
@@ -188,10 +194,11 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
       const now = Date.now();
       if (force || now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
         lastProgressAt = now;
-        onProgress(formatProgressText(completed, pages.length, startedAt));
+        const pct = pages.length > 0 ? Math.min(99, Math.floor((completed / pages.length) * 100)) : 0;
+        onProgress({ text: formatProgressText(completed, pages.length, startedAt), percent: completed >= pages.length ? 100 : pct });
       }
     };
-    onProgress(`正在准备渲染第 1 / ${pages.length} 页…`);
+    onProgress({ text: `正在渲染第 0 / ${pages.length} 页…`, percent: 0 });
 
     const uploadPage = async (
       idx: number, page: PageItem, width: number, height: number, bytes: Uint8Array, textRuns: PdfTextRun[],

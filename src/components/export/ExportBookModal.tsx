@@ -3,7 +3,7 @@ import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Select } from '@/components/ui/Input';
-import { runBookExportPages } from '@/lib/exportPipeline';
+import { runBookExportPages, type ExportProgressState } from '@/lib/exportPipeline';
 import { api } from '@/lib/tauri';
 import { parseTypesetPolicy } from '@/lib/typesetPolicy';
 import { setExporting as markExporting } from '@/lib/workbenchActivity';
@@ -31,7 +31,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   const hasUpscaler = !!route;
   const blocked = upscaleEnabled && (!route || (!!route.origin && !ack));
   const [exporting, setExporting] = useState(false);
-  const [progress, setProgress] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ExportProgressState | null>(null);
   const [notice, setNotice] = useState('');
   const [fallback, setFallback] = useState<{ message: string; resolve: (accept: boolean) => void } | null>(null);
   const selecting = useRef(false);
@@ -39,11 +39,13 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   const sessionIdRef = useRef<string | null>(null);
   const abortPipelineRef = useRef<(() => void) | null>(null);
 
-  // 封装阶段不再受页面循环里的取消标记约束，必须立即通知后端并中止在途 Worker / 请求
+  // 封装阶段不再受页面循环里的取消标记约束，必须立即通知后端并中止在途 Worker / 请求与确认框
   const requestCancel = () => {
     cancelFlagRef.current = true;
     abortPipelineRef.current?.();
-    setProgress('已请求中止，正在等待当前操作结束…');
+    fallback?.resolve(false);
+    setFallback(null);
+    setProgress((cur) => ({ text: '已请求中止，正在停止…', percent: cur?.percent ?? null }));
     const sid = sessionIdRef.current;
     if (sid) void api.cancelExportSession(sid).catch(() => undefined);
   };
@@ -66,6 +68,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     if (open) {
       if (!dlg.open) dlg.showModal();
       setNotice('');
+      setProgress(null);
       setRoute(null);
       setAck(false);
       setUpscaleEnabled(false);
@@ -129,7 +132,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     cancelFlagRef.current = false;
     let sessionId: string | null = null;
     try {
-      setProgress('准备页面与字体...');
+      setProgress({ text: '正在校验目标位置与准备字体…', percent: 0 });
       const upscaleActive = upscaleEnabled && hasUpscaler;
       sessionId = await api.beginExportSession({
         book_id: book.id, export_format: resolvedFormat, image_format: imageFormat,
@@ -158,11 +161,12 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       });
       if (cancelFlagRef.current) throw new Error('导出已取消');
 
-      setProgress(
-        exportFormat === 'chapter_zips' ? '正在按话生成独立 ZIP…'
+      setProgress({
+        text: exportFormat === 'chapter_zips' ? '正在按话生成独立 ZIP…'
           : exportFormat === 'images' ? '正在保存图片…'
             : exportFormat === 'pdf' ? '正在生成可检索 PDF…' : '正在封装 ZIP…',
-      );
+        percent: 100,
+      });
       const res = await api.finalizeExportSession(sessionId);
       sessionId = null;
       sessionIdRef.current = null;
@@ -252,36 +256,35 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
 
         {notice && <p role="status" className="break-all">{notice}</p>}
         {progress && (
-          <div className="rounded-md border border-blue-200 bg-[var(--accent-soft)] px-3 py-2 text-[var(--accent)]">
-            {progress}
+          <div className="space-y-1.5 rounded-md border border-blue-200 bg-[var(--accent-soft)] px-3 py-2 text-[var(--accent)]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">{progress.text}</span>
+              {progress.percent !== null && (
+                <span className="shrink-0 font-mono text-[11px] tabular-nums">{progress.percent}%</span>
+              )}
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-200/70">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-150"
+                style={{ width: `${progress.percent ?? 0}%` }}
+              />
+            </div>
           </div>
         )}
       </div>
 
       <div className="mt-5 flex justify-end gap-2">
         {exporting ? (
-          <Button type="button" variant="danger" onClick={requestCancel}>
-            中止导出
-          </Button>
+          <Button type="button" variant="danger" onClick={requestCancel}>中止导出</Button>
         ) : (
-          <Button type="button" variant="outline" autoFocus onClick={onClose}>
-            取消
-          </Button>
+          <Button type="button" variant="outline" autoFocus onClick={onClose}>取消</Button>
         )}
         <Button type="button" variant="primary" disabled={exporting || !book || blocked} onClick={() => void runExport()}>
-          <Download className="h-3.5 w-3.5" />
-          选择路径并导出
+          <Download className="h-3.5 w-3.5" />选择路径并导出
         </Button>
       </div>
-      <ConfirmDialog
-        open={fallback !== null}
-        title="部分页面将使用原图"
-        description={fallback?.message ?? ''}
-        destructive
-        confirmLabel="使用原图继续"
-        onConfirm={() => fallback?.resolve(true)}
-        onCancel={() => fallback?.resolve(false)}
-      />
+      <ConfirmDialog open={fallback !== null} title="部分页面将使用原图" description={fallback?.message ?? ''}
+        destructive confirmLabel="使用原图继续" onConfirm={() => fallback?.resolve(true)} onCancel={() => fallback?.resolve(false)} />
     </dialog>
   );
 }
