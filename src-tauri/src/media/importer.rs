@@ -15,7 +15,7 @@ use crate::media::import_collect::{
 
 pub use crate::media::importer_pdf::import_pdf;
 
-const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "avif"];
+const IMAGE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "bmp", "avif", "jxl"];
 
 pub fn is_supported_image(path: &Path) -> bool {
     path.extension()

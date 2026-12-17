@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { drawPageRegionsOnCanvas } from './canvasTypesetDraw';
 import { validateExportCanvasSize } from './exportPageBitmap';
-import type { ExportImageFormat, FontItem, PdfTextRun, RegionItem } from './types';
+import type { ExportImageFormat, ExportPixelFormat, FontItem, PdfTextRun, RegionItem } from './types';
 import type { TypesetPolicy } from './typesetPolicy';
 
 export interface WorkerFontAsset {
@@ -26,6 +26,7 @@ export interface WorkerRasterMessage {
   regions: RegionItem[];
   fonts: FontItem[];
   imageFormat: ExportImageFormat;
+  preferRawRgba?: boolean;
   includeText: boolean;
   opaqueWhiteBg: boolean;
   collectTextRuns: boolean;
@@ -36,10 +37,11 @@ export type WorkerOutboundMessage =
   | { type: 'ready' }
   | { type: 'init_error'; message: string }
   | { type: 'need_raw'; jobId: number }
-  | { type: 'done'; jobId: number; buffer: ArrayBuffer; width: number; height: number; textRuns: PdfTextRun[] }
+  | { type: 'done'; jobId: number; buffer: ArrayBuffer; width: number; height: number; textRuns: PdfTextRun[]; pixelFormat: ExportPixelFormat }
   | { type: 'error'; jobId: number; message: string };
 
 const SHRINK_CANVAS_PIXELS = 4_000_000;
+const MAX_RAW_RGBA_BYTES = 60 * 1024 * 1024;
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 let sharedCanvas: OffscreenCanvas | null = null;
 
@@ -132,6 +134,23 @@ async function handleRaster(msg: WorkerRasterMessage) {
         );
       }
 
+      const rawRgbaBytes = bitmap.width * bitmap.height * 4;
+      if (msg.preferRawRgba && rawRgbaBytes > 0 && rawRgbaBytes <= MAX_RAW_RGBA_BYTES) {
+        const imgData = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+        const buffer = imgData.data.buffer;
+        const out: WorkerOutboundMessage = {
+          type: 'done',
+          jobId: msg.jobId,
+          buffer,
+          width: bitmap.width,
+          height: bitmap.height,
+          textRuns,
+          pixelFormat: 'rgba8',
+        };
+        workerScope.postMessage(out, [buffer]);
+        return;
+      }
+
       const mime =
         msg.imageFormat === 'jpeg'
           ? 'image/jpeg'
@@ -148,6 +167,7 @@ async function handleRaster(msg: WorkerRasterMessage) {
         width: bitmap.width,
         height: bitmap.height,
         textRuns,
+        pixelFormat: 'encoded',
       };
       workerScope.postMessage(out, [buffer]);
     } finally {

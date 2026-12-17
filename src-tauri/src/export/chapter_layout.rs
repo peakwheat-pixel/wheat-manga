@@ -22,10 +22,14 @@ pub(crate) struct ExportChapterMap {
 }
 
 pub(crate) struct ChapterExportGroup<'a> {
-    /// 写入单 ZIP 或图片目录时的相对子目录名；平铺模式为 None
+    /// 写入单 ZIP / CBZ 或图片目录时的相对子目录名；平铺模式为 None
     pub(crate) folder_name: Option<String>,
-    /// 写入每话独立 ZIP 时的文件名主干（不含 .zip）
+    /// 写入每话独立归档时的文件名主干（不含后缀）
     pub(crate) zip_stem: String,
+    /// 章节原始标题（供 ComicInfo.xml 使用）
+    pub(crate) chapter_title: String,
+    /// 章节序号（1-based；整卷平铺或未分章为 None）
+    pub(crate) chapter_number: Option<usize>,
     pub(crate) pages: Vec<&'a StoredExportPage>,
 }
 
@@ -98,6 +102,8 @@ pub(crate) fn build_chapter_groups<'a>(
         return vec![ChapterExportGroup {
             folder_name: None,
             zip_stem: "01 - 整卷".to_string(),
+            chapter_title: String::new(),
+            chapter_number: None,
             pages: pages.iter().collect(),
         }];
     }
@@ -120,11 +126,14 @@ pub(crate) fn build_chapter_groups<'a>(
         buckets.entry(key).or_insert_with(|| (title.to_string(), Vec::new())).1.push(page);
     }
 
-    // 普通单 ZIP / 独立图片导出，若实际仅 1 组则不套多余子目录（兼容单话漫画与既有单章测试）
+    // 普通单归档 / 独立图片导出，若实际仅 1 组则不套多余子目录（兼容单话漫画与既有单章测试）
     if !force_split && buckets.len() <= 1 {
+        let single_title = buckets.values().next().map(|(t, _)| t.clone()).unwrap_or_default();
         return vec![ChapterExportGroup {
             folder_name: None,
             zip_stem: "01 - 整卷".to_string(),
+            chapter_title: single_title,
+            chapter_number: None,
             pages: pages.iter().collect(),
         }];
     }
@@ -133,17 +142,19 @@ pub(crate) fn build_chapter_groups<'a>(
     let mut out = Vec::with_capacity(buckets.len());
     let mut seq = 0usize;
     for (key, (title, group_pages)) in buckets {
-        let num = if key == 0 {
-            0
+        let (num, chapter_number) = if key == 0 {
+            (0, None)
         } else {
             seq += 1;
-            seq
+            (seq, Some(seq))
         };
         let safe_title = sanitize_segment(&title, "章节");
         let label = format!("{num:0width$} - {safe_title}");
         out.push(ChapterExportGroup {
             folder_name: Some(label.clone()),
             zip_stem: label,
+            chapter_title: title,
+            chapter_number,
             pages: group_pages,
         });
     }

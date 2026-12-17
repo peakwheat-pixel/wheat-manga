@@ -15,7 +15,7 @@ use crate::error::{AppError, AppResult};
 use crate::export::quick_file::{
     read_import_text_file as read_text_file_safe, write_safe_file_bytes, MAX_QUICK_EXPORT_BYTES, MAX_TEXT_EXCHANGE_BYTES,
 };
-use crate::export::{BeginExportInput, ExportResult, PdfTextRun};
+use crate::export::{BeginExportInput, ExportResult, InputPixelFormat, PdfTextRun};
 use crate::security::credentials;
 use crate::state::AppState;
 
@@ -51,6 +51,7 @@ pub async fn append_export_page(
     let page_id = read_header(&request, "x-page-id")?;
     let width: u32 = read_header(&request, "x-width")?.parse().map_err(|_| AppError::Validation("无效的 x-width".into()))?;
     let height: u32 = read_header(&request, "x-height")?.parse().map_err(|_| AppError::Validation("无效的 x-height".into()))?;
+    let pixel_format = InputPixelFormat::parse_header(request.headers().get("x-pixel-format").and_then(|v| v.to_str().ok()))?;
     let bytes = match request.body() {
         InvokeBody::Raw(raw) => raw.clone(),
         InvokeBody::Json(_) => return Err(AppError::Validation("导出图像仅允许原始二进制 IPC，禁止 JSON/Base64 传输".into())),
@@ -73,7 +74,9 @@ pub async fn append_export_page(
         } else {
             None
         };
-        let res = manager.append_page(&db, &session_id, page_index, page_id, width, height, bytes, upscaler);
+        let res = manager.append_page_with_format(
+            &db, &session_id, page_index, page_id, width, height, bytes, pixel_format, upscaler,
+        );
         if use_upscale {
             hub.touch_activity();
         }

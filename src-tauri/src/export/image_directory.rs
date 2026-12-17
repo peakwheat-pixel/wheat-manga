@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -10,6 +10,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::export::chapter_layout::{build_chapter_groups, chapter_page_name};
+use crate::export::comic_info::build_comic_info_xml;
 use crate::export::export_fs::file_identity;
 use crate::export::types::{ExportTarget, FinalizeJob};
 
@@ -65,20 +66,34 @@ impl StagedImageDirectory {
         Ok(staged)
     }
 
-    pub(super) fn stage_chapter_zips(job: &FinalizeJob, check_cancel: bool) -> AppResult<Self> {
+    pub(super) fn stage_chapter_archives(job: &FinalizeJob, check_cancel: bool, as_cbz: bool) -> AppResult<Self> {
         job.target.validate_parent()?;
-        let path = job.target.path().with_file_name(format!(".nmv2-zips-{}", Uuid::new_v4()));
+        let kind = if as_cbz { "cbzs" } else { "zips" };
+        let ext = if as_cbz { "cbz" } else { "zip" };
+        let path = job.target.path().with_file_name(format!(".nmv2-{kind}-{}", Uuid::new_v4()));
         let mut staged = Self::create(path)?;
         let groups = build_chapter_groups(&job.pages, &job.chapter_map, true, true);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let xml_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for group in groups {
             if check_cancel && job.cancelled.load(Ordering::Relaxed) {
                 return Err(AppError::NotFound("导出已取消".to_string()));
             }
             staged.ensure_owned()?;
-            let zip_path = staged.path.join(format!("{}.zip", group.zip_stem));
-            let file = OpenOptions::new().write(true).create_new(true).open(&zip_path)?;
+            let archive_path = staged.path.join(format!("{}.{ext}", group.zip_stem));
+            let file = OpenOptions::new().write(true).create_new(true).open(&archive_path)?;
             let mut zip = ZipWriter::new(BufWriter::with_capacity(1024 * 1024, file));
+            if as_cbz {
+                let xml = build_comic_info_xml(
+                    &job.book_meta,
+                    &group.chapter_title,
+                    group.chapter_number,
+                    group.pages.len(),
+                    job.include_text,
+                );
+                zip.start_file("ComicInfo.xml", xml_opts)?;
+                zip.write_all(xml.as_bytes())?;
+            }
             for (index, page) in group.pages.iter().enumerate() {
                 if check_cancel && job.cancelled.load(Ordering::Relaxed) {
                     return Err(AppError::NotFound("导出已取消".to_string()));
@@ -88,7 +103,7 @@ impl StagedImageDirectory {
                 std::io::copy(&mut src, &mut zip)?;
             }
             zip.finish()?;
-            staged.total_bytes += fs::metadata(&zip_path)?.len();
+            staged.total_bytes += fs::metadata(&archive_path)?.len();
         }
         Ok(staged)
     }
@@ -183,6 +198,7 @@ mod tests {
         let job = FinalizeJob {
             export_format: "images".into(), include_text: false, target, pages,
             chapter_map: Default::default(),
+            book_meta: Default::default(),
             cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let output = job.target.path();

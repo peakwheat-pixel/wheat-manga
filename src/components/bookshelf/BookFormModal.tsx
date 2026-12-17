@@ -85,7 +85,7 @@ export function BookFormModal({ mode, tags, onClose, onSaved, onNotify }: BookFo
       const p = await openDialog({ multiple: false, title: '选择 PDF 文件', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
       if (typeof p === 'string') setChPick({ sourceType: 'pdf', paths: [p], label: p });
     } else {
-      const ps = await openDialog({ multiple: true, title: '选择多张图片', filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif'] }] });
+      const ps = await openDialog({ multiple: true, title: '选择多张图片', filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif', 'jxl'] }] });
       if (Array.isArray(ps) && ps.length > 0) setChPick({ sourceType: 'images', paths: ps, label: `已选 ${ps.length} 张图片` });
     }
   };

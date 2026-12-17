@@ -142,3 +142,88 @@ it('ZIP 导出批量查气泡且关闭 PDF 文本层采集，关闭叠加译文�
   });
   expect(api.listPagesRegionsBatch).not.toHaveBeenCalled();
 });
+
+it('webp_lossless 走 RGBA8 快路径，PDF 强制锁定 JPEG 直通', async () => {
+  const pages = [makePage(0)];
+  vi.mocked(api.appendExportPage).mockResolvedValue();
+  vi.mocked(rasterizePageToBytes).mockResolvedValue({
+    bytes: new Uint8Array([1, 2, 3, 4]),
+    width: 1,
+    height: 1,
+    textRuns: [],
+    pixelFormat: 'rgba8',
+  });
+
+  await runBookExportPages({
+    sessionId: 's-cbz',
+    pages,
+    fonts: [],
+    exportFormat: 'cbz',
+    imageFormat: 'webp_lossless',
+    includeText: false,
+    upscaleActive: false,
+    typesetPolicy: DEFAULT_TYPESET_POLICY,
+    confirmedRawIds: new Set(),
+    isCancelled: () => false,
+    confirmFallback: async () => true,
+    onProgress: () => {},
+    workerCountOverride: 0,
+  });
+
+  const lastRaster = vi.mocked(rasterizePageToBytes).mock.calls.at(-1);
+  expect(lastRaster?.[8]?.preferRawRgba).toBe(true);
+  expect(vi.mocked(api.appendExportPage).mock.calls.at(-1)?.[7]).toBe('rgba8');
+
+  vi.mocked(rasterizePageToBytes).mockResolvedValue({
+    bytes: new Uint8Array([0xff, 0xd8]),
+    width: 1,
+    height: 1,
+    textRuns: [],
+    pixelFormat: 'encoded',
+  });
+  await runBookExportPages({
+    sessionId: 's-pdf',
+    pages,
+    fonts: [],
+    exportFormat: 'pdf',
+    imageFormat: 'webp_lossless',
+    includeText: false,
+    upscaleActive: false,
+    typesetPolicy: DEFAULT_TYPESET_POLICY,
+    confirmedRawIds: new Set(),
+    isCancelled: () => false,
+    confirmFallback: async () => true,
+    onProgress: () => {},
+    workerCountOverride: 0,
+  });
+  const pdfRaster = vi.mocked(rasterizePageToBytes).mock.calls.at(-1);
+  expect(pdfRaster?.[3]).toBe('jpeg');
+  expect(pdfRaster?.[5]).toBe(true);
+  expect(pdfRaster?.[8]?.preferRawRgba).toBe(false);
+
+  vi.mocked(rasterizePageToBytes).mockResolvedValue({
+    bytes: new Uint8Array([9, 8, 7, 255]),
+    width: 1,
+    height: 1,
+    textRuns: [],
+    pixelFormat: 'rgba8',
+  });
+  await runBookExportPages({
+    sessionId: 's-jxl',
+    pages,
+    fonts: [],
+    exportFormat: 'cbz',
+    imageFormat: 'jxl_lossless',
+    includeText: false,
+    upscaleActive: false,
+    typesetPolicy: DEFAULT_TYPESET_POLICY,
+    confirmedRawIds: new Set(),
+    isCancelled: () => false,
+    confirmFallback: async () => true,
+    onProgress: () => {},
+    workerCountOverride: 0,
+  });
+  const jxlRaster = vi.mocked(rasterizePageToBytes).mock.calls.at(-1);
+  expect(jxlRaster?.[8]?.preferRawRgba).toBe(true);
+  expect(vi.mocked(api.appendExportPage).mock.calls.at(-1)?.[7]).toBe('rgba8');
+});

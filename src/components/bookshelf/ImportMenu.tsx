@@ -63,7 +63,7 @@ export function ImportMenu({
     const selected = await open({
       multiple: true,
       title: '选择多张漫画图片（只读引用）',
-      filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif'] }],
+      filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif', 'jxl'] }],
     });
     if (Array.isArray(selected) && selected.length > 0) {
       onImportImages(selected);

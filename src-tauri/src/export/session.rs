@@ -6,14 +6,16 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use crate::ai::traits::{ImageBuffer, UpscaleEngine};
+use crate::ai::traits::UpscaleEngine;
 use crate::db::repo_books::get_book_summary;
 use crate::db::repo_export_queries::list_book_page_ids;
 use crate::db::repo_regions::list_page_regions;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::export::archive::{encode_image_bytes, stage_export_output_cancellable};
+use crate::export::archive::stage_export_output_cancellable;
 use crate::export::chapter_layout::load_export_chapter_map;
+use crate::export::comic_info::load_export_book_meta;
+use crate::export::image_encode::{image_file_ext, prepare_export_page_bytes, InputPixelFormat};
 use crate::export::pdf_text::PdfTextRun;
 use crate::export::session_state::{ExportSession, InFlightGuard, SessionEntry};
 use crate::export::staging::write_owner_marker;
@@ -60,15 +62,21 @@ impl ExportManager {
     ) -> AppResult<String> {
         if !matches!(
             input.export_format.as_str(),
-            "zip" | "zip_flat" | "chapter_zips" | "pdf" | "images" | "images_flat"
+            "zip" | "zip_flat" | "chapter_zips" | "cbz" | "cbz_flat" | "chapter_cbzs" | "pdf" | "images" | "images_flat"
         ) {
             return Err(AppError::Validation(format!("不支持的导出格式: {}", input.export_format)));
         }
-        let expects_dir = matches!(input.export_format.as_str(), "images" | "images_flat" | "chapter_zips");
+        let expects_dir = matches!(
+            input.export_format.as_str(),
+            "images" | "images_flat" | "chapter_zips" | "chapter_cbzs"
+        );
         if target.is_directory() != expects_dir {
             return Err(AppError::Validation("导出目标与所选格式不匹配，请重新选择位置".into()));
         }
-        if !matches!(input.image_format.as_str(), "png" | "jpeg" | "webp") {
+        if !matches!(
+            input.image_format.as_str(),
+            "png" | "jpeg" | "webp" | "webp_lossless" | "jxl_lossless"
+        ) {
             return Err(AppError::Validation(format!("不支持的导出图像编码: {}", input.image_format)));
         }
         if get_book_summary(db, &input.book_id)?.is_none() {
@@ -77,6 +85,7 @@ impl ExportManager {
         target.validate(db)?;
         let valid_page_ids = list_book_page_ids(db, &input.book_id)?;
         let chapter_map = load_export_chapter_map(db, &input.book_id)?;
+        let book_meta = load_export_book_meta(db, &input.book_id)?;
 
         let sid = Uuid::new_v4().to_string();
         let root = db.paths().root.canonicalize()?;
@@ -90,7 +99,7 @@ impl ExportManager {
             _lease: lease, book_id: input.book_id, export_format: input.export_format,
             image_format: input.image_format, target, tmp_dir,
             upscale_enabled: input.upscale_enabled, include_text: input.include_text,
-            valid_page_ids, chapter_map, next_file_seq: 0, last_activity: Instant::now(),
+            valid_page_ids, chapter_map, book_meta, next_file_seq: 0, last_activity: Instant::now(),
             cancelled: false, cancel_flag: Arc::new(AtomicBool::new(false)),
             finalizing: false, finalized: false, in_flight_appends: 0,
             pages: HashMap::new(), pending_text: HashMap::new(),
@@ -143,18 +152,25 @@ impl ExportManager {
         &self, db: &DbManager, session_id: &str, page_index: usize,
         page_id: String, width: u32, height: u32, bytes: Vec<u8>, upscaler: Option<Arc<dyn UpscaleEngine>>,
     ) -> AppResult<()> {
+        self.append_page_with_format(
+            db, session_id, page_index, page_id, width, height, bytes, InputPixelFormat::Encoded, upscaler,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_page_with_format(
+        &self, db: &DbManager, session_id: &str, page_index: usize,
+        page_id: String, width: u32, height: u32, bytes: Vec<u8>,
+        pixel_format: InputPixelFormat, upscaler: Option<Arc<dyn UpscaleEngine>>,
+    ) -> AppResult<()> {
         if bytes.is_empty() || bytes.len() > MAX_EXPORT_PAGE_BYTES {
             return Err(AppError::Validation("单页导出图像字节长度无效或超出 64MB 上限".to_string()));
         }
         let entry = self.get_session_entry(session_id)?;
         let (export_format, img_format, include_text, tmp_dir, seq, has_pending_text) = {
             let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
-            if g.cancelled {
-                return Err(AppError::NotFound("导出会话已取消".to_string()));
-            }
-            if g.finalizing {
-                return Err(AppError::Validation("导出会话已开始封装，拒绝新增页面".to_string()));
-            }
+            if g.cancelled { return Err(AppError::NotFound("导出会话已取消".to_string())); }
+            if g.finalizing { return Err(AppError::Validation("导出会话已开始封装，拒绝新增页面".to_string())); }
             if !g.valid_page_ids.contains(&page_id) {
                 return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{}`", g.book_id)));
             }
@@ -167,30 +183,14 @@ impl ExportManager {
         };
         let _in_flight = InFlightGuard { entry: &entry };
 
-        let final_bytes = if let Some(up) = upscaler {
-            let dyn_img = crate::media::image_limits::decode_bounded(&bytes)
-                .map_err(|e| AppError::Validation(format!("解码待超分导出页失败: {e}")))?;
-            let rgb = dyn_img.to_rgb8();
-            let buf = ImageBuffer { width: rgb.width(), height: rgb.height(), rgb: rgb.into_raw() };
-            let out_buf = up.upscale(&buf, 0)?;
-            encode_image_bytes(&out_buf, &img_format)?
-        } else {
-            bytes
-        };
-
-        // 仅 PDF 兜底需要气泡快照；ZIP / 独立图片导出避免多余查库与整书内存驻留
+        let final_bytes = prepare_export_page_bytes(bytes, width, height, pixel_format, &img_format, upscaler)?;
         let regions_snapshot = if export_format == "pdf" && include_text && !has_pending_text {
             list_page_regions(db, &page_id)?
         } else {
             Vec::new()
         };
 
-        let ext = match img_format.as_str() {
-            "jpeg" => "jpg",
-            "webp" => "webp",
-            _ => "png",
-        };
-        // 锁外写入唯一暂存文件，支持前端并发上传时不互相阻塞也不踩踏同页覆写
+        let ext = image_file_ext(&img_format);
         let file_path = tmp_dir.join(format!("{page_index:05}-{seq}.{ext}"));
         fs::write(&file_path, &final_bytes)?;
 
@@ -261,6 +261,7 @@ impl ExportManager {
             target: g.target.clone(),
             pages,
             chapter_map: std::mem::take(&mut g.chapter_map),
+            book_meta: std::mem::take(&mut g.book_meta),
             cancelled: g.cancel_flag.clone(),
         })
     }

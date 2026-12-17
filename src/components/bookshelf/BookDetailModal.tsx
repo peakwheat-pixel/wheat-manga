@@ -83,7 +83,7 @@ export function BookDetailModal({
       const p = await openDialog({ multiple: false, title: '选择 PDF 文件', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
       if (typeof p === 'string') paths = [p];
     } else {
-      const ps = await openDialog({ multiple: true, title: '选择章节图片', filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif'] }] });
+      const ps = await openDialog({ multiple: true, title: '选择章节图片', filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif', 'jxl'] }] });
       if (Array.isArray(ps)) paths = ps;
     }
     if (paths.length === 0) return;

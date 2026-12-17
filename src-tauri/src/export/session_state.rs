@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use crate::export::chapter_layout::ExportChapterMap;
+use crate::export::comic_info::ExportBookMeta;
 use crate::export::pdf_text::PdfTextRun;
 use crate::export::types::{ExportTarget, StoredExportPage};
 
@@ -23,6 +24,8 @@ pub(crate) struct ExportSession {
     pub(crate) valid_page_ids: HashSet<String>,
     /// 会话开始时缓存的章节映射，供封装期按话分目录/分包
     pub(crate) chapter_map: ExportChapterMap,
+    /// 会话开始时缓存的书籍元数据，供 CBZ 写入 `ComicInfo.xml`
+    pub(crate) book_meta: ExportBookMeta,
     /// 递增写入序号：锁外并发写盘时生成唯一暂存文件名，避免同页覆写踩踏
     pub(crate) next_file_seq: u64,
     /// 最近一次活动（页面追加、文本快照）的时刻，供空闲回收判断

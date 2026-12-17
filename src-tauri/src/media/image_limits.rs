@@ -12,6 +12,9 @@ pub(crate) const MAX_DECODE_PIXELS: u64 = 128_000_000;
 
 /// 先按文件头声明的尺寸做 128MP 预检，再让 image 库按同一上限限制实际分配
 pub(crate) fn decode_bounded(bytes: &[u8]) -> AppResult<DynamicImage> {
+    if crate::media::jxl_codec::is_jxl_bytes(bytes) {
+        return crate::media::jxl_codec::decode_jxl_bounded(bytes, MAX_DECODE_PIXELS);
+    }
     let format = image::guess_format(bytes).map_err(|_| AppError::Validation("无法识别图片格式".into()))?;
     let size = imagesize::blob_size(bytes).map_err(|_| AppError::Validation("无法读取图片尺寸".into()))?;
     if size.width == 0 || size.height == 0 || (size.width as u64).saturating_mul(size.height as u64) > MAX_DECODE_PIXELS {

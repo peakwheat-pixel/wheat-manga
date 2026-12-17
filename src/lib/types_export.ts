@@ -1,5 +1,15 @@
-export type ExportFormat = 'zip' | 'zip_flat' | 'chapter_zips' | 'pdf' | 'images' | 'images_flat';
-export type ExportImageFormat = 'png' | 'jpeg' | 'webp';
+export type ExportFormat =
+  | 'zip'
+  | 'zip_flat'
+  | 'chapter_zips'
+  | 'cbz'
+  | 'cbz_flat'
+  | 'chapter_cbzs'
+  | 'pdf'
+  | 'images'
+  | 'images_flat';
+export type ExportImageFormat = 'png' | 'jpeg' | 'webp' | 'webp_lossless' | 'jxl_lossless';
+export type ExportPixelFormat = 'encoded' | 'rgba8';
 
 export interface BeginExportInput {
   book_id: string;

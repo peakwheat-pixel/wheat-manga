@@ -91,7 +91,7 @@ export function WebtoonSplitImportDialog({
     const selected = await open({
       multiple: true,
       title: '选择多张条漫图片（只读原图）',
-      filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif'] }],
+      filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif', 'jxl'] }],
     });
     if (Array.isArray(selected) && selected.length > 0) {
       setSourceType('images');

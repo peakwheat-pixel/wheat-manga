@@ -197,6 +197,13 @@ pub(crate) fn pdf_placeholder_svg(page_num: u32) -> MediaPayload {
 fn read_image(reader: impl Read) -> AppResult<MediaPayload> {
     let bytes = read_bounded_bytes(reader, MAX_PAGE_BYTES)?;
     let invalid = || AppError::Validation("来源不是支持的位图或尺寸无效".into());
+    if crate::media::jxl_codec::is_jxl_bytes(&bytes) {
+        let (w, h) = crate::media::jxl_codec::probe_jxl_dimensions(&bytes).ok_or_else(invalid)?;
+        if w == 0 || h == 0 || (w as u64).saturating_mul(h as u64) > 128_000_000 {
+            return Err(invalid());
+        }
+        return Ok(MediaPayload { bytes, mime: "image/jxl" });
+    }
     let format = image::guess_format(&bytes).map_err(|_| invalid())?;
     if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP
         | image::ImageFormat::Bmp | image::ImageFormat::Gif | image::ImageFormat::Avif) {

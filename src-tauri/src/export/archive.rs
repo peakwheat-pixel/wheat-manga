@@ -1,37 +1,17 @@
 use std::fs::File;
-use std::io::{BufWriter, Cursor};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use image::codecs::jpeg::JpegEncoder;
-use image::{ImageFormat, RgbImage};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::ai::traits::ImageBuffer;
 use crate::error::{AppError, AppResult};
 use crate::export::chapter_layout::{build_chapter_groups, chapter_page_name};
+use crate::export::comic_info::build_comic_info_xml;
 use crate::export::pdf_builder::{build_searchable_pdf_to_file, PdfPageSource};
 use crate::export::types::{FinalizeJob, StagedExport};
-
-pub(crate) fn encode_image_bytes(buf: &ImageBuffer, fmt: &str) -> AppResult<Vec<u8>> {
-    let rgb = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
-        .ok_or_else(|| AppError::Validation("构造超分输出 RGB 缓冲失败".to_string()))?;
-    let mut out = Vec::new();
-    match fmt {
-        "jpeg" => rgb
-            .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 92))
-            .map_err(|e| AppError::Validation(format!("编码超分 JPEG 失败: {e}")))?,
-        "webp" => rgb
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)
-            .map_err(|e| AppError::Validation(format!("编码超分 WebP 失败: {e}")))?,
-        _ => rgb
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
-            .map_err(|e| AppError::Validation(format!("编码超分 PNG 失败: {e}")))?,
-    }
-    Ok(out)
-}
 
 fn tmp_sibling(output_path: &Path, kind: &str) -> PathBuf {
     output_path.with_extension(format!("{kind}.tmp.{}", Uuid::new_v4()))
@@ -57,12 +37,19 @@ fn stage_pdf(job: &FinalizeJob) -> AppResult<StagedExport> {
     Ok(staged)
 }
 
-fn stage_zip(job: &FinalizeJob, split_by_chapter: bool, check_cancel: bool) -> AppResult<StagedExport> {
-    let staged = StagedExport::new(tmp_sibling(job.target.path(), "zip"), job.target.clone(), job.pages.len());
+fn stage_archive(job: &FinalizeJob, split_by_chapter: bool, as_cbz: bool, check_cancel: bool) -> AppResult<StagedExport> {
+    let kind = if as_cbz { "cbz" } else { "zip" };
+    let staged = StagedExport::new(tmp_sibling(job.target.path(), kind), job.target.clone(), job.pages.len());
     let file = BufWriter::with_capacity(1024 * 1024, File::create(staged.tmp_path())?);
     let mut zip = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let groups = build_chapter_groups(&job.pages, &job.chapter_map, split_by_chapter, false);
+    if as_cbz {
+        let xml = build_comic_info_xml(&job.book_meta, &job.book_meta.series, None, job.pages.len(), job.include_text);
+        let xml_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zip.start_file("ComicInfo.xml", xml_opts)?;
+        zip.write_all(xml.as_bytes())?;
+    }
     for group in groups {
         for (idx, p) in group.pages.iter().enumerate() {
             if check_cancel && job.cancelled.load(Ordering::Relaxed) {
@@ -104,10 +91,16 @@ fn stage_export_output_inner(job: &FinalizeJob, check_cancel: bool) -> AppResult
             Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
         }
         "chapter_zips" => {
-            let dir = super::image_directory::StagedImageDirectory::stage_chapter_zips(job, check_cancel)?;
+            let dir = super::image_directory::StagedImageDirectory::stage_chapter_archives(job, check_cancel, false)?;
             Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
         }
-        "zip_flat" => stage_zip(job, false, check_cancel),
-        _ => stage_zip(job, true, check_cancel),
+        "chapter_cbzs" => {
+            let dir = super::image_directory::StagedImageDirectory::stage_chapter_archives(job, check_cancel, true)?;
+            Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
+        }
+        "cbz_flat" => stage_archive(job, false, true, check_cancel),
+        "cbz" => stage_archive(job, true, true, check_cancel),
+        "zip_flat" => stage_archive(job, false, false, check_cancel),
+        _ => stage_archive(job, true, false, check_cancel),
     }
 }

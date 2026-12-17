@@ -4,7 +4,7 @@ import type {
   WorkerOutboundMessage,
   WorkerRasterMessage,
 } from './exportRaster.worker';
-import type { ExportImageFormat, FontItem, PdfTextRun, RegionItem } from './types';
+import type { ExportImageFormat, ExportPixelFormat, FontItem, PdfTextRun, RegionItem } from './types';
 import type { TypesetPolicy } from './typesetPolicy';
 
 export interface WorkerRasterTask {
@@ -15,6 +15,7 @@ export interface WorkerRasterTask {
   regions: RegionItem[];
   fonts: FontItem[];
   imageFormat: ExportImageFormat;
+  preferRawRgba?: boolean;
   includeText: boolean;
   opaqueWhiteBg: boolean;
   collectTextRuns: boolean;
@@ -26,6 +27,7 @@ export interface WorkerRasterResult {
   width: number;
   height: number;
   textRuns: PdfTextRun[];
+  pixelFormat: ExportPixelFormat;
 }
 
 interface PendingJob {
@@ -177,6 +179,7 @@ export class ExportWorkerPool {
         width: msg.width,
         height: msg.height,
         textRuns: msg.textRuns,
+        pixelFormat: msg.pixelFormat,
       });
     } else if (msg.type === 'error') {
       pending.reject(new Error(msg.message));

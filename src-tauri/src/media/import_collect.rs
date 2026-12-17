@@ -150,7 +150,11 @@ pub(crate) fn folder_pages(db: &DbManager, folder_path: &Path, files: &[PathBuf]
             return Err(AppError::Validation("图片链接越出导入目录".into()));
         }
         let rel = file.strip_prefix(folder_path).unwrap_or(file).to_string_lossy().replace('\\', "/");
-        pages.push(new_page(idx, rel, imagesize::size(file).ok().map(page_size)));
+        pages.push(new_page(
+            idx,
+            rel,
+            imagesize::size(file).ok().map(page_size).or_else(|| crate::media::jxl_codec::probe_jxl_file(file)),
+        ));
     }
     Ok(pages)
 }
@@ -171,7 +175,10 @@ pub(crate) fn archive_pages(
 pub(super) fn archive_page_size<R: Read>(entry: zip::read::ZipFile<'_, R>) -> Option<(i64, i64)> {
     let mut head = Vec::with_capacity(entry.size().min(ARCHIVE_HEAD_BYTES) as usize);
     let _ = entry.take(ARCHIVE_HEAD_BYTES).read_to_end(&mut head);
-    imagesize::blob_size(&head).ok().map(page_size)
+    imagesize::blob_size(&head)
+        .ok()
+        .map(page_size)
+        .or_else(|| crate::media::jxl_codec::probe_jxl_dimensions(&head).map(|(w, h)| (w as i64, h as i64)))
 }
 
 /// 零散图片来源：过滤出有效图片、规范化路径、自然序排序并去重
@@ -204,7 +211,12 @@ pub(crate) fn image_list_pages(db: &DbManager, valid: &[String]) -> AppResult<Ve
     let mut pages = Vec::with_capacity(valid.len());
     for (idx, abs) in valid.iter().enumerate() {
         db.paths().check_import_source(Path::new(abs))?;
-        pages.push(new_page(idx, abs.clone(), imagesize::size(abs).ok().map(page_size)));
+        let p = Path::new(abs);
+        pages.push(new_page(
+            idx,
+            abs.clone(),
+            imagesize::size(p).ok().map(page_size).or_else(|| crate::media::jxl_codec::probe_jxl_file(p)),
+        ));
     }
     Ok(pages)
 }

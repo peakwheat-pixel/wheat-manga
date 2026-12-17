@@ -4,7 +4,7 @@ import { api, nmCustomFontUrl, nmPageCleanUrl, nmPageRawUrl } from './tauri';
 import { collectRequiredCustomFonts, preloadRegionFonts } from './textTypesetter';
 import type { WorkerFontAsset } from './exportRaster.worker';
 import { ExportWorkerPool, supportsOffscreenExportWorker } from './exportWorkerPool';
-import type { ExportFormat, ExportImageFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
+import type { ExportFormat, ExportImageFormat, ExportPixelFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
 import type { TypesetPolicy } from './typesetPolicy';
 
 const REGION_BATCH_SIZE = 150;
@@ -119,8 +119,11 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
     isCancelled, confirmFallback, onProgress, workerCountOverride, onRegisterAbort,
   } = params;
 
-  const rasterFormat: ExportImageFormat = upscaleActive ? 'png' : imageFormat;
-  const whiteBg = exportFormat === 'pdf' || imageFormat === 'jpeg';
+  const effectiveImageFormat: ExportImageFormat = exportFormat === 'pdf' ? 'jpeg' : imageFormat;
+  const preferRawRgba =
+    upscaleActive || effectiveImageFormat === 'webp_lossless' || effectiveImageFormat === 'jxl_lossless';
+  const rasterFormat: ExportImageFormat = preferRawRgba ? 'png' : effectiveImageFormat;
+  const whiteBg = exportFormat === 'pdf' || effectiveImageFormat === 'jpeg';
   const collectTextRuns = exportFormat === 'pdf' && includeText;
   const overlapHint = includeText ? '译文可能与原文重叠。' : '';
 
@@ -201,12 +204,16 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
     onProgress({ text: `正在渲染第 0 / ${pages.length} 页…`, percent: 0 });
 
     const uploadPage = async (
-      idx: number, page: PageItem, width: number, height: number, bytes: Uint8Array, textRuns: PdfTextRun[],
+      idx: number, page: PageItem, width: number, height: number,
+      bytes: Uint8Array, textRuns: PdfTextRun[], pixelFormat?: ExportPixelFormat,
     ) => {
       if (isCancelled() || firstError) throw new Error('导出已取消');
       if (collectTextRuns) await api.setExportPageText(sessionId, idx, page.id, textRuns);
       if (isCancelled() || firstError) throw new Error('导出已取消');
-      await api.appendExportPage(sessionId, idx, page.id, width, height, bytes, upscaleActive ? upscaleFingerprint : undefined);
+      await api.appendExportPage(
+        sessionId, idx, page.id, width, height, bytes,
+        upscaleActive ? upscaleFingerprint : undefined, pixelFormat,
+      );
     };
 
     const runLane = async () => {
@@ -226,32 +233,17 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
                   cleanUrl: `${nmPageCleanUrl(page.id, page.updated_at)}&require_clean=1`,
                   rawUrl: nmPageRawUrl(page.id),
                   pageNumber: page.page_index + 1,
-                  regions,
-                  fonts,
-                  imageFormat: rasterFormat,
-                  includeText,
-                  opaqueWhiteBg: whiteBg,
-                  collectTextRuns,
-                  typesetPolicy,
+                  regions, fonts, imageFormat: rasterFormat, preferRawRgba,
+                  includeText, opaqueWhiteBg: whiteBg, collectTextRuns, typesetPolicy,
                 },
                 () => confirmPageRaw(page),
                 confirmedRawIds.has(page.id),
               )
             : await rasterizePageToBytes(
-                page,
-                regions,
-                fonts,
-                rasterFormat,
-                includeText,
-                whiteBg,
+                page, regions, fonts, rasterFormat, includeText, whiteBg,
                 () => confirmPageRaw(page),
                 typesetPolicy,
-                {
-                  collectTextRuns,
-                  canvas: sharedMainCanvas,
-                  skipFontPreload: true,
-                  signal: abortController.signal,
-                },
+                { collectTextRuns, canvas: sharedMainCanvas, skipFontPreload: true, preferRawRgba, signal: abortController.signal },
               );
 
           if (pendingUpload) {
@@ -260,7 +252,9 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
           }
           if (firstError || isCancelled()) break;
 
-          pendingUpload = uploadPage(idx, page, result.width, result.height, result.bytes, result.textRuns).then(() => {
+          pendingUpload = uploadPage(
+            idx, page, result.width, result.height, result.bytes, result.textRuns, result.pixelFormat,
+          ).then(() => {
             completed += 1;
             emitProgress(completed === pages.length);
           });

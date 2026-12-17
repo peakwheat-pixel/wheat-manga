@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { Select } from '@/components/ui/Input';
+import { ExportOptionsFields, type ExportUiFormat } from '@/components/export/ExportOptionsFields';
 import { runBookExportPages, type ExportProgressState } from '@/lib/exportPipeline';
 import { api } from '@/lib/tauri';
 import { parseTypesetPolicy } from '@/lib/typesetPolicy';
@@ -20,7 +20,8 @@ interface ExportBookModalProps {
 export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const [exportFormat, setExportFormat] = useState<'zip' | 'chapter_zips' | 'pdf' | 'images'>('zip');
+  const [exportFormat, setExportFormat] = useState<ExportUiFormat>('archive');
+  const [useCbz, setUseCbz] = useState(true);
   const [splitByChapter, setSplitByChapter] = useState(true);
   const [imageFormat, setImageFormat] = useState<ExportImageFormat>('webp');
   const [includeText, setIncludeText] = useState(true);
@@ -106,22 +107,28 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     if (!book || exporting || blocked || selecting.current) return;
     selecting.current = true;
     setNotice('');
-    const isDirectoryTarget = exportFormat === 'images' || exportFormat === 'chapter_zips';
+    const isDirectoryTarget = exportFormat === 'images' || exportFormat === 'chapter_archives';
     const resolvedFormat: ExportFormat =
-      exportFormat === 'zip' ? (splitByChapter ? 'zip' : 'zip_flat')
-        : exportFormat === 'images' ? (splitByChapter ? 'images' : 'images_flat')
-          : exportFormat;
-    const ext = exportFormat === 'pdf' ? 'pdf' : 'zip';
+      exportFormat === 'archive'
+        ? (useCbz ? (splitByChapter ? 'cbz' : 'cbz_flat') : (splitByChapter ? 'zip' : 'zip_flat'))
+        : exportFormat === 'chapter_archives'
+          ? (useCbz ? 'chapter_cbzs' : 'chapter_zips')
+          : exportFormat === 'images'
+            ? (splitByChapter ? 'images' : 'images_flat')
+            : 'pdf';
+    const effectiveImageFormat: ExportImageFormat = exportFormat === 'pdf' ? 'jpeg' : imageFormat;
+    const ext = exportFormat === 'pdf' ? 'pdf' : useCbz ? 'cbz' : 'zip';
+    const archiveLabel = useCbz ? 'CBZ' : 'ZIP';
     let picked: Awaited<ReturnType<typeof api.pickExportTarget>>;
     try {
       picked = await api.pickExportTarget({
-        title: exportFormat === 'chapter_zips' ? '选择分话 ZIP 的保存位置'
+        title: exportFormat === 'chapter_archives' ? `选择分话 ${archiveLabel} 的保存位置`
           : isDirectoryTarget ? '选择图片导出的保存位置' : `导出 ${book.title}`,
         defaultFileName: isDirectoryTarget ? book.title : `${book.title}.${ext}`,
-        filterName: exportFormat === 'pdf' ? '双层可检索 PDF' : 'ZIP 压缩包',
+        filterName: exportFormat === 'pdf' ? '双层可检索 PDF' : useCbz ? 'CBZ 漫画归档' : 'ZIP 压缩包',
         filterExts: [ext],
         imageDirectory: isDirectoryTarget,
-        directoryPrefix: exportFormat === 'chapter_zips' ? 'ZIP分话' : '图片',
+        directoryPrefix: exportFormat === 'chapter_archives' ? `${archiveLabel}分话` : '图片',
       });
     } catch (err) { setNotice(String(err)); return; }
     finally { selecting.current = false; }
@@ -135,7 +142,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       setProgress({ text: '正在校验目标位置与准备字体…', percent: 0 });
       const upscaleActive = upscaleEnabled && hasUpscaler;
       sessionId = await api.beginExportSession({
-        book_id: book.id, export_format: resolvedFormat, image_format: imageFormat,
+        book_id: book.id, export_format: resolvedFormat, image_format: effectiveImageFormat,
         upscale_enabled: upscaleActive, include_text: includeText,
       }, picked.token);
       sessionIdRef.current = sessionId;
@@ -154,7 +161,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       }
 
       await runBookExportPages({
-        sessionId, pages, fonts: fonts as FontItem[], exportFormat: resolvedFormat, imageFormat,
+        sessionId, pages, fonts: fonts as FontItem[], exportFormat: resolvedFormat, imageFormat: effectiveImageFormat,
         includeText, upscaleActive, upscaleFingerprint: route?.fingerprint, typesetPolicy,
         confirmedRawIds: confirmed, isCancelled: () => cancelFlagRef.current, confirmFallback,
         onProgress: setProgress, onRegisterAbort: (fn) => { abortPipelineRef.current = fn; },
@@ -162,9 +169,9 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       if (cancelFlagRef.current) throw new Error('导出已取消');
 
       setProgress({
-        text: exportFormat === 'chapter_zips' ? '正在按话生成独立 ZIP…'
+        text: exportFormat === 'chapter_archives' ? `正在按话生成独立 ${archiveLabel}…`
           : exportFormat === 'images' ? '正在保存图片…'
-            : exportFormat === 'pdf' ? '正在生成可检索 PDF…' : '正在封装 ZIP…',
+            : exportFormat === 'pdf' ? '正在生成可检索 PDF…' : `正在封装 ${archiveLabel}…`,
         percent: 100,
       });
       const res = await api.finalizeExportSession(sessionId);
@@ -199,60 +206,26 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       </h1>
 
       <div className="mt-4 space-y-3 text-xs">
-        <label className="block space-y-1">
-          <span className="block font-medium text-[var(--ink-secondary)]">导出文件格式</span>
-          <Select className="w-full" disabled={exporting} value={exportFormat} onChange={(e) => setExportFormat(e.target.value as 'zip' | 'chapter_zips' | 'pdf' | 'images')}>
-            <option value="zip">单图打包 ZIP 归档（默认按话分文件夹）</option>
-            <option value="chapter_zips">按话拆分多个独立 ZIP（每话一包，存入文件夹）</option>
-            <option value="images">独立图片（逐页保存到文件夹）</option>
-            <option value="pdf">双层可检索 PDF（含透明中文检索层）</option>
-          </Select>
-          {exportFormat === 'chapter_zips' && (
-            <span className="block text-[var(--ink-muted)]">在所选位置新建「ZIP分话 - 书名」文件夹，按章节各生成一个独立 ZIP。</span>
-          )}
-          {exportFormat === 'images' && (
-            <span className="block text-[var(--ink-muted)]">在所选位置新建「图片 - 书名」文件夹，按页码保存。</span>
-          )}
-        </label>
-
-        {(exportFormat === 'zip' || exportFormat === 'images') && (
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" disabled={exporting} checked={splitByChapter} onChange={(e) => setSplitByChapter(e.target.checked)} />
-            <span>按章节分文件夹存放（多话书籍按「01 - 章节名/」分目录）</span>
-          </label>
-        )}
-
-        <label className="block space-y-1">
-          <span className="block font-medium text-[var(--ink-secondary)]">图像编码质量</span>
-          <Select className="w-full" disabled={exporting} value={imageFormat} onChange={(e) => setImageFormat(e.target.value as ExportImageFormat)}>
-            <option value="webp">WebP（q=90，高画质小体积推荐）</option>
-            <option value="jpeg">JPEG（q=92，高兼容高质量）</option>
-            <option value="png">PNG（无损像素归档）</option>
-          </Select>
-        </label>
-
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input type="checkbox" disabled={exporting} checked={includeText} onChange={(e) => setIncludeText(e.target.checked)} />
-          <span>叠加译文排版层（关闭则仅导出纯净擦除底图）</span>
-        </label>
-
-        <label className={`flex items-center gap-2 ${hasUpscaler ? 'cursor-pointer' : 'opacity-50'}`}>
-          <input type="checkbox" disabled={exporting || !hasUpscaler} checked={upscaleEnabled && hasUpscaler} onChange={(e) => { setAck(false); setUpscaleEnabled(e.target.checked); }} />
-          <span>启用超分模型放大（{route?.id ?? hint}）</span>
-        </label>
-        {upscaleEnabled && route?.origin && (
-          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
-            <label className="break-all">
-              <input type="checkbox" disabled={exporting} checked={ack} onChange={(e) => setAck(e.target.checked)} />
-              同意本次导出将每页图像发送至 {route.origin} 进行超分
-            </label>
-          </div>
-        )}
-        {upscaleEnabled && hasUpscaler && imageFormat === 'webp' && (
-          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
-            启用超分时 WebP 将采用无损编码（体积较大），如需更小体积建议改选 JPEG (q=92)。
-          </div>
-        )}
+        <ExportOptionsFields
+          exporting={exporting}
+          exportFormat={exportFormat}
+          onExportFormatChange={setExportFormat}
+          useCbz={useCbz}
+          onUseCbzChange={setUseCbz}
+          splitByChapter={splitByChapter}
+          onSplitByChapterChange={setSplitByChapter}
+          imageFormat={imageFormat}
+          onImageFormatChange={setImageFormat}
+          includeText={includeText}
+          onIncludeTextChange={setIncludeText}
+          upscaleEnabled={upscaleEnabled}
+          onUpscaleEnabledChange={setUpscaleEnabled}
+          hasUpscaler={hasUpscaler}
+          route={route}
+          hint={hint}
+          ack={ack}
+          onAckChange={setAck}
+        />
 
         {notice && <p role="status" className="break-all">{notice}</p>}
         {progress && (

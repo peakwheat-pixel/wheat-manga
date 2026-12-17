@@ -12,6 +12,7 @@ pub mod import_collect;
 pub mod import_name;
 pub mod importer_pdf;
 pub mod importer_scan;
+pub(crate) mod jxl_codec;
 pub mod pdf_budget;
 pub mod pdf_geometry;
 pub mod pdf_raster;

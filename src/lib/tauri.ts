@@ -250,12 +250,13 @@ export const api = {
     sessionId: string, pageIndex: number, pageId: string,
     width: number,
     height: number,
-    bytes: Uint8Array, route?: string,
+    bytes: Uint8Array, route?: string, pixelFormat?: 'encoded' | 'rgba8',
   ) =>
     invoke<void>('append_export_page', bytes, {
       headers: {
         'x-export-session': sessionId,
         ...(route ? { 'x-upscale-route': route } : {}),
+        ...(pixelFormat === 'rgba8' ? { 'x-pixel-format': 'rgba8' } : {}),
         'x-page-index': String(pageIndex),
         'x-page-id': pageId,
         'x-width': String(width),

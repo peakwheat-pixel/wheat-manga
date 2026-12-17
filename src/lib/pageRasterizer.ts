@@ -2,11 +2,12 @@ import { nmPageCleanUrl, nmPageRawUrl } from './tauri';
 import { loadExportPageBitmap, MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize } from './exportPageBitmap';
 import { drawPageRegionsOnCanvas, preloadRegionFonts } from './textTypesetter';
 import { DEFAULT_TYPESET_POLICY, type TypesetPolicy } from './typesetPolicy';
-import type { ExportImageFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
+import type { ExportImageFormat, ExportPixelFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
 
 export { MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize };
 
 const SHRINK_CANVAS_PIXELS = 4_000_000;
+const MAX_RAW_RGBA_BYTES = 60 * 1024 * 1024;
 
 export interface RasterizePageOptions {
   /** 是否采集 PDF 透明检索文本层（ZIP / 独立图片导出时关闭以跳过全书字形投影计算） */
@@ -15,6 +16,8 @@ export interface RasterizePageOptions {
   canvas?: HTMLCanvasElement;
   /** 导出前已批量预加载外置字体时跳过逐页检查 */
   skipFontPreload?: boolean;
+  /** 需要后端编码（无损 WebP / 超分）时优先直出 RGBA8 像素，避免无意义的 PNG 压解往返 */
+  preferRawRgba?: boolean;
   signal?: AbortSignal;
 }
 
@@ -29,7 +32,7 @@ export async function rasterizePageToBytes(
   confirmRaw: () => Promise<boolean>,
   typesetPolicy: TypesetPolicy = DEFAULT_TYPESET_POLICY,
   options?: RasterizePageOptions,
-): Promise<{ bytes: Uint8Array; width: number; height: number; textRuns: PdfTextRun[] }> {
+): Promise<{ bytes: Uint8Array; width: number; height: number; textRuns: PdfTextRun[]; pixelFormat?: ExportPixelFormat }> {
   const collectTextRuns = options?.collectTextRuns ?? true;
   const bitmap = await loadExportPageBitmap({
     cleanUrl: `${nmPageCleanUrl(page.id, page.updated_at)}&require_clean=1`,
@@ -68,6 +71,13 @@ export async function rasterizePageToBytes(
       );
     }
 
+    const rawRgbaBytes = bitmap.width * bitmap.height * 4;
+    if (options?.preferRawRgba && rawRgbaBytes > 0 && rawRgbaBytes <= MAX_RAW_RGBA_BYTES) {
+      const data = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      return { bytes, width: bitmap.width, height: bitmap.height, textRuns, pixelFormat: 'rgba8' };
+    }
+
     const mime =
       imageFormat === 'jpeg'
         ? 'image/jpeg'
@@ -84,7 +94,7 @@ export async function rasterizePageToBytes(
       );
     });
     const bytes = new Uint8Array(await outBlob.arrayBuffer());
-    return { bytes, width: bitmap.width, height: bitmap.height, textRuns };
+    return { bytes, width: bitmap.width, height: bitmap.height, textRuns, pixelFormat: 'encoded' };
   } finally {
     bitmap.close();
     if (shouldShrink) {

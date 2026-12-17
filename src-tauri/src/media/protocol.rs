@@ -96,7 +96,15 @@ fn strict_clean_response(db: &crate::db::DbManager, page_id: &str) -> Response<V
 }
 
 fn media_response(cache_ctl: &str, result: crate::error::AppResult<MediaPayload>) -> Response<Vec<u8>> {
-    match result {
+    let resolved = result.and_then(|payload| {
+        if payload.mime == "image/jxl" {
+            let png = crate::media::jxl_codec::transcode_jxl_for_webview(&payload.bytes)?;
+            Ok(MediaPayload { bytes: png, mime: "image/png" })
+        } else {
+            Ok(payload)
+        }
+    });
+    match resolved {
         Ok(payload) => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, payload.mime)

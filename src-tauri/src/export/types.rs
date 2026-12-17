@@ -13,6 +13,7 @@ use crate::db::models_pipeline::RegionItem;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::export::chapter_layout::ExportChapterMap;
+use crate::export::comic_info::ExportBookMeta;
 use crate::export::export_fs::{canonical_with_filename, commit_export_file, file_identity, validate_export_output_path};
 use crate::export::pdf_text::PdfTextRun;
 
@@ -55,6 +56,7 @@ pub(crate) struct FinalizeJob {
     pub(crate) target: ExportTarget,
     pub(crate) pages: Vec<StoredExportPage>,
     pub(crate) chapter_map: ExportChapterMap,
+    pub(crate) book_meta: ExportBookMeta,
     pub(crate) cancelled: Arc<AtomicBool>,
 }
 
