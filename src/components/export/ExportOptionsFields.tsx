@@ -112,8 +112,9 @@ export function ExportOptionsFields({
           onChange={(e) => onImageFormatChange(e.target.value as ExportImageFormat)}
         >
           <option value="webp">WebP（q=90，高画质小体积推荐）</option>
-          <option value="webp_lossless">WebP（无损归档，比 PNG 小 25%～35%）</option>
-          <option value="jxl_lossless">JPEG XL（无损归档，黑白灰阶/网点极速无损）</option>
+          <option value="webp_lossless">WebP（无损归档，全平台兼容）</option>
+          <option value="jxl">JPEG XL（高画质有损 VarDCT，网点/文字最锐利）</option>
+          <option value="jxl_lossless">JPEG XL（无损归档，比无损 WebP 更小且更快）</option>
           <option value="jpeg">JPEG（q=92，高兼容高质量 / PDF 直通）</option>
           <option value="png">PNG（无损像素归档）</option>
         </Select>
@@ -122,7 +123,7 @@ export function ExportOptionsFields({
             双层 PDF 内部统一嵌入 JPEG 图像流，已自动锁定为 JPEG (q=92) 零转码直通。
           </span>
         )}
-        {!isPdf && imageFormat === 'jxl_lossless' && (
+        {!isPdf && (imageFormat === 'jxl' || imageFormat === 'jxl_lossless') && (
           <span className="block text-[var(--ink-muted)]">
             JPEG XL 适合本软件及 Mihon / Komga / Kavita 等现代阅读器；老旧阅读器建议选 WebP。
           </span>

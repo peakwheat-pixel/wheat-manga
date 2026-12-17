@@ -8,7 +8,7 @@ export type ExportFormat =
   | 'pdf'
   | 'images'
   | 'images_flat';
-export type ExportImageFormat = 'png' | 'jpeg' | 'webp' | 'webp_lossless' | 'jxl_lossless';
+export type ExportImageFormat = 'png' | 'jpeg' | 'webp' | 'webp_lossless' | 'jxl' | 'jxl_lossless';
 export type ExportPixelFormat = 'encoded' | 'rgba8';
 
 export interface BeginExportInput {

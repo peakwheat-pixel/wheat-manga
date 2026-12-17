@@ -38,8 +38,7 @@ candle-nn = "0.11.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
 image = "0.25"
 webp = { version = "0.3.1", default-features = false }
-zune-core = "0.5.5"
-zune-jpegxl = "0.5.4"
+jpegxl-rs = { version = "0.17.0", default-features = false, features = ["vendored"] }
 jxl-oxide = { version = "0.12.6", features = ["image"] }
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 rustfft = "6"

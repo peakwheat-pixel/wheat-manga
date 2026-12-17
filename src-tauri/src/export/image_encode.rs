@@ -33,7 +33,7 @@ pub(crate) fn image_file_ext(image_format: &str) -> &'static str {
     match image_format {
         "jpeg" => "jpg",
         "webp" | "webp_lossless" => "webp",
-        "jxl_lossless" => "jxl",
+        "jxl" | "jxl_lossless" => "jxl",
         _ => "png",
     }
 }
@@ -102,7 +102,8 @@ pub(crate) fn encode_rgb_bytes(buf: &ImageBuffer, fmt: &str) -> AppResult<Vec<u8
             let mem = WebpEncoder::from_rgb(&buf.rgb, buf.width, buf.height).encode_lossless();
             Ok(mem.to_vec())
         }
-        "jxl_lossless" => crate::media::jxl_codec::encode_jxl_lossless_from_rgb(&buf.rgb, buf.width, buf.height),
+        "jxl" => crate::media::jxl_codec::encode_jxl_from_rgb(&buf.rgb, buf.width, buf.height, false),
+        "jxl_lossless" => crate::media::jxl_codec::encode_jxl_from_rgb(&buf.rgb, buf.width, buf.height, true),
         _ => {
             let rgb = RgbImage::from_raw(buf.width, buf.height, buf.rgb.clone())
                 .ok_or_else(|| AppError::Validation("构造导出 RGB 缓冲失败".to_string()))?;
@@ -126,7 +127,8 @@ fn encode_rgba_bytes(rgba: &[u8], width: u32, height: u32, fmt: &str) -> AppResu
             let mem = WebpEncoder::from_rgba(rgba, width, height).encode(90.0);
             Ok(mem.to_vec())
         }
-        "jxl_lossless" => crate::media::jxl_codec::encode_jxl_lossless_from_rgba(rgba, width, height),
+        "jxl" => crate::media::jxl_codec::encode_jxl_from_rgba(rgba, width, height, false),
+        "jxl_lossless" => crate::media::jxl_codec::encode_jxl_from_rgba(rgba, width, height, true),
         "jpeg" => {
             let buf = ImageBuffer { width, height, rgb: rgba_to_rgb_on_white(rgba) };
             encode_rgb_bytes(&buf, "jpeg")
@@ -173,7 +175,7 @@ pub(crate) fn prepare_export_page_bytes(
             validate_rgba_len(&bytes, width, height)?;
             encode_rgba_bytes(&bytes, width, height, img_format)
         }
-        InputPixelFormat::Encoded if matches!(img_format, "webp_lossless" | "jxl_lossless") => {
+        InputPixelFormat::Encoded if matches!(img_format, "webp_lossless" | "jxl" | "jxl_lossless") => {
             let dyn_img = crate::media::image_limits::decode_bounded(&bytes)
                 .map_err(|e| AppError::Validation(format!("解码待转码导出页失败: {e}")))?;
             let rgba = dyn_img.to_rgba8();

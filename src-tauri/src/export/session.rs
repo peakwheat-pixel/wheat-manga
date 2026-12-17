@@ -75,7 +75,7 @@ impl ExportManager {
         }
         if !matches!(
             input.image_format.as_str(),
-            "png" | "jpeg" | "webp" | "webp_lossless" | "jxl_lossless"
+            "png" | "jpeg" | "webp" | "webp_lossless" | "jxl" | "jxl_lossless"
         ) {
             return Err(AppError::Validation(format!("不支持的导出图像编码: {}", input.image_format)));
         }

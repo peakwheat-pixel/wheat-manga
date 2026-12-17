@@ -121,7 +121,8 @@ export async function runBookExportPages(params: RunBookExportPagesParams): Prom
 
   const effectiveImageFormat: ExportImageFormat = exportFormat === 'pdf' ? 'jpeg' : imageFormat;
   const preferRawRgba =
-    upscaleActive || effectiveImageFormat === 'webp_lossless' || effectiveImageFormat === 'jxl_lossless';
+    upscaleActive || effectiveImageFormat === 'webp_lossless'
+    || effectiveImageFormat === 'jxl' || effectiveImageFormat === 'jxl_lossless';
   const rasterFormat: ExportImageFormat = preferRawRgba ? 'png' : effectiveImageFormat;
   const whiteBg = exportFormat === 'pdf' || effectiveImageFormat === 'jpeg';
   const collectTextRuns = exportFormat === 'pdf' && includeText;

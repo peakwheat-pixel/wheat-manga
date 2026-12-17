@@ -80,11 +80,50 @@ function collectDlls() {
   return dlls;
 }
 
+function findMsvcBinDir() {
+  for (const year of ["2022", "18"]) {
+    const msvcRoot = `C:\\Program Files (x86)\\Microsoft Visual Studio\\${year}\\BuildTools\\VC\\Tools\\MSVC`;
+    if (!fs.existsSync(msvcRoot)) continue;
+    const vers = fs.readdirSync(msvcRoot).sort().reverse();
+    for (const v of vers) {
+      const binDir = path.join(msvcRoot, v, "bin", "Hostx64", "x64");
+      if (fs.existsSync(path.join(binDir, "cl.exe"))) return binDir;
+    }
+  }
+  return null;
+}
+
+function resolveBuildEnv(baseEnv) {
+  if (process.platform !== "win32") return baseEnv;
+  const env = { ...baseEnv };
+  const candidates = [
+    ["Visual Studio 18 2026", "C:\\Program Files (x86)\\Microsoft Visual Studio\\18\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe"],
+    ["Visual Studio 17 2022", "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe"],
+  ];
+  for (const [gen, cmakePath] of candidates) {
+    if (fs.existsSync(cmakePath)) {
+      if (!env.CMAKE) env.CMAKE = cmakePath;
+      if (!env.CMAKE_GENERATOR) env.CMAKE_GENERATOR = gen;
+      break;
+    }
+  }
+  const msvcBin = findMsvcBinDir();
+  if (msvcBin) {
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+    if (!String(env[pathKey] ?? "").toLowerCase().includes(msvcBin.toLowerCase())) {
+      env[pathKey] = `${msvcBin};${env[pathKey] ?? ""}`;
+    }
+    if (!env.NVCC_CCBIN) env.NVCC_CCBIN = path.join(msvcBin, "cl.exe");
+  }
+  return env;
+}
+
 function build() {
   // `shell: true` 时把整条命令作为一个字符串交给 shell：同时再传参数数组的话，Node 只做拼接、不转义（DEP0190）。
   // 命令与参数都是上面写死的常量，不接受外部输入
   say(`执行 ${RUNNER} ${BUILD_ARGS.join(" ")}（NM_CUDA_BUNDLE=1）`);
-  const result = spawnSync(`${RUNNER} ${BUILD_ARGS.join(" ")}`, { cwd: REPO_ROOT, stdio: "inherit", shell: true, env: { ...process.env, NM_CUDA_BUNDLE: "1" } });
+  const env = resolveBuildEnv({ ...process.env, NM_CUDA_BUNDLE: "1" });
+  const result = spawnSync(`${RUNNER} ${BUILD_ARGS.join(" ")}`, { cwd: REPO_ROOT, stdio: "inherit", shell: true, env });
   if (result.error) fail(`无法启动构建命令：${result.error.message}`);
   if (result.status !== 0) fail(`构建失败（退出码 ${result.status}）`);
 }

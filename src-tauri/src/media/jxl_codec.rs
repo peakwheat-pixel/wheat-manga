@@ -1,6 +1,6 @@
-//! 纯 Rust JPEG XL (`.jxl`) 编解码、尺寸探测与 WebView2 渲染兼容转码
-//! - 编码：`zune-jpegxl`（基于 libjxl fast-lossless 的无损 Modular 编码器，自动分流黑白单通道 Luma / RGB / RGBA）
-//! - 解码：`jxl-oxide`（完整解码外部有损 VarDCT 与无损 Modular `.jxl`，带 128MP 头部尺寸上限预检）
+//! JPEG XL (`.jxl`) 编解码、尺寸探测与 WebView2 渲染兼容转码
+//! - 编码：`jpegxl-rs` 静态链接官方 `libjxl 0.13.0`（满血 VarDCT 有损 `d=1.0, e=5` / Modular 无损 `e=3`，自动分流黑白单通道）
+//! - 解码：`jxl-oxide`（纯 Rust 全解码，带 128MP 头部尺寸上限预检）
 
 use std::fs::File;
 use std::io::{Cursor, Read};
@@ -8,12 +8,10 @@ use std::path::Path;
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{DynamicImage, ImageEncoder};
+use jpegxl_rs::encode::{ColorEncoding, EncoderFrame, EncoderSpeed};
+use jpegxl_rs::encoder_builder;
 use jxl_oxide::integration::JxlDecoder;
 use jxl_oxide::JxlImage;
-use zune_core::bit_depth::BitDepth;
-use zune_core::colorspace::ColorSpace;
-use zune_core::options::EncoderOptions;
-use zune_jpegxl::JxlSimpleEncoder;
 
 use crate::error::{AppError, AppResult};
 use crate::media::image_limits::MAX_DECODE_PIXELS;
@@ -22,6 +20,8 @@ const JXL_CONTAINER_SIG: [u8; 12] = [
     0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
 ];
 const JXL_HEADER_READ_LIMIT: u64 = 64 * 1024;
+/// 实测黄金漫画页最优平衡点：有损 VarDCT d=1.0 Wombat(e=5)；无损 Modular Falcon(e=3)
+const JXL_LOSSY_DISTANCE: f32 = 1.0;
 
 /// 快速检测原始字节是否为 JPEG XL 裸码流（`FF 0A`）或 ISOBMFF 容器
 pub(crate) fn is_jxl_bytes(bytes: &[u8]) -> bool {
@@ -88,28 +88,47 @@ pub(crate) fn transcode_jxl_for_webview(bytes: &[u8]) -> AppResult<Vec<u8>> {
     Ok(out)
 }
 
-fn run_zune_encode(pixels: &[u8], width: u32, height: u32, cs: ColorSpace) -> AppResult<Vec<u8>> {
+fn validate_dims(width: u32, height: u32, channels: usize, len: usize) -> AppResult<()> {
     if width == 0 || height == 0 {
         return Err(AppError::Validation("JPEG XL 图像尺寸无效".into()));
     }
     let expected = (width as usize)
         .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(cs.num_components()))
+        .and_then(|n| n.checked_mul(channels))
         .ok_or_else(|| AppError::Validation("JPEG XL 图像尺寸溢出".into()))?;
-    if pixels.len() != expected {
+    if len != expected {
         return Err(AppError::Validation("JPEG XL 像素缓冲长度与尺寸不匹配".into()));
     }
-    let opts = EncoderOptions::new(width as usize, height as usize, cs, BitDepth::Eight);
-    let encoder = JxlSimpleEncoder::new(pixels, opts);
-    let mut out = Vec::new();
-    encoder
-        .encode(&mut out)
-        .map_err(|e| AppError::Validation(format!("编码无损 JPEG XL 失败: {e:?}")))?;
-    Ok(out)
+    Ok(())
 }
 
-/// 将 RGBA8 原始像素编码为无损 JPEG XL（自动识别黑白单通道 Luma、不透明 RGB 与含透明 RGBA）
-pub(crate) fn encode_jxl_lossless_from_rgba(rgba: &[u8], width: u32, height: u32) -> AppResult<Vec<u8>> {
+fn encode_frame_libjxl(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    channels: u32,
+    color_encoding: ColorEncoding,
+    has_alpha: bool,
+    lossless: bool,
+) -> AppResult<Vec<u8>> {
+    let mut encoder = encoder_builder()
+        .lossless(lossless)
+        .uses_original_profile(lossless)
+        .quality(if lossless { 0.0 } else { JXL_LOSSY_DISTANCE })
+        .speed(if lossless { EncoderSpeed::Falcon } else { EncoderSpeed::Wombat })
+        .has_alpha(has_alpha)
+        .color_encoding(color_encoding)
+        .build()
+        .map_err(|e| AppError::Validation(format!("初始化 libjxl 编码器失败: {e}")))?;
+    let frame = EncoderFrame::new(pixels).num_channels(channels);
+    encoder
+        .encode_frame(&frame, width, height)
+        .map_err(|e| AppError::Validation(format!("编码 JPEG XL 失败: {e}")))
+}
+
+/// 将 RGBA8 原始像素编码为 JPEG XL（有损 VarDCT / 无损 Modular，自动识别黑白灰阶与透明通道）
+pub(crate) fn encode_jxl_from_rgba(rgba: &[u8], width: u32, height: u32, lossless: bool) -> AppResult<Vec<u8>> {
+    validate_dims(width, height, 4, rgba.len())?;
     let mut gray = true;
     let mut has_alpha = false;
     for px in rgba.chunks_exact(4) {
@@ -125,24 +144,24 @@ pub(crate) fn encode_jxl_lossless_from_rgba(rgba: &[u8], width: u32, height: u32
     }
     if !has_alpha && gray {
         let luma: Vec<u8> = rgba.chunks_exact(4).map(|px| px[0]).collect();
-        return run_zune_encode(&luma, width, height, ColorSpace::Luma);
+        return encode_frame_libjxl(&luma, width, height, 1, ColorEncoding::SrgbLuma, false, lossless);
     }
     if !has_alpha {
         let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
         for px in rgba.chunks_exact(4) {
             rgb.extend_from_slice(&px[0..3]);
         }
-        return run_zune_encode(&rgb, width, height, ColorSpace::RGB);
+        return encode_frame_libjxl(&rgb, width, height, 3, ColorEncoding::Srgb, false, lossless);
     }
-    run_zune_encode(rgba, width, height, ColorSpace::RGBA)
+    encode_frame_libjxl(rgba, width, height, 4, ColorEncoding::Srgb, true, lossless)
 }
 
-/// 将 RGB8 原始像素编码为无损 JPEG XL（超分输出路径共用，黑白图自动降为单通道 Luma）
-pub(crate) fn encode_jxl_lossless_from_rgb(rgb: &[u8], width: u32, height: u32) -> AppResult<Vec<u8>> {
-    let gray = rgb.chunks_exact(3).all(|px| px[0] == px[1] && px[1] == px[2]);
-    if gray {
+/// 将 RGB8 原始像素编码为 JPEG XL（超分输出路径共用，黑白图自动降为单通道 SrgbLuma）
+pub(crate) fn encode_jxl_from_rgb(rgb: &[u8], width: u32, height: u32, lossless: bool) -> AppResult<Vec<u8>> {
+    validate_dims(width, height, 3, rgb.len())?;
+    if rgb.chunks_exact(3).all(|px| px[0] == px[1] && px[1] == px[2]) {
         let luma: Vec<u8> = rgb.chunks_exact(3).map(|px| px[0]).collect();
-        return run_zune_encode(&luma, width, height, ColorSpace::Luma);
+        return encode_frame_libjxl(&luma, width, height, 1, ColorEncoding::SrgbLuma, false, lossless);
     }
-    run_zune_encode(rgb, width, height, ColorSpace::RGB)
+    encode_frame_libjxl(rgb, width, height, 3, ColorEncoding::Srgb, false, lossless)
 }

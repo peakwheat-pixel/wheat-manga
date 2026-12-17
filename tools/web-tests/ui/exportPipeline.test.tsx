@@ -201,29 +201,31 @@ it('webp_lossless 走 RGBA8 快路径，PDF 强制锁定 JPEG 直通', async () 
   expect(pdfRaster?.[5]).toBe(true);
   expect(pdfRaster?.[8]?.preferRawRgba).toBe(false);
 
-  vi.mocked(rasterizePageToBytes).mockResolvedValue({
-    bytes: new Uint8Array([9, 8, 7, 255]),
-    width: 1,
-    height: 1,
-    textRuns: [],
-    pixelFormat: 'rgba8',
-  });
-  await runBookExportPages({
-    sessionId: 's-jxl',
-    pages,
-    fonts: [],
-    exportFormat: 'cbz',
-    imageFormat: 'jxl_lossless',
-    includeText: false,
-    upscaleActive: false,
-    typesetPolicy: DEFAULT_TYPESET_POLICY,
-    confirmedRawIds: new Set(),
-    isCancelled: () => false,
-    confirmFallback: async () => true,
-    onProgress: () => {},
-    workerCountOverride: 0,
-  });
-  const jxlRaster = vi.mocked(rasterizePageToBytes).mock.calls.at(-1);
-  expect(jxlRaster?.[8]?.preferRawRgba).toBe(true);
-  expect(vi.mocked(api.appendExportPage).mock.calls.at(-1)?.[7]).toBe('rgba8');
+  for (const jxlFmt of ['jxl', 'jxl_lossless'] as const) {
+    vi.mocked(rasterizePageToBytes).mockResolvedValue({
+      bytes: new Uint8Array([9, 8, 7, 255]),
+      width: 1,
+      height: 1,
+      textRuns: [],
+      pixelFormat: 'rgba8',
+    });
+    await runBookExportPages({
+      sessionId: `s-${jxlFmt}`,
+      pages,
+      fonts: [],
+      exportFormat: 'cbz',
+      imageFormat: jxlFmt,
+      includeText: false,
+      upscaleActive: false,
+      typesetPolicy: DEFAULT_TYPESET_POLICY,
+      confirmedRawIds: new Set(),
+      isCancelled: () => false,
+      confirmFallback: async () => true,
+      onProgress: () => {},
+      workerCountOverride: 0,
+    });
+    const jxlRaster = vi.mocked(rasterizePageToBytes).mock.calls.at(-1);
+    expect(jxlRaster?.[8]?.preferRawRgba).toBe(true);
+    expect(vi.mocked(api.appendExportPage).mock.calls.at(-1)?.[7]).toBe('rgba8');
+  }
 });

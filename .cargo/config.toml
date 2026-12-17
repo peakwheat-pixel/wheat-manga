@@ -1,6 +1,8 @@
-# 开发机 CUDA 13.5 / RTX 5070 Ti 默认编译变量（force=false 不覆盖外部环境；--features cuda 时生效，纯 CPU 不读取 CUDA）
+# 开发机 CUDA 13.5 / RTX 5070 Ti 与官方 libjxl（VS 2026 CMake + ClangCL）默认编译变量（force=false 不覆盖外部环境）
 [env]
 CUDARC_CUDA_VERSION = { value = "13040", force = false }
 ORT_CUDA_VERSION = { value = "13", force = false }
 CUDA_COMPUTE_CAP = { value = "120", force = false }
 CL = { value = "/Zc:preprocessor /utf-8 /MD", force = false }
+CMAKE = { value = "C:\\Program Files (x86)\\Microsoft Visual Studio\\18\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe", force = false }
+CMAKE_GENERATOR = { value = "Visual Studio 18 2026", force = false }
