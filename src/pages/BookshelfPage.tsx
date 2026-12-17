@@ -247,7 +247,7 @@ export function BookshelfPage({
           <p className="mt-1 text-xs text-[var(--ink-muted)]">点击「+ 新建书籍」、使用「快速导入成书」，或直接将文件夹/压缩包/PDF/图片拖入窗口。</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(168px,100%),1fr))] gap-3">
           {filtered.map((book, idx) => (
             <BookCard
               key={book.id} book={book} index={idx} batchMode={batch.active} checked={batch.selected.includes(book.id)}

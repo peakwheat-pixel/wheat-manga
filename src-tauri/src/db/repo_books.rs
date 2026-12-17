@@ -83,6 +83,7 @@ pub fn insert_imported_book(db: &DbManager, input: NewBookInput) -> AppResult<Bo
 }
 
 pub(crate) fn insert_scanned_book(db: &DbManager, input: NewBookInput) -> AppResult<BookSummary> {
+    super::repo_books_meta::validate_opts(&input.language_hint, &input.sfx_policy)?;
     let book_id = input.id.clone();
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
@@ -135,10 +136,11 @@ pub(crate) fn insert_scanned_book(db: &DbManager, input: NewBookInput) -> AppRes
             }
         }
 
+        let (default_dir, default_layout) = super::repo_reading::resolve_default_reading_prefs(&tx);
         tx.execute(
             "INSERT INTO reading_state (book_id, current_page_index, scroll_offset_y, read_direction, layout_mode, bookmarks_json, updated_at)
-             VALUES (?1, 0, 0, 'rtl', 'single', '[]', ?2)",
-            params![input.id, now],
+             VALUES (?1, 0, 0, ?2, ?3, '[]', ?4)",
+            params![input.id, default_dir, default_layout, now],
         )?;
 
         if input.source_type == "folder" {
@@ -254,12 +256,7 @@ pub fn update_book_options(
     language_hint: String,
     sfx_policy: String,
 ) -> AppResult<()> {
-    if !matches!(language_hint.as_str(), "auto" | "ja" | "ko") {
-        return Err(AppError::Validation("不支持的语言提示枚举".to_string()));
-    }
-    if !matches!(sfx_policy.as_str(), "skip" | "translate") {
-        return Err(AppError::Validation("不支持的拟声词策略枚举".to_string()));
-    }
+    super::repo_books_meta::validate_opts(&language_hint, &sfx_policy)?;
     db.write(move |conn| {
         let now = Utc::now().to_rfc3339();
         let affected = conn.execute(

@@ -38,7 +38,23 @@ pub async fn import_book_folder(
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (lang, sfx) = normalize_import_opts(&db, language_hint, sfx_policy);
-        importer::import_folder(&db, &PathBuf::from(path), lang, sfx)
+        let book = importer::import_folder(&db, &PathBuf::from(path), lang, sfx)?;
+        if book.chapter_count > 1 {
+            if let Ok(preview) = crate::media::chapter_batch_scan::preview_organize_book_chapters(&db, book.id.clone()) {
+                let items: Vec<_> = preview
+                    .into_iter()
+                    .map(|p| crate::media::chapter_batch_apply::OrganizeChapterApplyItem {
+                        chapter_id: p.chapter_id,
+                        title: p.suggested_title,
+                    })
+                    .collect();
+                let _ = crate::media::chapter_batch_apply::apply_organize_book_chapters(&db, book.id.clone(), items, true);
+            }
+            if let Ok(Some(updated)) = repo_books::get_book_summary(&db, &book.id) {
+                return Ok(updated);
+            }
+        }
+        Ok(book)
     })
     .await
     .map_err(|e| AppError::Channel(e.to_string()))?

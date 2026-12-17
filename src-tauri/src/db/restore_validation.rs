@@ -117,14 +117,16 @@ pub(super) fn verify_staged_backup_db(
         ));
     }
     let mut expected_builtins = builtin_templates(&expected)?;
-    // 早期备份没有成人题材模板，恢复后打开数据库时会补齐。
-    let has_mature_template: bool = check_conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM prompt_templates WHERE id = ?1)",
-        [super::schema::MATURE_TEMPLATE_ID],
-        |r| r.get(0),
-    )?;
-    if !has_mature_template {
-        expected_builtins.retain(|row| row.0 != super::schema::MATURE_TEMPLATE_ID);
+    // 早期备份可能缺少后续新增的内置模板（如成人题材、英文条漫），恢复后打开数据库会自动补齐。
+    for opt_id in super::schema::OPTIONAL_LEGACY_BUILTIN_IDS {
+        let present: bool = check_conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM prompt_templates WHERE id = ?1)",
+            [opt_id],
+            |r| r.get(0),
+        )?;
+        if !present {
+            expected_builtins.retain(|row| row.0 != opt_id);
+        }
     }
     if builtin_templates(&check_conn)? != expected_builtins {
         return Err(AppError::Validation("备份篡改了内置 Prompt 模板，已拒绝恢复".into()));
@@ -204,11 +206,17 @@ fn schema(c: &Connection) -> AppResult<Vec<(String, String, String)>> {
     let mut q=c.prepare("SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY type,name")?;
     let rows = q.query_map([], |r| {
         let (kind, name, mut sql): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        // 旧库迁移重命名这两张表时，SQLite 会给 DDL 中的表名加双引号。
+        // 旧库迁移重命名这两张表时，SQLite 会给 DDL 中的表名加双引号；同时兼容早期未含 'en' 的 language_hint 枚举。
         if kind == "table" && matches!(name.as_str(), "books" | "pages") {
             let quoted_header = format!("CREATE TABLE \"{name}\" (");
             if let Some(body) = sql.strip_prefix(&quoted_header) {
                 sql = format!("CREATE TABLE {name} ({body}");
+            }
+            if name == "books" {
+                sql = sql.replace(
+                    "CHECK (language_hint IN ('auto', 'ja', 'ko'))",
+                    "CHECK (language_hint IN ('auto', 'ja', 'ko', 'en'))",
+                );
             }
         }
         Ok((kind, name, sql.replace("\r\n", "\n")))

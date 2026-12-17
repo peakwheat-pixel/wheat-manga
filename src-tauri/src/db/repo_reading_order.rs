@@ -6,12 +6,12 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use crate::error::{AppError, AppResult};
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct ReadingPage {
+pub(crate) struct ReadingPage {
     pub id: String,
     pub index: i64,
 }
 
-pub(super) fn visible_pages(tx: &Transaction<'_>, book_id: &str) -> AppResult<Vec<ReadingPage>> {
+pub(crate) fn visible_pages(tx: &Transaction<'_>, book_id: &str) -> AppResult<Vec<ReadingPage>> {
     let mut stmt = tx.prepare(
         "SELECT id, page_index FROM pages WHERE book_id = ?1 AND is_trashed = 0 ORDER BY page_index",
     )?;
@@ -35,12 +35,12 @@ fn has_index_gaps(pages: &[ReadingPage]) -> bool {
         .any(|(i, page)| page.index != i as i64)
 }
 
-pub(super) enum OrderChange {
+pub(crate) enum OrderChange {
     ArchivePreview,
     Chapters,
 }
 
-pub(super) fn remap_reading_state(
+pub(crate) fn remap_reading_state(
     tx: &Transaction<'_>,
     book_id: &str,
     before: &[ReadingPage],

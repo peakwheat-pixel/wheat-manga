@@ -13,6 +13,8 @@ pub struct ChapterSummary {
     pub id: String,
     pub book_id: String,
     pub title: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
     pub sort_order: i64,
     pub source_type: String,
     pub source_path: String,

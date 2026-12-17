@@ -1,4 +1,5 @@
 pub mod backup;
+pub(crate) mod builtin_templates;
 pub mod folder_chapters;
 pub mod backup_restore;
 pub mod models;
@@ -13,8 +14,9 @@ pub mod repo_chapters;
 pub mod repo_glossary;
 pub mod repo_issues;
 pub mod repo_page_status;
+pub mod repo_pipeline_commits;
 pub mod repo_reading;
-mod repo_reading_order;
+pub(crate) mod repo_reading_order;
 pub mod repo_regions;
 pub mod repo_settings;
 pub mod repo_tags;

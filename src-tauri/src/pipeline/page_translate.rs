@@ -14,7 +14,7 @@ use crate::pipeline::page_runner::{PageRunConfig, TranslationSource};
 pub(crate) async fn request_page_translation(
     db: &Arc<DbManager>,
     cfg: &PageRunConfig<'_>,
-    raw_rgb: &Arc<ImageBuffer>,
+    raw_rgb: Option<&Arc<ImageBuffer>>,
     target_regions: &[(usize, &RegionItem)],
     context_window: &[TranslatePageContext],
 ) -> AppResult<ParsedTranslation> {
@@ -64,7 +64,7 @@ pub(crate) async fn request_page_translation(
                 if resume && !llm.mode.review() {
                     return Err(AppError::Validation("已保留初稿，请选择带校对的方式或使用仅重试校对".into()));
                 }
-                let job=Job{db,client,cfg:llm,template,glossary:cfg.glossary,image:Some(raw_rgb),
+                let job=Job{db,client,cfg:llm,template,glossary:cfg.glossary,image:raw_rgb,
                     action:if resume{Action::Review}else{Action::Translate}};
                 let out=Box::pin(job.run(&rows,&ids,context_window)).await?;
                 if !out.review_missing.is_empty() || out.review_error.is_some() {

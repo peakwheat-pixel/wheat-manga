@@ -152,6 +152,7 @@ export function WorkbenchTranslationAdvanced(props: WorkbenchTranslationAdvanced
                     <option value="auto">自动检测</option>
                     <option value="ja">日漫 (竖排优先)</option>
                     <option value="ko">韩漫 (横排优先)</option>
+                    <option value="en">英漫 (横排优先)</option>
                   </Select>
                 </label>
                 <label className="space-y-1">

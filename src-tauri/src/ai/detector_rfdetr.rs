@@ -35,6 +35,11 @@ pub struct RfDetrDetector {
     bubble_contain_ratio: f32,
 }
 
+struct PreparedRfDetrTiles {
+    is_tiled: bool,
+    tiles: Vec<(Array4<f32>, f32, f32)>,
+}
+
 impl RfDetrDetector {
     /// 按 model.json 动态加载检测模型及其输入/阈值参数
     pub fn load_from_plugin(info: &ModelPluginInfo) -> AppResult<Self> {
@@ -53,12 +58,7 @@ impl RfDetrDetector {
     }
 
     fn load_with_cfg(
-        onnx_path: &Path,
-        input_size: u32,
-        tiling_ratio: f32,
-        tile_overlap: u32,
-        thresholds: [f32; 4],
-        bubble_contain_ratio: f32,
+        onnx_path: &Path, input_size: u32, tiling_ratio: f32, tile_overlap: u32, thresholds: [f32; 4], bubble_contain_ratio: f32,
     ) -> AppResult<Self> {
         if !onnx_path.is_file() {
             return Err(AppError::NotFound(format!("未找到检测模型权重: {}", onnx_path.display())));
@@ -66,19 +66,28 @@ impl RfDetrDetector {
         // 注：RF-DETR 2XL 单层 Softmax/Einsum 需 7.2GB BFCArena 防碎片上限，由 EngineHub 分时互斥释放不常驻
         let session = build_ort_session(onnx_path, 7_200_000_000)?;
         Ok(Self {
-            session: Mutex::new(session),
-            input_size,
-            tiling_ratio,
-            tile_overlap,
-            thresholds,
-            conf_override: AtomicU32::new(u32::MAX),
-            bubble_contain_ratio,
+            session: Mutex::new(session), input_size, tiling_ratio, tile_overlap, thresholds,
+            conf_override: AtomicU32::new(u32::MAX), bubble_contain_ratio,
         })
     }
 
-    fn infer_tile(&self, tile_rgb: &RgbImage, tile_y_offset: f32, tile_y_scale: f32) -> AppResult<(usize, usize, Vec<RawCandidate>)> {
-        let tensor = build_input_tensor(tile_rgb, self.input_size);
+    fn prepare_tiles(&self, rgb: &ImageBuffer) -> AppResult<PreparedRfDetrTiles> {
+        let full_img = RgbImage::from_raw(rgb.width, rgb.height, rgb.rgb.clone())
+            .ok_or_else(|| AppError::Validation("图像缓冲区尺寸不匹配".to_string()))?;
+        let is_tiled = (rgb.height as f32 / rgb.width.max(1) as f32) > self.tiling_ratio;
+        let mut tiles = Vec::new();
+        if is_tiled {
+            for (y, h) in compute_vertical_tiles(rgb.height, self.input_size.max(256), self.tile_overlap) {
+                let crop = image::imageops::crop_imm(&full_img, 0, y, rgb.width, h).to_image();
+                tiles.push((build_input_tensor(&crop, self.input_size), y as f32 / rgb.height.max(1) as f32, h as f32 / rgb.height.max(1) as f32));
+            }
+        } else {
+            tiles.push((build_input_tensor(&full_img, self.input_size), 0.0, 1.0));
+        }
+        Ok(PreparedRfDetrTiles { is_tiled, tiles })
+    }
 
+    fn infer_tensor(&self, tensor: &Array4<f32>, tile_y_offset: f32, tile_y_scale: f32) -> AppResult<(usize, usize, Vec<RawCandidate>)> {
         let input_val = TensorRef::from_array_view(tensor.view())
             .map_err(|e| AppError::Validation(format!("构建检测输入张量失败: {e}")))?;
 
@@ -137,12 +146,11 @@ impl RfDetrDetector {
             let page_bbox = [local_bbox[0], page_y, local_bbox[2], page_h];
 
             let mask_slice = if cls_id <= 2 {
-                let mut m = Vec::with_capacity(mask_h * mask_w);
-                for my in 0..mask_h {
-                    for mx in 0..mask_w {
-                        m.push(masks[[0, q, my, mx]]);
-                    }
-                }
+                let sub = masks.slice(ndarray::s![0, q, .., ..]);
+                let m = match sub.as_slice() {
+                    Some(s) => s.to_vec(),
+                    None => sub.iter().copied().collect(),
+                };
                 Some((mask_w, mask_h, m))
             } else {
                 None
@@ -158,42 +166,21 @@ impl RfDetrDetector {
                 mask_288: mask_slice.map(|(_, _, v)| v),
             });
         }
-        let _ = (mask_w, mask_h);
         Ok((mask_w, mask_h, out))
     }
-}
 
-impl DetectorEngine for RfDetrDetector {
-    fn set_conf_threshold(&self, conf: Option<f32>) {
-        let bits = conf.map(|c| c.clamp(0.15, 0.65).to_bits()).unwrap_or(u32::MAX);
-        self.conf_override.store(bits, Ordering::Relaxed);
-    }
-
-    fn detect(&self, rgb: &ImageBuffer, lang: &str) -> AppResult<Vec<DetectedRegion>> {
-        let full_img = RgbImage::from_raw(rgb.width, rgb.height, rgb.rgb.clone())
-            .ok_or_else(|| AppError::Validation("图像缓冲区尺寸不匹配".to_string()))?;
-
+    fn detect_with_tiles(&self, prepared: PreparedRfDetrTiles, lang: &str) -> AppResult<Vec<DetectedRegion>> {
         let (mut mask_w, mut mask_h) = (288usize, 288usize);
-        let raw_all = if (rgb.height as f32 / rgb.width.max(1) as f32) > self.tiling_ratio {
-            let mut merged = Vec::new();
-            for (y, h) in compute_vertical_tiles(rgb.height, self.input_size.max(256), self.tile_overlap) {
-                let crop = image::imageops::crop_imm(&full_img, 0, y, rgb.width, h).to_image();
-                let y_off = y as f32 / rgb.height.max(1) as f32;
-                let y_scale = h as f32 / rgb.height.max(1) as f32;
-                let (mw, mh, cands) = self.infer_tile(&crop, y_off, y_scale)?;
-                mask_w = mw;
-                mask_h = mh;
-                merged.extend(cands);
-            }
-            nms_candidates(merged, 0.45)
-        } else {
-            let (mw, mh, cands) = self.infer_tile(&full_img, 0.0, 1.0)?;
+        let mut merged = Vec::new();
+        for (tensor, y_off, y_scale) in &prepared.tiles {
+            let (mw, mh, cands) = self.infer_tensor(tensor, *y_off, *y_scale)?;
             mask_w = mw;
             mask_h = mh;
-            nms_candidates(cands, 0.55)
-        };
+            merged.extend(cands);
+        }
+        let raw_all = nms_candidates(merged, if prepared.is_tiled { 0.45 } else { 0.55 });
 
-        let rtl = lang != "ko";
+        let rtl = !matches!(lang, "ko" | "en");
         let bubbles: Vec<RawCandidate> = raw_all.iter().filter(|r| r.class_id == 2).cloned().collect();
         let mut panels: Vec<RawCandidate> = raw_all.iter().filter(|r| r.class_id == 3).cloned().collect();
         panels.sort_by(|a, b| {
@@ -230,35 +217,47 @@ impl DetectorEngine for RfDetrDetector {
                 .position(|p| cx >= p.bbox[0] && cx <= p.bbox[0] + p.bbox[2] && cy >= p.bbox[1] && cy <= p.bbox[1] + p.bbox[3])
                 .map(|idx| idx as u32);
 
-            let polygon = item
-                .mask_288
-                .as_deref()
+            let polygon = item.mask_288.as_deref()
                 .and_then(|m| mask_to_polygon_sized(m, mask_w, mask_h, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
-            let text_rle = item
-                .mask_288
-                .as_deref()
+            let text_rle = item.mask_288.as_deref()
                 .and_then(|m| mask_to_rle_sized(m, mask_w, mask_h, &item.local_bbox, item.tile_y_offset, item.tile_y_scale));
-            let bubble_rle = best_bubble.and_then(|b| {
-                b.mask_288.as_deref().and_then(|m| {
-                    mask_to_rle_threshold(m, mask_w, mask_h, &b.local_bbox, b.tile_y_offset, b.tile_y_scale, 0.0)
-                })
-            });
+            let bubble_rle = best_bubble.and_then(|b| b.mask_288.as_deref().and_then(|m| {
+                mask_to_rle_threshold(m, mask_w, mask_h, &b.local_bbox, b.tile_y_offset, b.tile_y_scale, 0.0)
+            }));
             let mask_rle = bundle_mask_rle(text_rle, bubble_rle);
             let expanded_bbox = expand_region_bbox(item.bbox, best_bubble.map(|b| b.bbox), solo_in_bubble);
-
             regions.push(DetectedRegion {
-                bbox: expanded_bbox,
-                polygon,
-                mask_rle,
-                panel_index,
-                in_bubble,
-                is_sfx,
-                confidence: item.confidence,
+                bbox: expanded_bbox, polygon, mask_rle, panel_index, in_bubble, is_sfx, confidence: item.confidence,
             });
         }
 
         sort_regions_reading_order(&mut regions, rtl);
         Ok(regions)
+    }
+}
+
+impl DetectorEngine for RfDetrDetector {
+    fn set_conf_threshold(&self, conf: Option<f32>) {
+        let bits = conf.map(|c| c.clamp(0.15, 0.65).to_bits()).unwrap_or(u32::MAX);
+        self.conf_override.store(bits, Ordering::Relaxed);
+    }
+
+    fn prepare_detect(&self, rgb: &ImageBuffer) -> Option<Box<dyn std::any::Any + Send>> {
+        self.prepare_tiles(rgb).ok().map(|p| Box::new(p) as Box<dyn std::any::Any + Send>)
+    }
+
+    fn detect_prepared(
+        &self, rgb: &ImageBuffer, lang: &str, prepared: Box<dyn std::any::Any + Send>,
+    ) -> AppResult<Vec<DetectedRegion>> {
+        match prepared.downcast::<PreparedRfDetrTiles>() {
+            Ok(tiles) => self.detect_with_tiles(*tiles, lang),
+            Err(_) => self.detect(rgb, lang),
+        }
+    }
+
+    fn detect(&self, rgb: &ImageBuffer, lang: &str) -> AppResult<Vec<DetectedRegion>> {
+        let prepared = self.prepare_tiles(rgb)?;
+        self.detect_with_tiles(prepared, lang)
     }
 }
 

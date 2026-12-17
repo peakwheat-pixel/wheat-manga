@@ -24,7 +24,7 @@ pub(super) fn response_format(targets: &[TranslateBubbleInput]) -> Value {
 
 pub(super) fn retry_body(body: &Value, targets: &[TranslateBubbleInput]) -> Value {
     let mut next = body.clone();
-    next["temperature"] = json!(0.0);
+    next["temperature"] = json!(0.1);
     let keys = targets
         .iter()
         .map(|b| format!("\"{}\"", b.index))

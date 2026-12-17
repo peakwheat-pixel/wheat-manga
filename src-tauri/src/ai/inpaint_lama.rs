@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use candle_core::{DType, Device, Module, ModuleT, Tensor};
+use candle_core::{DType, Device, DeviceLocation, Module, ModuleT, Tensor};
 use candle_nn::{
     batch_norm, conv2d, conv_transpose2d, BatchNorm, BatchNormConfig, Conv2d, Conv2dConfig,
     ConvTranspose2d, ConvTranspose2dConfig, VarBuilder,
@@ -24,22 +25,44 @@ fn reflect_index(idx: isize, len: usize) -> usize {
     i as usize
 }
 
-pub fn reflection_pad2d(x: &Tensor, pad: usize) -> AppResult<Tensor> {
-    if pad == 0 {
-        return Ok(x.clone());
+const MAX_REFLECT_PAD_CACHE: usize = 64;
+static REFLECT_PAD_CACHE: OnceLock<Mutex<HashMap<(DeviceLocation, usize, usize), Tensor>>> = OnceLock::new();
+
+/// 释放全部缓存的 reflection_pad 索引张量（随 LaMa 槽位销毁同步清理，防止绑定旧 CUDA Context）
+pub(crate) fn clear_reflect_pad_cache() {
+    if let Some(map) = REFLECT_PAD_CACHE.get() {
+        map.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+}
+
+fn get_reflect_idx(len: usize, pad: usize, dev: &Device) -> AppResult<Tensor> {
+    let map = REFLECT_PAD_CACHE.get_or_init(Default::default);
+    let loc = dev.location();
+    let key = (loc, len, pad);
+    {
+        let g = map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = g.get(&key) {
+            if t.device().same_device(dev) {
+                return Ok(t.clone());
+            }
+        }
+    }
+    let idx: Vec<u32> = (-(pad as isize)..(len + pad) as isize).map(|i| reflect_index(i, len) as u32).collect();
+    let tensor = Tensor::from_vec(idx, (len + 2 * pad,), dev).map_err(ce)?;
+    let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|k, v| k.0 != loc || v.device().same_device(dev));
+    if g.len() >= MAX_REFLECT_PAD_CACHE { g.clear(); }
+    g.insert(key, tensor.clone());
+    Ok(tensor)
+}
+
+pub fn reflection_pad2d(x: &Tensor, pad: usize) -> AppResult<Tensor> {
+    if pad == 0 { return Ok(x.clone()); }
     let (_, _, h, w) = x.dims4().map_err(ce)?;
     let dev = x.device();
-    let idx_w: Vec<u32> = (-(pad as isize)..(w + pad) as isize)
-        .map(|i| reflect_index(i, w) as u32)
-        .collect();
-    let idx_w_t = Tensor::from_vec(idx_w, (w + 2 * pad,), dev).map_err(ce)?;
+    let idx_w_t = get_reflect_idx(w, pad, dev)?;
     let x_w = x.index_select(&idx_w_t, 3).map_err(ce)?;
-
-    let idx_h: Vec<u32> = (-(pad as isize)..(h + pad) as isize)
-        .map(|i| reflect_index(i, h) as u32)
-        .collect();
-    let idx_h_t = Tensor::from_vec(idx_h, (h + 2 * pad,), dev).map_err(ce)?;
+    let idx_h_t = get_reflect_idx(h, pad, dev)?;
     x_w.index_select(&idx_h_t, 2).map_err(ce)
 }
 

@@ -4,6 +4,7 @@ use base64::Engine as _;
 use image::{imageops::FilterType, RgbImage};
 use reqwest::Client;
 
+pub(crate) use crate::ai::translate_glossary::{term_contains_ci, term_eq_ci};
 pub(crate) use crate::ai::translate_http::{post_chat_completion, post_chat_completion_with_launcher};
 use crate::db::models::PromptTemplateItem;
 use crate::db::models_pipeline::GlossaryTermItem;
@@ -91,7 +92,11 @@ pub struct TranslationRequest<'a> {
 }
 
 impl TranslationRequest<'_> {
-    pub(super) async fn send_round(&self, draft: Option<&HashMap<String, String>>) -> AppResult<ParsedTranslation> {
+    pub(super) async fn send_round_with_options(
+        &self,
+        draft: Option<&HashMap<String, String>>,
+        opts: super::translate_budget::RoundOptions,
+    ) -> AppResult<ParsedTranslation> {
         let Self {
             client,
             cfg,
@@ -120,7 +125,7 @@ impl TranslationRequest<'_> {
             let mut g_lines = vec!["【术语表与禁翻约束（严格遵守）】".to_string()];
             let large = glossary.iter().map(|g| g.source_term.len() + g.target_term.len()).sum::<usize>() > 3000;
             for g in glossary {
-                if large && !targets.iter().any(|b| b.source_text.contains(&g.source_term)) {
+                if large && !targets.iter().any(|b| term_contains_ci(&b.source_text, &g.source_term)) {
                     continue;
                 }
                 if g.is_do_not_translate {
@@ -129,7 +134,9 @@ impl TranslationRequest<'_> {
                     g_lines.push(format!("- {} => {}", g.source_term, g.target_term));
                 }
             }
-            sys_parts.push(g_lines.join("\n"));
+            if g_lines.len() > 1 {
+                sys_parts.push(g_lines.join("\n"));
+            }
         }
         if transcribe {
             sys_parts.push(
@@ -199,10 +206,11 @@ impl TranslationRequest<'_> {
         };
         let mut body = serde_json::json!({"model":cfg.model,"temperature":if draft.is_some(){0.2}else{0.3},
         "messages":[{"role":"system","content":system},{"role":"user","content":content}]});
-        let structured = super::translate_structured::use_schema(cfg);
+        let structured = !opts.bypass_schema && super::translate_structured::use_schema(cfg);
         if structured {
             body["response_format"] = super::translate_structured::response_format(&targets);
         }
+        super::translate_budget::apply_round_options(&mut body, cfg, &targets, draft, opts);
         let raw = Box::pin(post_chat_completion(client, cfg, &body)).await?;
         let mut parsed = parse_translation_json_detailed(&raw, &targets);
         if structured && parsed.as_ref().map_or(true, |r| !r.missing_indices.is_empty()) {
@@ -225,23 +233,25 @@ impl TranslationRequest<'_> {
             }
         }
         let mut result = parsed?;
-        for b in &targets {
-            if !transcribe {
-                if let Some(term) = glossary.iter().find(|g| g.source_term == b.source_text.trim()) {
-                    let value = if term.is_do_not_translate { &term.source_term } else { &term.target_term };
-                    result.translations.insert(b.id.clone(), value.clone());
-                    result.missing_indices.retain(|&idx| idx != b.index);
-                    continue;
-                }
-            }
-            if result.translations.get(&b.id).is_some_and(|s| {
-                glossary.iter().any(|g| {
-                    g.is_do_not_translate && b.source_text.contains(&g.source_term) && !s.contains(&g.source_term)
-                })
+        if !transcribe {
+            if targets.iter().any(|b| {
+                result.translations.get(&b.id)
+                    .is_some_and(|t| super::translate_budget::has_degenerate_repetition(&b.source_text, t))
             }) {
-                result.translations.remove(&b.id);
-                result.missing_indices.push(b.index);
+                crate::logging::log_info("translate", "degenerate_repeat", "检测到模型译文存在异常重复循环，触发截断自愈重试");
+                return Err(AppError::OutputTruncated);
             }
+            super::translate_glossary::apply_glossary_postcheck(
+                client,
+                cfg,
+                &body,
+                structured,
+                glossary,
+                &targets,
+                draft,
+                &mut result,
+            )
+            .await?;
         }
         Ok(result)
     }

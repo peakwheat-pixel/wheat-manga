@@ -162,6 +162,7 @@ export function BookFormModal({ mode, tags, onClose, onSaved, onNotify }: BookFo
               <option value="auto">自动识别</option>
               <option value="ja">日语</option>
               <option value="ko">韩语</option>
+              <option value="en">英语</option>
             </Select>
           </label>
           <label className="space-y-1">

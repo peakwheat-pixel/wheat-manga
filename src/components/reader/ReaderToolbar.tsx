@@ -8,11 +8,13 @@ import {
   MapPin,
   Maximize2,
   Minimize2,
+  PanelLeft,
   Sparkles,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
 import { canStepSpread } from '@/lib/readerLayout';
+import { nonWebtoonDefaultDirection, type ReaderDefaultDirection } from '@/lib/readerPrefs';
 import type { ChapterSummary, ReadingStateItem } from '@/lib/types';
 
 interface ReaderToolbarProps {
@@ -27,6 +29,8 @@ interface ReaderToolbarProps {
   coverSingle: boolean;
   pinMode: boolean;
   immersive: boolean;
+  navOpen: boolean;
+  defaultDirection: ReaderDefaultDirection;
   openIssueCount: number;
   onSaveState: (patch: Partial<ReadingStateItem>) => void;
   onJumpToPage: (idx: number) => void;
@@ -36,6 +40,7 @@ interface ReaderToolbarProps {
   onToggleCoverSingle: () => void;
   onTogglePinMode: () => void;
   onToggleImmersive: () => void;
+  onToggleNav: () => void;
   onOpenWorkbenchPage: () => void;
   onOpenExport: () => void;
   onOpenShortcuts: () => void;
@@ -44,8 +49,8 @@ interface ReaderToolbarProps {
 export function ReaderToolbar(props: ReaderToolbarProps) {
   const {
     title, chapters, activeChapterId, pageCount, pageIdx, state, bookmarks, showTranslated, coverSingle, pinMode,
-    immersive, openIssueCount, onSaveState, onJumpToPage, onStepPage, onToggleBookmark,
-    onToggleTranslated, onToggleCoverSingle, onTogglePinMode, onToggleImmersive,
+    immersive, navOpen, defaultDirection, openIssueCount, onSaveState, onJumpToPage, onStepPage, onToggleBookmark,
+    onToggleTranslated, onToggleCoverSingle, onTogglePinMode, onToggleImmersive, onToggleNav,
     onOpenWorkbenchPage, onOpenExport, onOpenShortcuts,
   } = props;
   const isBookmarked = bookmarks.includes(pageIdx);
@@ -58,11 +63,22 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
       <div className="min-w-0">
         <h1 className="truncate text-base font-bold text-[var(--ink)]" title={title}>阅读器 · {title}</h1>
         <p className="text-[11px] text-[var(--ink-muted)]">
-          方向/布局/滚动进度按书记忆 · ←→ 翻页 · B 书签 · F 沉浸 · 待修问题 {openIssueCount} 项
+          方向/布局/滚动进度按书记忆 · 键盘/鼠标翻页 · T 目录 · B 书签 · F 沉浸 · 待修问题 {openIssueCount} 项
         </p>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          size="sm"
+          className="h-7 px-2 text-xs"
+          variant={navOpen ? 'secondary' : 'outline'}
+          onClick={onToggleNav}
+          title="展开/收起目录与页面浏览 (T)"
+        >
+          <PanelLeft className="h-3.5 w-3.5" />
+          目录/页面
+        </Button>
+
         {chapters.length > 1 && (
           <Select
             className="h-7 max-w-44 text-xs"
@@ -90,8 +106,8 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
             onSaveState(dir === 'webtoon' ? { read_direction: dir, layout_mode: 'strip' } : { read_direction: dir });
           }}
         >
-          <option value="rtl">日漫右开 (RTL)</option>
           <option value="ltr">左翻 (LTR)</option>
+          <option value="rtl">日漫右开 (RTL)</option>
           <option value="webtoon">条漫长卷</option>
         </Select>
 
@@ -100,9 +116,11 @@ export function ReaderToolbar(props: ReaderToolbarProps) {
           value={state.layout_mode}
           onChange={(e) => {
             const layout = e.target.value as ReadingStateItem['layout_mode'];
-            // 条漫只配 webtoon 方向；改回单页 / 双页时方向不能停留在 webtoon，否则翻页方向与界面显示对不上
+            // 条漫只配 webtoon 方向；改回单页 / 双页时回落到用户配置的默认非条漫方向（默认左翻）
             const patch: Partial<ReadingStateItem> = { layout_mode: layout };
-            if (layout !== 'strip' && state.read_direction === 'webtoon') patch.read_direction = 'rtl';
+            if (layout !== 'strip' && state.read_direction === 'webtoon') {
+              patch.read_direction = nonWebtoonDefaultDirection(defaultDirection);
+            }
             onSaveState(patch);
           }}
         >

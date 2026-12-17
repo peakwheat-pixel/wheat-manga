@@ -24,11 +24,11 @@ it('isBasaltProvider 识别以 basalt 开头的新方案 ID', () => {
   expect(isBasaltProvider('ollama-local', list)).toBe(false);
 });
 
-it('存在不少于两个 Basalt 方案时展示紧凑胶囊，并按书目语种提示一键切换', () => {
+it('存在不少于两个 Basalt 方案时拆分日漫、韩漫、英漫三个一键胶囊并绑定各自模板', () => {
   const onChange = vi.fn();
   const providers = [
     makeProvider('basalt-plan3-gemma4-26b', 'Basalt · Gemma4（日漫推荐）', 'gemma4-26b-abliterated'),
-    makeProvider('basalt-plan1b-qwen4-heretic', 'Basalt · Heretic（韩漫推荐）', 'qwen4-heretic-gptq'),
+    makeProvider('basalt-plan1b-qwen4-heretic', 'Basalt · Heretic（韩/英漫推荐）', 'qwen4-heretic-gptq'),
     makeProvider('gemini-openai', 'Google Gemini', 'models/gemini-3.8-flash'),
   ];
 
@@ -42,34 +42,42 @@ it('存在不少于两个 Basalt 方案时展示紧凑胶囊，并按书目语�
     />,
   );
 
-  const btn3 = screen.getByRole('button', { name: '日漫推荐 · Gemma4' });
-  const btn1b = screen.getByRole('button', { name: '韩漫推荐 · Heretic' });
-  expect(btn3.getAttribute('aria-pressed')).toBe('true');
-  expect(btn1b.getAttribute('aria-pressed')).toBe('false');
+  const btnJa = screen.getByRole('button', { name: '日漫推荐 · Gemma4' });
+  const btnKo = screen.getByRole('button', { name: '韩漫推荐 · Heretic' });
+  const btnEn = screen.getByRole('button', { name: '英漫推荐 · Heretic' });
+  expect(btnJa.getAttribute('aria-pressed')).toBe('true');
+  expect(btnKo.getAttribute('aria-pressed')).toBe('false');
+  expect(btnEn.getAttribute('aria-pressed')).toBe('false');
   expect(screen.queryByText(/Google Gemini/)).toBeNull();
 
-  // 模板已对齐时点击当前方案不重复触发
-  fireEvent.click(btn3);
+  // 模板已对齐时点击当前日漫胶囊不重复触发
+  fireEvent.click(btnJa);
   expect(onChange).not.toHaveBeenCalled();
 
-  const koSuggest = screen.getByRole('button', { name: '韩漫建议切 Heretic' });
-  fireEvent.click(koSuggest);
-  expect(onChange).toHaveBeenCalledWith('basalt-plan1b-qwen4-heretic');
+  // 点击英漫胶囊：即使书目语种未设 en，也显式切到 Heretic + 英文条漫模板
+  fireEvent.click(btnEn);
+  expect(onChange).toHaveBeenLastCalledWith('basalt-plan1b-qwen4-heretic', 'builtin-en-webtoon');
 
-  // 已选方案 1B 但模板仍是日漫模板时，点韩漫胶囊仍触发一键对齐模板
+  // 点击韩漫建议胶囊：切到 Heretic + 韩漫模板
+  fireEvent.click(screen.getByRole('button', { name: '韩漫建议切 Heretic' }));
+  expect(onChange).toHaveBeenLastCalledWith('basalt-plan1b-qwen4-heretic', 'builtin-ko-webtoon');
+
+  // 已选 Heretic 且挂着英文模板时：英漫胶囊高亮、韩漫胶囊未高亮，点韩漫胶囊可一键切回韩漫模板
   rerender(
     <BasaltPlanSwitcher
       providers={providers}
       providerId="basalt-plan1b-qwen4-heretic"
-      templateId="builtin-ja-casual"
+      templateId="builtin-en-webtoon"
       languageHint="ko"
       onChange={onChange}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: '韩漫推荐 · Heretic' }));
-  expect(onChange).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: '英漫推荐 · Heretic' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('button', { name: '韩漫推荐 · Heretic' }).getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(screen.getByRole('button', { name: '韩漫建议切韩漫模板' }));
+  expect(onChange).toHaveBeenLastCalledWith('basalt-plan1b-qwen4-heretic', 'builtin-ko-webtoon');
 
-  // 模板也已对齐韩漫模板后，再点击当前方案不再重复触发
+  // 已选 Heretic 且挂着韩漫模板时：韩漫胶囊高亮，日漫书目提示切 Gemma4
   rerender(
     <BasaltPlanSwitcher
       providers={providers}
@@ -79,12 +87,25 @@ it('存在不少于两个 Basalt 方案时展示紧凑胶囊，并按书目语�
       onChange={onChange}
     />,
   );
+  expect(screen.getByRole('button', { name: '韩漫推荐 · Heretic' }).getAttribute('aria-pressed')).toBe('true');
+  const beforeCount = onChange.mock.calls.length;
   fireEvent.click(screen.getByRole('button', { name: '韩漫推荐 · Heretic' }));
-  expect(onChange).toHaveBeenCalledTimes(2);
+  expect(onChange).toHaveBeenCalledTimes(beforeCount);
 
-  const jaSuggest = screen.getByRole('button', { name: '日漫建议切 Gemma4' });
-  fireEvent.click(jaSuggest);
-  expect(onChange).toHaveBeenCalledWith('basalt-plan3-gemma4-26b');
+  fireEvent.click(screen.getByRole('button', { name: '日漫建议切 Gemma4' }));
+  expect(onChange).toHaveBeenLastCalledWith('basalt-plan3-gemma4-26b', 'builtin-ja-casual');
+
+  // 英漫书目下选成人/自定义模板时不误弹提示
+  rerender(
+    <BasaltPlanSwitcher
+      providers={providers}
+      providerId="basalt-plan1b-qwen4-heretic"
+      templateId="builtin-mature"
+      languageHint="en"
+      onChange={onChange}
+    />,
+  );
+  expect(screen.queryByRole('button', { name: /建议切/ })).toBeNull();
 });
 
 it('运行中禁用切换且少于两个 Basalt 方案时不渲染', () => {
@@ -95,10 +116,11 @@ it('运行中禁用切换且少于两个 Basalt 方案时不渲染', () => {
   view.unmount();
 
   const pair = [
-    makeProvider('basalt-plan1b-qwen4-heretic', 'Basalt · Heretic（韩漫推荐）', 'qwen4-heretic-gptq'),
+    makeProvider('basalt-plan1b-qwen4-heretic', 'Basalt · Heretic（韩/英漫推荐）', 'qwen4-heretic-gptq'),
     ...single,
   ];
-  render(<BasaltPlanSwitcher providers={pair} providerId="basalt-plan3-gemma4-26b" languageHint="ko" disabled onChange={onChange} />);
+  render(<BasaltPlanSwitcher providers={pair} providerId="basalt-plan3-gemma4-26b" languageHint="en" disabled onChange={onChange} />);
   expect((screen.getByRole('button', { name: '韩漫推荐 · Heretic' }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole('button', { name: '韩漫建议切 Heretic' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: '英漫推荐 · Heretic' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: '英漫建议切 Heretic' }) as HTMLButtonElement).disabled).toBe(true);
 });

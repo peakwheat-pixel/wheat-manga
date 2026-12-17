@@ -124,3 +124,37 @@ fn migrated_backup_with_extra_view_is_rejected() {
 fn migrated_backup_with_changed_table_is_rejected() {
     assert_migrated_backup_schema_rejected("ALTER TABLE books ADD COLUMN extra_column TEXT;");
 }
+
+#[test]
+fn legacy_backup_without_en_constraint_and_en_template_is_accepted() {
+    let dir = TempDirGuard::new("nmv2-restore-pre-en");
+    let db_path = dir.join("staged.sqlite");
+    let manifest = dir.join("manifest.json");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        super::schema::init_schema_and_seeds(&conn).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+CREATE TABLE books_legacy (
+  id                 TEXT PRIMARY KEY,
+  title              TEXT NOT NULL,
+  source_type        TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images', 'collection', 'quick')),
+  source_path        TEXT NOT NULL UNIQUE,
+  language_hint      TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko')),
+  page_count         INTEGER NOT NULL DEFAULT 0,
+  cover_page_id      TEXT,
+  sfx_policy         TEXT NOT NULL DEFAULT 'skip' CHECK (sfx_policy IN ('skip', 'translate')),
+  description        TEXT NOT NULL DEFAULT '',
+  is_quick_workspace INTEGER NOT NULL DEFAULT 0,
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+);
+DROP TABLE books;
+ALTER TABLE books_legacy RENAME TO books;
+DELETE FROM prompt_templates WHERE id = 'builtin-en-webtoon';
+PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    }
+    super::restore_validation::verify_staged_backup_db(&db_path, &manifest, false).unwrap();
+}

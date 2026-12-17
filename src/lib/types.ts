@@ -1,6 +1,6 @@
 export type NavTab = 'bookshelf' | 'workbench' | 'reader' | 'settings';
 
-export type LanguageHint = 'auto' | 'ja' | 'ko';
+export type LanguageHint = 'auto' | 'ja' | 'ko' | 'en';
 export type SfxPolicy = 'skip' | 'translate';
 export type SourceType = 'folder' | 'zip' | 'cbz' | 'pdf' | 'images' | 'collection' | 'quick';
 export type PipelineMode = 'full' | 'staggered' | 'detect' | 'ocr_translate' | 'translate' | 'inpaint' | 'retypeset';
@@ -21,6 +21,7 @@ export interface ChapterSummary {
   id: string;
   book_id: string;
   title: string;
+  subtitle?: string | null;
   sort_order: number;
   source_type: Exclude<SourceType, 'collection' | 'quick'>;
   source_path: string;

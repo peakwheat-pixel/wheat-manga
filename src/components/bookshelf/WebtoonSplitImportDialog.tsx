@@ -186,7 +186,7 @@ export function WebtoonSplitImportDialog({
             </Button>
           </div>
           <p className="text-xs text-[var(--ink-muted)]">
-            只读原图，切图另存到新目录后自动导入书架，绝不改动原文件；切块后建议在工作台使用「方案1B · Heretic（切块韩漫推荐）」＋「图文翻译＋校对」。
+            只读原图，切图另存到新目录后自动导入书架，绝不改动原文件；切块后建议在工作台使用「方案1B · Heretic（韩/英漫推荐）」＋「图文翻译＋校对」（韩漫配韩漫模板，英漫配英文条漫模板）。
           </p>
         </div>
 
@@ -227,6 +227,7 @@ export function WebtoonSplitImportDialog({
                 <option value="auto">语言：自动</option>
                 <option value="ja">日语</option>
                 <option value="ko">韩语（条漫推荐）</option>
+                <option value="en">英语（条漫推荐）</option>
               </Select>
             </div>
             <div>

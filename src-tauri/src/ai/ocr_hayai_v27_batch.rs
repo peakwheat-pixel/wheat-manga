@@ -150,6 +150,16 @@ fn decode_batch_chunk(ocr: &HayaiOcrV27, ds: &mut Session, chunk: &[&EncodedCrop
         cos_b.slice_mut(s![bi, m_max, ..]).assign(&Array1::from_vec(bc.to_vec()));
         sin_b.slice_mut(s![bi, m_max, ..]).assign(&Array1::from_vec(bs.to_vec()));
     }
+    #[cfg(feature = "cuda")]
+    if ocr.decoder_on_cuda {
+        match crate::ai::ocr_hayai_v27_iobind::decode_batch_cuda_iobind(
+            ds, vis_b.clone(), dep_b.clone(), cos_b.clone(), sin_b.clone(),
+            &m_vis_list, m_max, ocr.max_new_tokens, ocr.text_rope_offset,
+        ) {
+            Ok(seqs) => return seqs.iter().map(|ids| Ok(ocr.tokenizer.decode(ids, true).map_err(|e| AppError::Validation(e.to_string()))?.trim().to_string())).collect(),
+            Err(e) => eprintln!("[ocr] Hayai v2.7 CUDA IoBinding 回退普通批解码: {e}"),
+        }
+    }
     let mask0 = build_batched_prefill_mask(&m_vis_list, m_max);
     let tok0 = Array2::from_elem((b, 1), BOS_TOKEN_ID);
     let empty_past = ArrayD::<f32>::zeros(IxDyn(&[24, b, 2, 0, 64]));

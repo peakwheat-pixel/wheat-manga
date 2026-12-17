@@ -3,6 +3,7 @@ import { isLoopbackUrl } from '@/components/settings/providerDraft';
 import { useEffect, useRef, useState } from 'react';
 import { BackupSection } from '@/components/settings/BackupSection';
 import { GeneralSettings } from '@/components/settings/GeneralSettings';
+import { ReaderPrefsCard } from '@/components/settings/ReaderPrefsCard';
 import { FontsManageCard } from '@/components/settings/FontsManageCard';
 import { ModelsSection } from '@/components/settings/ModelsSection';
 import { PipelineDefaultsCard } from '@/components/settings/PipelineDefaultsCard';
@@ -84,7 +85,12 @@ export function SettingsPage({ appInfo, onRefreshAll, onNotify }: SettingsPagePr
                 <button className="text-[var(--accent)] underline" onClick={() => data.request(error, true)}>重试</button>
               </div>
             : <p className="p-4 text-sm" role="status">正在加载{sections[tab][0]}…</p>)}
-          {tab === 'general' && ready(tab) && <GeneralSettings values={data.settingsMap} save={data.handleSetSetting} />}
+          {tab === 'general' && ready(tab) && (
+            <div className="space-y-4">
+              <GeneralSettings values={data.settingsMap} save={data.handleSetSetting} />
+              <ReaderPrefsCard settingsMap={data.settingsMap} onSetSetting={data.handleSetSetting} />
+            </div>
+          )}
           {tab === 'typeset' && ready(tab) &&
             <TypesetDefaultsCard saveRevision={data.saveRevision} settingsMap={data.settingsMap} fonts={data.fonts} onSetSetting={data.handleSetSetting} />
           }

@@ -10,7 +10,7 @@ function preset(group: Group, id: string, name: string, base_url: string, model:
 
 export const PROVIDER_PRESETS = [
   preset('本机服务','basalt-plan3-gemma4-26b','Basalt · Gemma4（日漫推荐）','http://127.0.0.1:8080/v1','gemma4-26b-abliterated'),
-  preset('本机服务','basalt-plan1b-qwen4-heretic','Basalt · Heretic（韩漫推荐）','http://127.0.0.1:8080/v1','qwen4-heretic-gptq'),
+  preset('本机服务','basalt-plan1b-qwen4-heretic','Basalt · Heretic（韩/英漫推荐）','http://127.0.0.1:8080/v1','qwen4-heretic-gptq'),
   preset('本机服务','ollama-local','Ollama 本地','http://127.0.0.1:11434/v1','qwen3.5:9b'),
   preset('本机服务','lm-studio','LM Studio','http://127.0.0.1:1234/v1',''),
   preset('本机服务','llama-server','llama-server','http://127.0.0.1:8080/v1',''),

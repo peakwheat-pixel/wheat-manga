@@ -66,7 +66,7 @@ interface WorkbenchToolbarProps {
   onOpenShortcuts: () => void;
   onTemplateChange: (id: string) => void;
   onProviderChange: (id: string) => void;
-  onApplyBasaltPlan?: (id: string) => void;
+  onApplyBasaltPlan?: (id: string, templateId?: string) => void;
   onPipelineModeChange: (mode: PipelineMode) => void;
   onPageRangeChange: (text: string) => void;
   onRunBook: () => void;

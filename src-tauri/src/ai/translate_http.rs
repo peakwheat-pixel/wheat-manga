@@ -5,7 +5,7 @@ use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
 use crate::ai::translate::LlmEndpointConfig;
-use crate::ai::translate_retry::send_chat_with_retry;
+use crate::ai::translate_retry::send_with_optional_param_fallback;
 use crate::error::{AppError, AppResult};
 use crate::security::credentials::safe_http_error_summary;
 
@@ -117,7 +117,15 @@ pub(crate) async fn send_chat_once(
     Ok((status, retry_after_secs, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// 发一次聊天请求（含 disable_thinking 的三种参数回退），返回状态码与响应文本
+fn without_reasoning_effort(body: &serde_json::Value) -> serde_json::Value {
+    let mut cloned = body.clone();
+    if let Some(obj) = cloned.as_object_mut() {
+        obj.remove("reasoning_effort");
+    }
+    cloned
+}
+
+/// 发一次聊天请求（含可选采样参数、disable_thinking 与结构化格式的兼容回退），返回状态码与响应文本
 pub(crate) async fn send_chat(
     client: &Client,
     cfg: &LlmEndpointConfig,
@@ -126,34 +134,44 @@ pub(crate) async fn send_chat(
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let secrets: Vec<&str> = cfg.api_key.as_deref().into_iter().collect();
     let should_inject = cfg.disable_thinking && body.as_object().is_some_and(|o| !o.contains_key("reasoning_effort"));
-    // 部分本机版本未启用 grammar。拒绝结构化请求时回退标准聊天协议，
-    // 保留模型、图片与思考开关，成功或其他状态码均不重复提交。
-    let mut fallback;
-    let body = if body.get("response_format").is_some() && super::translate_structured::use_schema(cfg) {
-        let request = if should_inject { with_reasoning_effort(body, "off") } else { body.clone() };
-        let mut result = send_chat_with_retry(client, &endpoint, cfg, &request, &secrets).await?;
-        if should_inject && matches!(result.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            result = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
+    // 部分本机版本未启用 grammar。先完成可选采样参数正交回退，再回退思考开关或结构化协议，
+    // 避免把不支持惩罚参数/max_tokens 误判为拒绝 response_format。
+    let mut base = body.clone();
+    if base.get("response_format").is_some() && super::translate_structured::use_schema(cfg) {
+        let first = if should_inject { with_reasoning_effort(&base, "off") } else { base.clone() };
+        let (mut status, mut text, eff) = send_with_optional_param_fallback(client, &endpoint, cfg, &first, &secrets).await?;
+        base = if should_inject { without_reasoning_effort(&eff) } else { eff };
+        if should_inject && matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            let r = send_with_optional_param_fallback(client, &endpoint, cfg, &with_reasoning_effort(&base, "none"), &secrets).await?;
+            status = r.0;
+            text = r.1;
+            base = without_reasoning_effort(&r.2);
         }
-        if !matches!(result.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            return Ok(result);
+        if !matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            return Ok((status, text));
         }
         crate::logging::log_info("translate", "format_fallback", "本机拒绝结构化请求，改用兼容格式");
-        fallback = body.clone();
-        if let Some(obj) = fallback.as_object_mut() { obj.remove("response_format"); }
-        &fallback
-    } else { body };
+        if let Some(obj) = base.as_object_mut() { obj.remove("response_format"); }
+    }
     let (status, text) = if should_inject {
-        let mut r = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "off"), &secrets).await?;
-        if matches!(r.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            r = send_chat_with_retry(client, &endpoint, cfg, &with_reasoning_effort(body, "none"), &secrets).await?;
+        let (mut status, mut text, eff) =
+            send_with_optional_param_fallback(client, &endpoint, cfg, &with_reasoning_effort(&base, "off"), &secrets).await?;
+        let mut clean = without_reasoning_effort(&eff);
+        if matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            let r = send_with_optional_param_fallback(client, &endpoint, cfg, &with_reasoning_effort(&clean, "none"), &secrets).await?;
+            status = r.0;
+            text = r.1;
+            clean = without_reasoning_effort(&r.2);
         }
-        if matches!(r.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
-            r = send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?;
+        if matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+            let r = send_with_optional_param_fallback(client, &endpoint, cfg, &clean, &secrets).await?;
+            status = r.0;
+            text = r.1;
         }
-        r
+        (status, text)
     } else {
-        send_chat_with_retry(client, &endpoint, cfg, body, &secrets).await?
+        let (status, text, _) = send_with_optional_param_fallback(client, &endpoint, cfg, &base, &secrets).await?;
+        (status, text)
     };
     Ok((status, text))
 }
@@ -222,15 +240,34 @@ pub(crate) async fn post_chat_completion_with_launcher(
         );
         AppError::Channel("翻译接口返回了无法解析的 JSON 响应结构".to_string())
     })?;
-    if parsed
-        .choices
-        .first()
-        .and_then(|c| c.finish_reason.as_deref())
-        .is_some_and(|r| matches!(r, "length" | "content_filter"))
-    {
-        return Err(AppError::Validation(
-            "模型输出被截断或过滤，请缩小处理范围或调整模型限制".into(),
-        ));
+    if let Some(reason) = parsed.choices.first().and_then(|c| c.finish_reason.as_deref()) {
+        if matches!(reason, "length" | "content_filter") {
+            let content_len = parsed.choices.first()
+                .and_then(|c| c.message.content.as_deref())
+                .map(|s| s.chars().count())
+                .unwrap_or(0);
+            let usage = parsed.usage.as_ref();
+            crate::logging::log_error(
+                "translate",
+                "finish_reason_abnormal",
+                &format!("模型结束原因异常: {reason}"),
+                serde_json::json!({
+                    "finish_reason": reason,
+                    "model": cfg.model,
+                    "base_url": cfg.base_url,
+                    "max_tokens": body.get("max_tokens").or_else(|| body.get("max_completion_tokens")),
+                    "prompt_tokens": usage.and_then(|u| u["prompt_tokens"].as_u64()),
+                    "completion_tokens": usage.and_then(|u| u["completion_tokens"].as_u64()),
+                    "total_tokens": usage.and_then(|u| u["total_tokens"].as_u64()),
+                    "content_len": content_len,
+                }),
+            );
+            return Err(if reason == "length" {
+                AppError::OutputTruncated
+            } else {
+                AppError::ContentFiltered
+            });
+        }
     }
     if let Some(tokens) = parsed.usage.as_ref().and_then(|u| u["total_tokens"].as_u64()) {
         crate::logging::log_info("translate", "usage", &format!("模型请求消耗 {tokens} tokens"));

@@ -12,8 +12,8 @@ use crate::db::repo_tags::set_book_tags_tx;
 use crate::db::source_guard::remove_cache_dir;
 use crate::error::{AppError, AppResult};
 
-fn validate_opts(lang: &str, sfx: &str) -> AppResult<()> {
-    if !matches!(lang, "auto" | "ja" | "ko") {
+pub(crate) fn validate_opts(lang: &str, sfx: &str) -> AppResult<()> {
+    if !matches!(lang, "auto" | "ja" | "ko" | "en") {
         return Err(AppError::Validation("不支持的语言提示枚举".to_string()));
     }
     if !matches!(sfx, "skip" | "translate") {
@@ -51,10 +51,11 @@ pub fn create_book(
             params![id, clean_title, source_path, language_hint, sfx_policy, desc, now, now],
         )?;
         set_book_tags_tx(&tx, &id, &tags)?;
+        let (default_dir, default_layout) = super::repo_reading::resolve_default_reading_prefs(&tx);
         tx.execute(
             "INSERT INTO reading_state (book_id, current_page_index, scroll_offset_y, read_direction, layout_mode, bookmarks_json, updated_at)
-             VALUES (?1, 0, 0, 'rtl', 'single', '[]', ?2)",
-            params![id, now],
+             VALUES (?1, 0, 0, ?2, ?3, '[]', ?4)",
+            params![id, default_dir, default_layout, now],
         )?;
         tx.commit()?;
         Ok(())
@@ -169,10 +170,11 @@ pub fn get_or_create_quick_workspace(db: &DbManager) -> AppResult<BookSummary> {
              VALUES (?1, '快速翻译工作区', 'quick', ?2, 'auto', 0, NULL, 'skip', '用于临时拖入散图或章节快速翻译', 1, ?3, ?4)",
             params![id, source_path, now, now],
         )?;
+        let (default_dir, default_layout) = super::repo_reading::resolve_default_reading_prefs(&tx);
         tx.execute(
             "INSERT INTO reading_state (book_id, current_page_index, scroll_offset_y, read_direction, layout_mode, bookmarks_json, updated_at)
-             VALUES (?1, 0, 0, 'rtl', 'single', '[]', ?2)",
-            params![id, now],
+             VALUES (?1, 0, 0, ?2, ?3, '[]', ?4)",
+            params![id, default_dir, default_layout, now],
         )?;
         tx.commit()?;
         Ok(id)

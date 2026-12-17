@@ -1,5 +1,9 @@
 pub(crate) mod archive_order;
 mod archive_order_scan;
+pub mod chapter_parse;
+mod chapter_parse_tokens;
+pub mod chapter_batch_scan;
+pub mod chapter_batch_apply;
 pub mod font_meta;
 pub mod fonts;
 pub mod image_limits;

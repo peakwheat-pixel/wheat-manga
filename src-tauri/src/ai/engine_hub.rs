@@ -134,6 +134,7 @@ impl EngineHub {
     fn clear_inpainter_slot(&self) {
         clear_slot(&self.inpainter);
         crate::ai::inpaint_fft_gpu::clear_dft_basis_cache();
+        crate::ai::inpaint_lama::clear_reflect_pad_cache();
         crate::ai::vram_reclaim::trim_cuda_mempool();
     }
 
@@ -251,6 +252,7 @@ impl EngineHub {
         *lock_unpoison(&self.upscaler) = None;
         *lock_unpoison(&self.last_activity) = None;
         crate::ai::inpaint_fft_gpu::clear_dft_basis_cache();
+        crate::ai::inpaint_lama::clear_reflect_pad_cache();
         crate::ai::vram_reclaim::trim_cuda_mempool();
     }
     pub fn release_all(&self) { self.release_vram(); }
@@ -269,6 +271,9 @@ impl EngineHub {
 
     /// 仅释放体积最大的检测 Session（在加载 OCR 或进入翻译/擦除前为显存让路）
     pub fn release_detector(&self) { clear_slot(&self.detector); }
+
+    /// 仅释放 OCR Session（阶段 1B 结束后立即让出显存，不误清其余槽位）
+    pub fn release_ocr(&self) { clear_slot(&self.ocr); }
 
     #[cfg(test)]
     pub fn poison_detector_for_test(&self) {

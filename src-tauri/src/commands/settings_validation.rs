@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::security::{credentials, endpoint};
 
 pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
-    const ALLOWED: [&str; 43] = [
+    const ALLOWED: [&str; 46] = [
         "inpaint.strategy",
         "inpaint.mask_dilate_offset",
         "detector.conf_threshold",
@@ -48,6 +48,9 @@ pub(crate) fn validate_setting_key(key: &str) -> AppResult<()> {
         "workbench.default_show_text",
         "workbench.default_show_boxes",
         "workbench.default_show_issues",
+        "reader.default_direction",
+        "reader.mouse_click_turn",
+        "reader.mouse_wheel_turn",
     ];
     if !ALLOWED.contains(&key) {
         return Err(AppError::Validation(format!("不允许写入的设置键: {key}")));
@@ -75,9 +78,16 @@ pub(crate) fn validate_setting_value(key: &str, value: &serde_json::Value) -> Ap
         | "glossary.auto_extract_on_book_run"
         | "workbench.default_show_text"
         | "workbench.default_show_boxes"
-        | "workbench.default_show_issues" => {
+        | "workbench.default_show_issues"
+        | "reader.mouse_click_turn"
+        | "reader.mouse_wheel_turn" => {
             if !value.is_boolean() {
                 return Err(AppError::Validation(format!("{key} 仅允许布尔值")));
+            }
+        }
+        "reader.default_direction" => {
+            if !value.as_str().is_some_and(|s| matches!(s, "ltr" | "rtl" | "webtoon")) {
+                return Err(AppError::Validation("reader.default_direction 仅允许 ltr / rtl / webtoon".into()));
             }
         }
         "workbench.default_view_mode" => {

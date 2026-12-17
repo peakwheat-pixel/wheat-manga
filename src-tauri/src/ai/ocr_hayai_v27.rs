@@ -8,6 +8,8 @@ use tokenizers::Tokenizer;
 
 use crate::ai::ocr_hayai_v27_batch::{recognize_batch_dynamic, session_input_has_dynamic_axis};
 use crate::ai::ocr_rope::{build_mrope_pair, build_prefill_mask};
+#[cfg(feature = "cuda")]
+use crate::ai::ort_util::build_ort_session_with_cuda_flag;
 use crate::ai::ort_util::build_ort_session;
 use crate::ai::registry::{resolve_plugin_file, ModelPluginInfo};
 use crate::ai::traits::{ImageBuffer, OcrEngine};
@@ -29,6 +31,8 @@ pub struct HayaiOcrV27 {
     pub(crate) text_rope_offset: f32,
     pub(crate) vision_dynamic_batch: bool,
     pub(crate) decoder_dynamic_batch: bool,
+    #[cfg(feature = "cuda")]
+    pub(crate) decoder_on_cuda: bool,
     pub(crate) max_batch_size: usize,
 }
 
@@ -167,11 +171,15 @@ impl HayaiOcrV27 {
         let min_patches = (info.input.as_ref().and_then(|v| v.get("min_patches")).and_then(|v| v.as_u64()).unwrap_or(64) as u32).clamp(16, max_patches);
         let max_new_tokens = (info.defaults.as_ref().and_then(|v| v.get("max_new_tokens")).and_then(|v| v.as_u64()).unwrap_or(256) as usize).clamp(16, 1024);
         let text_rope_offset = info.defaults.as_ref().and_then(|v| v.get("text_rope_offset")).and_then(|v| v.as_f64()).unwrap_or(64.0) as f32;
-        let max_batch_size = info.defaults.as_ref().and_then(|v| v.get("max_batch_size")).and_then(|v| v.as_u64()).unwrap_or(8).clamp(1, 16) as usize;
+        let raw_bs = info.defaults.as_ref().and_then(|v| v.get("max_batch_size")).and_then(|v| v.as_u64()).unwrap_or(16) as usize;
+        let max_batch_size = if raw_bs <= 1 { 1 } else { raw_bs.max(16).min(32) };
 
         let tokenizer = Tokenizer::from_file(&tok_path)
             .map_err(|e| AppError::Validation(format!("加载 Hayai v2.7 tokenizer 失败: {e}")))?;
         let vision = build_ort_session(&vision_path, 1_500_000_000)?;
+        #[cfg(feature = "cuda")]
+        let (decoder, decoder_on_cuda) = build_ort_session_with_cuda_flag(&decoder_path, 1_500_000_000)?;
+        #[cfg(not(feature = "cuda"))]
         let decoder = build_ort_session(&decoder_path, 1_500_000_000)?;
         let vision_dynamic_batch = session_input_has_dynamic_axis(&vision, "pixel_values", 0);
         let decoder_dynamic_batch = ["vision", "tokens", "cos", "sin", "mask"]
@@ -181,29 +189,19 @@ impl HayaiOcrV27 {
                 .iter()
                 .all(|name| session_input_has_dynamic_axis(&decoder, name, 1));
         Ok(Self {
-            vision: Mutex::new(vision),
-            decoder: Mutex::new(decoder),
-            tokenizer,
-            max_patches,
-            min_patches,
-            max_new_tokens,
-            text_rope_offset,
-            vision_dynamic_batch,
-            decoder_dynamic_batch,
+            vision: Mutex::new(vision), decoder: Mutex::new(decoder), tokenizer,
+            max_patches, min_patches, max_new_tokens, text_rope_offset,
+            vision_dynamic_batch, decoder_dynamic_batch,
+            #[cfg(feature = "cuda")]
+            decoder_on_cuda,
             max_batch_size,
         })
     }
 
     pub(crate) fn decode_single_vision(
-        &self,
-        ds: &mut Session,
-        vis_emb: ArrayView3<'_, f32>,
-        depth_res: ArrayView4<'_, f32>,
-        wo: usize,
-        m_vis: usize,
+        &self, ds: &mut Session, vis_emb: ArrayView3<'_, f32>, depth_res: ArrayView4<'_, f32>, wo: usize, m_vis: usize,
     ) -> AppResult<String> {
-        let mut cos = Array3::<f32>::zeros((1, m_vis + 1, 32));
-        let mut sin = Array3::<f32>::zeros((1, m_vis + 1, 32));
+        let (mut cos, mut sin) = (Array3::<f32>::zeros((1, m_vis + 1, 32)), Array3::<f32>::zeros((1, m_vis + 1, 32)));
         for idx in 0..m_vis {
             let (c, s) = build_mrope_pair((idx / wo) as f32, (idx % wo) as f32);
             cos.slice_mut(ndarray::s![0, idx, ..]).assign(&Array1::from_vec(c.to_vec()));
@@ -213,20 +211,26 @@ impl HayaiOcrV27 {
         cos.slice_mut(ndarray::s![0, m_vis, ..]).assign(&Array1::from_vec(bc.to_vec()));
         sin.slice_mut(ndarray::s![0, m_vis, ..]).assign(&Array1::from_vec(bs.to_vec()));
 
+        #[cfg(feature = "cuda")]
+        if self.decoder_on_cuda {
+            if let Ok(mut seqs) = crate::ai::ocr_hayai_v27_iobind::decode_batch_cuda_iobind(
+                ds, vis_emb.to_owned(), depth_res.to_owned(), cos.clone(), sin.clone(),
+                &[m_vis], m_vis, self.max_new_tokens, self.text_rope_offset,
+            ) {
+                let ids = seqs.pop().unwrap_or_default();
+                return Ok(self.tokenizer.decode(&ids, true).map_err(|e| AppError::Validation(format!("Hayai v2.7 decode text 失败: {e}")))?.trim().to_string());
+            }
+        }
+
         let mask0 = build_prefill_mask(m_vis);
         let tok0 = Array2::from_elem((1, 1), BOS_TOKEN_ID);
         let empty_past = ArrayD::<f32>::zeros(IxDyn(&[24, 1, 2, 0, 64]));
-        let (logits0, mut past) = run_decoder_step(
-            ds, vis_emb, depth_res.into_dyn(), &tok0, &cos, &sin, &mask0, &empty_past, "prefill",
-        )?;
+        let (logits0, mut past) = run_decoder_step(ds, vis_emb, depth_res.into_dyn(), &tok0, &cos, &sin, &mask0, &empty_past, "prefill")?;
         let mut next_tok = argmax_last_logit(&logits0.view());
-
         let (vis_empty, dep_empty) = (Array3::<f32>::zeros((1, 0, 512)), ArrayD::<f32>::zeros(IxDyn(&[12, 1, 0, 512])));
         let mut generated = Vec::<u32>::new();
         for step in 1..=self.max_new_tokens {
-            if next_tok == EOS_TOKEN_ID || next_tok == PAD_TOKEN_ID {
-                break;
-            }
+            if next_tok == EOS_TOKEN_ID || next_tok == PAD_TOKEN_ID { break; }
             generated.push(next_tok as u32);
             if step == self.max_new_tokens { break; }
             let tok_step = Array2::from_elem((1, 1), next_tok);
@@ -234,16 +238,11 @@ impl HayaiOcrV27 {
             let cos_s = Array3::from_shape_vec((1, 1, 32), sc.to_vec()).map_err(|e| AppError::Validation(e.to_string()))?;
             let sin_s = Array3::from_shape_vec((1, 1, 32), ss.to_vec()).map_err(|e| AppError::Validation(e.to_string()))?;
             let mask_s = Array4::<f32>::zeros((1, 1, 1, past.shape().get(3).copied().unwrap_or(0) + 1));
-            let (logits_s, next_past) = run_decoder_step(
-                ds, vis_empty.view(), dep_empty.view(), &tok_step, &cos_s, &sin_s, &mask_s, &past, "decode",
-            )?;
+            let (logits_s, next_past) = run_decoder_step(ds, vis_empty.view(), dep_empty.view(), &tok_step, &cos_s, &sin_s, &mask_s, &past, "decode")?;
             next_tok = argmax_last_logit(&logits_s.view());
             past = next_past;
         }
-
-        let decoded = self.tokenizer.decode(&generated, true)
-            .map_err(|e| AppError::Validation(format!("Hayai v2.7 decode text 失败: {e}")))?;
-        Ok(decoded.trim().to_string())
+        Ok(self.tokenizer.decode(&generated, true).map_err(|e| AppError::Validation(format!("Hayai v2.7 decode text 失败: {e}")))?.trim().to_string())
     }
 
     fn recognize_one(&self, crop: &ImageBuffer) -> AppResult<String> {
@@ -267,12 +266,12 @@ impl HayaiOcrV27 {
 }
 
 impl OcrEngine for HayaiOcrV27 {
+    fn supports_cross_page_batch(&self) -> bool {
+        self.max_batch_size > 1 && (self.vision_dynamic_batch || self.decoder_dynamic_batch)
+    }
+
     fn recognize_batch(&self, crops: &[ImageBuffer], lang: &str) -> AppResult<Vec<String>> {
-        Ok(self
-            .recognize_batch_checked(crops, lang)?
-            .into_iter()
-            .map(|r| r.unwrap_or_default())
-            .collect())
+        Ok(self.recognize_batch_checked(crops, lang)?.into_iter().map(|r| r.unwrap_or_default()).collect())
     }
 
     fn recognize_batch_checked(&self, crops: &[ImageBuffer], _lang: &str) -> AppResult<Vec<Result<String, String>>> {
@@ -280,9 +279,7 @@ impl OcrEngine for HayaiOcrV27 {
             if c.width == 0 || c.height == 0 || c.rgb.is_empty() { Err("空白裁剪区域".to_string()) } else { Ok(String::new()) }
         }).collect();
         let valid_count = results.iter().filter(|r| r.is_ok()).count();
-        if valid_count == 0 {
-            return Ok(results);
-        }
+        if valid_count == 0 { return Ok(results); }
         if valid_count > 1 && self.max_batch_size > 1 && (self.vision_dynamic_batch || self.decoder_dynamic_batch) {
             recognize_batch_dynamic(self, crops, &mut results)?;
             return Ok(results);

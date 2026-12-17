@@ -72,7 +72,7 @@ pub fn apply_typeset_to_page(db: &DbManager, page_id: &str, override_manual: boo
                     "vertical" => "vertical",
                     "horizontal" => "horizontal",
                     _ => {
-                        if lang_hint == "ko" || bw > bh * 1.15 {
+                        if matches!(lang_hint.as_str(), "ko" | "en") || bw > bh * 1.15 {
                             "horizontal"
                         } else {
                             "vertical"

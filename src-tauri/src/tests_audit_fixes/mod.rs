@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 
 mod local_translation_fix;
+mod dnt_postcheck;
+mod chapter_batch;
 mod g1_brush;
 mod g2_detector;
 mod g2_detector_input;
@@ -34,6 +36,7 @@ mod g19_bookshelf_state;
 mod pipeline_support;
 mod webtoon_split;
 mod circuit_breaker_and_ram_guard;
+mod truncation_recovery;
 
 /// 把进程级全局日志目录切到临时目录，结束时恢复；调用方须持有 `crate::tests::LOG_TEST_LOCK`
 struct LogDirGuard {

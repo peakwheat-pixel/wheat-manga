@@ -115,3 +115,78 @@ pub(crate) async fn send_chat_with_retry(
         attempt += 1;
     }
 }
+
+const PENALTY_KEYS: &[&str] = &["repetition_penalty", "frequency_penalty", "presence_penalty"];
+
+fn is_bad_request(status: StatusCode) -> bool {
+    matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+fn strip_keys(body: &serde_json::Value, keys: &[&str]) -> Option<serde_json::Value> {
+    let obj = body.as_object()?;
+    if !keys.iter().any(|k| obj.contains_key(*k)) {
+        return None;
+    }
+    let mut cloned = body.clone();
+    if let Some(m) = cloned.as_object_mut() {
+        for k in keys {
+            m.remove(*k);
+        }
+    }
+    Some(cloned)
+}
+
+fn replace_max_tokens_key(body: &serde_json::Value) -> Option<serde_json::Value> {
+    let val = body.get("max_tokens")?.clone();
+    let mut cloned = body.clone();
+    if let Some(m) = cloned.as_object_mut() {
+        m.remove("max_tokens");
+        m.insert("max_completion_tokens".into(), val);
+    }
+    Some(cloned)
+}
+
+fn mentions_max_tokens(raw_body: &str) -> bool {
+    let lower = raw_body.to_ascii_lowercase();
+    lower.contains("max_tokens") || lower.contains("max_completion_tokens")
+}
+
+/// 在保留核心载荷的前提下，对新增可选参数（惩罚参数、max_tokens）做 400/422 正交兼容回退，
+/// 避免误把参数不兼容判定为不支持 response_format 或 reasoning_effort。
+pub(crate) async fn send_with_optional_param_fallback(
+    client: &Client,
+    endpoint: &str,
+    cfg: &LlmEndpointConfig,
+    body: &serde_json::Value,
+    secrets: &[&str],
+) -> AppResult<(StatusCode, String, serde_json::Value)> {
+    let mut effective = body.clone();
+    let mut res = send_chat_with_retry(client, endpoint, cfg, &effective, secrets).await?;
+    if !is_bad_request(res.0) {
+        return Ok((res.0, res.1, effective));
+    }
+    if let Some(stripped) = strip_keys(&effective, PENALTY_KEYS) {
+        crate::logging::log_info("translate", "param_fallback", "接口拒绝重复惩罚参数，剥离后重试");
+        effective = stripped;
+        res = send_chat_with_retry(client, endpoint, cfg, &effective, secrets).await?;
+        if !is_bad_request(res.0) {
+            return Ok((res.0, res.1, effective));
+        }
+    }
+    if mentions_max_tokens(&res.1) {
+        if let Some(swapped) = replace_max_tokens_key(&effective) {
+            crate::logging::log_info("translate", "param_fallback", "接口不接受 max_tokens，改用 max_completion_tokens 重试");
+            res = send_chat_with_retry(client, endpoint, cfg, &swapped, secrets).await?;
+            if !is_bad_request(res.0) {
+                return Ok((res.0, res.1, swapped));
+            }
+            effective = swapped;
+        }
+        if let Some(no_cap) = strip_keys(&effective, &["max_tokens", "max_completion_tokens"]) {
+            crate::logging::log_info("translate", "param_fallback", "接口拒绝输出长度限制字段，剥离后重试");
+            effective = no_cap;
+            res = send_chat_with_retry(client, endpoint, cfg, &effective, secrets).await?;
+        }
+    }
+    Ok((res.0, res.1, effective))
+}

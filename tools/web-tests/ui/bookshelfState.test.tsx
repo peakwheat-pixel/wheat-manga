@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { BookCard } from '@/components/bookshelf/BookCard';
 import { BookDetailModal } from '@/components/bookshelf/BookDetailModal';
 import { BookshelfPage } from '@/pages/BookshelfPage';
 import { trackReadingSave } from '@/lib/readingSaves';
@@ -101,4 +102,56 @@ it.each(['重排', '删除'])('章节%s等待在途阅读进度保存', async (a
     await act(async () => { finish(); });
     await waitFor(() => expect(api.deleteChapter).toHaveBeenCalledWith('chapter-0'));
   }
+});
+
+it('紧凑书架卡片正确折叠多余标签、避免大页数未完成虚报 100% 并透传操作', () => {
+  const onOpenWorkbench = vi.fn();
+  const onOpenReader = vi.fn();
+  const onOpenDetail = vi.fn();
+  const onEditBook = vi.fn();
+  const onRequestDelete = vi.fn();
+  const bigBook: BookSummary = {
+    ...book('big', 'Original Manga Title'),
+    chinese_title: '超长中文译名测试书目',
+    page_count: 10000,
+    done_count: 9999,
+    chapter_count: 72,
+    failed_count: 3,
+    tags: ['日漫', '精修', '全彩', '连载中', '收藏'].map((name, i) => ({
+      id: `t${i}`,
+      name,
+      color: '#1d4ed8',
+      created_at: '',
+    })),
+  };
+  render(
+    <BookCard
+      book={bigBook}
+      index={0}
+      batchMode={false}
+      checked={false}
+      onToggleChecked={() => {}}
+      onOpenDetail={onOpenDetail}
+      onOpenWorkbench={onOpenWorkbench}
+      onOpenReader={onOpenReader}
+      onEditBook={onEditBook}
+      onRequestDelete={onRequestDelete}
+    />,
+  );
+  expect(screen.getByText('已译 9999/10000')).toBeTruthy();
+  expect(screen.getByText('99%')).toBeTruthy();
+  expect(screen.getByText('失败 3')).toBeTruthy();
+  expect(screen.getByTitle('点击查看书籍详情与章节（失败 3 页）')).toBeTruthy();
+  expect(screen.getByText('+2')).toBeTruthy();
+  expect(screen.queryByText('连载中')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '工作台' }));
+  fireEvent.click(screen.getByRole('button', { name: '阅读' }));
+  fireEvent.click(screen.getByRole('button', { name: '详情与章节' }));
+  fireEvent.click(screen.getByRole('button', { name: '编辑信息' }));
+  fireEvent.click(screen.getByRole('button', { name: '从书架移除' }));
+  expect(onOpenWorkbench).toHaveBeenCalledWith('big');
+  expect(onOpenReader).toHaveBeenCalledWith('big');
+  expect(onOpenDetail).toHaveBeenCalledWith(bigBook);
+  expect(onEditBook).toHaveBeenCalledWith(bigBook);
+  expect(onRequestDelete).toHaveBeenCalledWith(bigBook);
 });

@@ -92,6 +92,7 @@ export function ImportMenu({
               <option value="auto">语言：自动</option>
               <option value="ja">日语</option>
               <option value="ko">韩语</option>
+              <option value="en">英语</option>
             </Select>
             <Select
               className="h-8 text-xs"

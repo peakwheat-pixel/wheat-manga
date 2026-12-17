@@ -152,7 +152,7 @@ pub(crate) async fn run(
                                             || r.translated_text.contains("【待人工校对】"))))
                                     && !terms
                                         .iter()
-                                        .any(|g| g.is_do_not_translate && g.source_term.trim() == r.source_text.trim())
+                                        .any(|g| g.is_do_not_translate && crate::ai::translate::term_eq_ci(&g.source_term, &r.source_text))
                             }
                             Task::Retry => translation_job::pending(r) && !r.translated_text.trim().is_empty(),
                             _ => !r.translated_text.trim().is_empty() && !r.translated_text.contains("【待人工校对】"),

@@ -125,38 +125,74 @@ pub fn mask_to_polygon_sized(
     Some(left_pts)
 }
 
+#[derive(Clone, Copy)]
+struct TotalF32(f32);
+
+impl PartialEq for TotalF32 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+impl Eq for TotalF32 {}
+impl PartialOrd for TotalF32 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for TotalF32 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+fn safe_row_bucket(y: f32, scale: f32) -> i32 {
+    if y.is_finite() {
+        (y * scale).round().clamp(i32::MIN as f32, i32::MAX as f32) as i32
+    } else if y.is_sign_negative() {
+        i32::MIN
+    } else {
+        i32::MAX
+    }
+}
+
 /// 利用分镜框 panel_index 对检测区域做阅读顺序排序（无分镜气泡按 y 锚点归位，不甩到页尾）
+/// 使用单元素全序键（sort_by_key），严格满足全序性，避免比较器成环触发 Rust 排序 panic
 pub fn sort_regions_reading_order(regions: &mut [DetectedRegion], rtl: bool) {
     let mut panel_top_y = std::collections::HashMap::<u32, f32>::new();
+    let mut panel_anchor_x = std::collections::HashMap::<u32, f32>::new();
     for r in regions.iter() {
         if let Some(p) = r.panel_index {
             panel_top_y
                 .entry(p)
-                .and_modify(|y| *y = y.min(r.bbox[1]))
+                .and_modify(|y| if r.bbox[1].total_cmp(y).is_lt() { *y = r.bbox[1]; })
                 .or_insert(r.bbox[1]);
+            panel_anchor_x
+                .entry(p)
+                .and_modify(|x| {
+                    let take = if rtl { r.bbox[0].total_cmp(x).is_gt() } else { r.bbox[0].total_cmp(x).is_lt() };
+                    if take { *x = r.bbox[0]; }
+                })
+                .or_insert(r.bbox[0]);
         }
     }
-    let anchor = |r: &DetectedRegion| {
-        r.panel_index
-            .and_then(|p| panel_top_y.get(&p).copied())
-            .unwrap_or(r.bbox[1])
-    };
     let row_scale = if rtl { 12.0 } else { 24.0 };
-    regions.sort_by(|a, b| {
-        if a.panel_index.is_some() && a.panel_index == b.panel_index {
-            return ((a.bbox[1] * row_scale).round() as i32)
-                .cmp(&((b.bbox[1] * row_scale).round() as i32))
-                .then_with(|| if rtl { b.bbox[0].total_cmp(&a.bbox[0]) } else { a.bbox[0].total_cmp(&b.bbox[0]) });
-        }
-        let ay = anchor(a);
-        let by = anchor(b);
-        ((ay * 24.0).round() as i32)
-            .cmp(&((by * 24.0).round() as i32))
-            .then_with(|| match (a.panel_index, b.panel_index) {
-                (Some(pa), Some(pb)) => pa.cmp(&pb),
-                _ => ay.total_cmp(&by),
-            })
-            .then_with(|| if rtl { b.bbox[0].total_cmp(&a.bbox[0]) } else { a.bbox[0].total_cmp(&b.bbox[0]) })
+    let x_key = |x: f32| TotalF32(if rtl { -x } else { x });
+    regions.sort_by_key(|r| {
+        let ay = r.panel_index.and_then(|p| panel_top_y.get(&p).copied()).unwrap_or(r.bbox[1]);
+        let ax = r.panel_index.and_then(|p| panel_anchor_x.get(&p).copied()).unwrap_or(r.bbox[0]);
+        let group_id = match r.panel_index {
+            Some(p) => (0_u8, p),
+            None => (1_u8, 0),
+        };
+        (
+            safe_row_bucket(ay, 24.0),
+            x_key(ax),
+            TotalF32(ay),
+            group_id,
+            safe_row_bucket(r.bbox[1], row_scale),
+            x_key(r.bbox[0]),
+            TotalF32(r.bbox[1]),
+        )
     });
 }
 
@@ -208,5 +244,47 @@ mod tests {
         sort_regions_reading_order(&mut items, false);
         let ys: Vec<(Option<u32>, i32)> = items.iter().map(|r| (r.panel_index, (r.bbox[1] * 100.0) as i32)).collect();
         assert_eq!(ys, vec![(None, 16), (Some(0), 46), (Some(0), 56), (None, 95)]);
+    }
+
+    #[test]
+    fn mixed_panel_and_unpaneled_regions_keep_total_order_without_panic() {
+        // 回归：旧比较器在同分镜两框 + 同 y 无分镜框（反例 1）以及同行桶双分镜 + 无分镜（反例 2）会成环 panic
+        let base = vec![
+            reg(Some(0), 0.80, 0.10), reg(Some(0), 0.20, 0.30), reg(None, 0.50, 0.10),
+            reg(Some(1), 0.70, 0.21), reg(Some(2), 0.30, 0.19), reg(None, 0.50, 0.20),
+            reg(Some(1), 0.15, 0.45), reg(Some(2), 0.85, 0.42), reg(None, 0.40, 0.205),
+            reg(Some(3), 0.60, 0.60), reg(Some(3), 0.10, 0.75), reg(None, 0.35, 0.60),
+            reg(Some(0), 0.55, 0.12), reg(None, 0.50, 0.10), reg(None, f32::NAN, 0.50),
+        ];
+        for rtl in [false, true] {
+            let mut items = base.clone();
+            // 扩充到 30+ 项同时覆盖 smallsort 与 driftsort 分支
+            items.extend(base.iter().cloned());
+            sort_regions_reading_order(&mut items, rtl);
+            // 同一分镜内的气泡必须保持连续，不被无分镜气泡切开
+            let mut seen = std::collections::HashSet::new();
+            let mut prev_panel: Option<u32> = None;
+            for r in &items {
+                if r.panel_index != prev_panel {
+                    if let Some(p) = r.panel_index {
+                        assert!(seen.insert(p), "分镜 {p} 被拆散 (rtl={rtl})");
+                    }
+                    prev_panel = r.panel_index;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rtl_same_row_panels_order_right_to_left() {
+        let mut items = vec![
+            reg(Some(1), 0.10, 0.10),
+            reg(Some(0), 0.70, 0.10),
+            reg(Some(0), 0.60, 0.25),
+            reg(None, 0.45, 0.10),
+        ];
+        sort_regions_reading_order(&mut items, true);
+        let panels: Vec<Option<u32>> = items.iter().map(|r| r.panel_index).collect();
+        assert_eq!(panels, vec![Some(0), Some(0), None, Some(1)]);
     }
 }

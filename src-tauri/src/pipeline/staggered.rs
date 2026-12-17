@@ -15,14 +15,13 @@ use crate::db::models::PageItem;
 use crate::db::models_pipeline::{PipelineProgressEvent, PipelineRunSummary};
 use crate::db::{repo_books, repo_glossary, DbManager};
 use crate::error::{AppError, AppResult};
-use crate::pipeline::cancel_scope;
 use crate::pipeline::circuit_breaker::finish_stage_and_message;
 use crate::pipeline::orchestrator::{
     resolve_active_models, resolve_detector_conf_threshold, resolve_inpaint_strategy,
     resolve_llm_config, resolve_mask_dilate_offset, select_target_pages, BookPipelineParams,
 };
-use crate::pipeline::page_runner::{OnlyBranch, PageRunConfig, TranslationSource};
-use crate::pipeline::step_progress::run_page_streaming;
+use crate::pipeline::page_runner::{PageRunConfig, TranslationSource};
+use crate::pipeline::staggered_visual::run_visual_phases;
 use crate::pipeline::translate_batch::{resolve_translation_concurrency, run_translate_queue};
 
 fn resolved_loopback_target(translation: TranslationSource<'_>) -> Option<(String, Option<String>)> {
@@ -35,14 +34,6 @@ fn resolved_loopback_target(translation: TranslationSource<'_>) -> Option<(Strin
     let origin = Url::parse(llm.base_url.trim()).ok()?.origin().ascii_serialization();
     let model = (!llm.model.trim().is_empty()).then(|| llm.model.trim().to_string());
     Some((origin, model))
-}
-
-/// 错峰两个阶段的逐页进度事件（stage 为 visual / translate）
-fn stage_event(book_id: &str, page: &PageItem, stage: &str, message: String, page_index: usize, total_pages: usize) -> PipelineProgressEvent {
-    PipelineProgressEvent {
-        book_id: book_id.to_string(), page_id: Some(page.id.clone()), page_index, total_pages,
-        stage: stage.to_string(), message, mode: Some("staggered".to_string()), ..Default::default()
-    }
 }
 
 pub(crate) async fn run_staggered_book_pages(
@@ -123,7 +114,7 @@ where
     };
 
     let total_pages = pages.len();
-    let (mut succeeded, mut failed, mut skipped, mut canceled) = (0usize, 0usize, pre_skipped, false);
+    let (mut succeeded, mut failed, mut skipped) = (0usize, 0usize, pre_skipped);
     let incremental = params.only_page_id.is_none()
         && params.page_indices.is_none_or(|v| v.is_empty())
         && !params.retry_failed_only;
@@ -136,7 +127,7 @@ where
     };
     let is_translate_resume = |p: &PageItem| {
         !p.clean_file_missing
-            && p.inpaint_status == "done"
+            && matches!(p.inpaint_status.as_str(), "done" | "skipped")
             && p.translate_status != "done"
             && matches!(p.status.as_str(), "inpainted" | "failed")
             && !matches!(p.error_stage.as_deref(), Some("detect" | "ocr"))
@@ -159,41 +150,25 @@ where
         }
     }
 
-    // Step 1：批量视觉与擦除（仅处理未锁页面；仅缺译文的断点续跑页直接进 Step 3，done && clean_file_missing 仅补擦不入翻）
-    let mut translate_queue: Vec<PageItem> = Vec::new();
-    let mut ran_any_visual = false;
-    for (idx, page) in pages.iter().enumerate() {
-        if cancel_flag.load(Ordering::Relaxed) {
-            canceled = true;
-            break;
-        }
-        if page.page_locked {
-            skipped += 1;
-            continue;
-        }
-        if is_translate_resume(page) {
-            translate_queue.push(page.clone());
-            continue;
-        }
-        emit(stage_event(params.book_id, page, "visual", format!("错峰 1/2 · 视觉与擦除 第 {}/{} 页（第 {} 页）", idx + 1, total_pages, page.page_index + 1), idx + 1, total_pages));
-        ran_any_visual = true;
-        let inpaint_only = is_inpaint_only(page);
-        let branch = if inpaint_only { OnlyBranch::Inpaint } else { OnlyBranch::VisualOnly };
-        let visual_cfg = PageRunConfig { only_branch: Some(branch), ..cfg };
-        let run_page = cancel_scope::with_cancel_flag(Some(cancel_flag.clone()), run_page_streaming(db, page, &[], &visual_cfg, params.book_id, idx + 1, total_pages, &mut emit));
-        match run_page.await {
-            Ok(_) => {
-                if inpaint_only { succeeded += 1; } else { translate_queue.push(page.clone()); }
-            }
-            Err(e) => {
-                // 用户点了停止：这一页是在阶段边界或在途翻译请求上被中断的，不算失败
-                if cancel_flag.load(Ordering::Relaxed) { canceled = true; break; }
-                crate::logging::log_error("staggered", "visual", &e.to_string(),
-                    serde_json::json!({ "book_id": params.book_id, "page_id": page.id, "page_index": page.page_index + 1 }));
-                failed += 1;
-            }
-        }
-    }
+    // Step 1：整卷分阶段视觉与擦除（1A 全卷检测 → 1B 跨页大 Batch OCR → 1C 局部 ROI 擦除，每模型仅加载 1 次）
+    let vis_out = run_visual_phases(
+        db,
+        &pages,
+        &cfg,
+        params.book_id,
+        incremental,
+        cancel_flag,
+        is_inpaint_only,
+        is_translate_resume,
+        &mut emit,
+    )
+    .await?;
+    let translate_queue = vis_out.translate_queue;
+    let ran_any_visual = vis_out.ran_any_visual;
+    succeeded += vis_out.succeeded;
+    failed += vis_out.failed;
+    skipped += vis_out.skipped;
+    let mut canceled = vis_out.canceled;
 
     if !canceled && cancel_flag.load(Ordering::Relaxed) { canceled = true; }
     let mut ran_any_translate = false;

@@ -109,7 +109,7 @@ pub async fn extract_book_glossary(
         return Err(AppError::Validation("本书暂无 OCR 原文，请先在工作台运行检测和文字识别。".into()));
     }
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": cfg.model,
         "temperature": 0.2,
         "messages": [
@@ -123,8 +123,25 @@ pub async fn extract_book_glossary(
             }
         ]
     });
+    if cfg.disable_thinking {
+        body["max_tokens"] = serde_json::json!(2048);
+    }
 
-    let raw = post_chat_completion_with_launcher(client, cfg, &body, Some(db)).await?;
+    let raw = match post_chat_completion_with_launcher(client, cfg, &body, Some(db)).await {
+        Ok(text) => text,
+        Err(AppError::OutputTruncated) => {
+            crate::logging::log_info("glossary", "trunc_retry", "术语提取输出被截断，启用防重复参数重试一次");
+            let mut retry = body.clone();
+            retry["temperature"] = serde_json::json!(0.45);
+            retry["frequency_penalty"] = serde_json::json!(0.35);
+            retry["presence_penalty"] = serde_json::json!(0.2);
+            if crate::ai::translate::is_local_loopback_endpoint(&cfg.base_url) {
+                retry["repetition_penalty"] = serde_json::json!(1.12);
+            }
+            post_chat_completion_with_launcher(client, cfg, &retry, Some(db)).await?
+        }
+        Err(e) => return Err(e),
+    };
     let no_think = strip_think_blocks(&raw);
     let parsed = parse_extracted_terms(strip_json_fence(&no_think))?;
 

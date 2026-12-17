@@ -194,8 +194,22 @@ export function usePipelineProgress() {
 
     const elapsed = startedAtRef.current ? Date.now() - startedAtRef.current : 0;
     const donePages = steps.find((s) => s.key === 'save')?.completed ?? current;
-    const displayCurrent = isEnd ? total : Math.max(donePages, current > 0 ? current - 1 : 0);
-    const percent = total > 0 ? Math.min(100, Math.round(((isEnd ? total : Math.max(donePages, current)) / total) * 100)) : 0;
+    let displayCurrent = isEnd ? total : Math.max(donePages, current > 0 ? current - 1 : 0);
+    let percent = total > 0 ? Math.min(100, Math.round(((isEnd ? total : Math.max(donePages, current)) / total) * 100)) : 0;
+    if (!isEnd && mode === 'staggered' && total > 0) {
+      const stepBy = (k: StepKey) => steps.find((s) => s.key === k);
+      const activeStep = steps.find((s) => s.key !== 'glossary' && s.inProgress > 0)
+        ?? (sk && sk !== 'glossary' ? stepBy(sk) : undefined);
+      if (activeStep) {
+        displayCurrent = Math.min(total, activeStep.completed + activeStep.failed);
+      }
+      const frac = (k: StepKey) => {
+        const s = stepBy(k);
+        return s ? Math.min(1, (s.completed + s.failed) / total) : 0;
+      };
+      const weighted = frac('detect') * 0.15 + frac('ocr') * 0.25 + frac('inpaint') * 0.25 + frac('translate') * 0.35;
+      percent = Math.min(99, Math.round(weighted * 100));
+    }
 
     const failureSummary: FailureReasonSummary[] = Array.from(failureReasonsRef.current.entries())
       .map(([message, count]) => ({ message, count }))

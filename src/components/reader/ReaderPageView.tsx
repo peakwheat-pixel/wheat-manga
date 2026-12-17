@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { ReaderPagedStage } from '@/components/reader/ReaderPagedStage';
 import { ReaderPageSurface } from '@/components/reader/ReaderPageSurface';
-import { getDoubleSpreadIndices } from '@/lib/readerLayout';
+import type { ReaderPrefs } from '@/lib/readerPrefs';
 import type { TypesetPolicy } from '@/lib/typesetPolicy';
 import type { FontItem, IssueMarkerItem, PageItem, ReadingStateItem, RegionItem } from '@/lib/types';
 
@@ -17,9 +18,11 @@ interface ReaderPageViewProps {
   typesetPolicy: TypesetPolicy;
   showTranslated: boolean;
   pinMode: boolean;
+  readerPrefs: ReaderPrefs;
   onEnsureRegions: (pageId: string) => void;
   onPinAt: (pageId: string, pageIndex: number, nx: number, ny: number) => void;
   onScrollMemory: (scrollY: number, currentPageIdx: number) => void;
+  onStepPage: (delta: number) => void;
 }
 
 const EMPTY_REGIONS: RegionItem[] = [];
@@ -35,7 +38,7 @@ const STRIP_SCROLL_KEYS = new Set([
 export function ReaderPageView(props: ReaderPageViewProps) {
   const {
     pages, pageIdx, state, coverSingle, jumpTarget, regionsMap, issues, fonts, typesetPolicy, showTranslated,
-    pinMode, onEnsureRegions, onPinAt, onScrollMemory,
+    pinMode, readerPrefs, onEnsureRegions, onPinAt, onScrollMemory, onStepPage,
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoredForBookRef = useRef<string | null>(null);
@@ -251,30 +254,23 @@ export function ReaderPageView(props: ReaderPageViewProps) {
     );
   }
 
-  const spreadIndices =
-    state.layout_mode === 'double' ? getDoubleSpreadIndices(pageIdx, pages.length, coverSingle) : [pageIdx];
-  const spreadPages = spreadIndices.map((idx) => pages[idx]).filter((p): p is PageItem => Boolean(p));
-  const ordered = spreadPages.length === 2 && state.read_direction === 'rtl' ? [spreadPages[1], spreadPages[0]] : spreadPages;
-
   return (
-    <div className="flex flex-1 overflow-auto rounded-xl bg-slate-950 p-4">
-      <div className={`m-auto flex shrink-0 items-center justify-center gap-3 ${ordered.length === 2 ? 'w-full max-w-6xl' : 'w-full max-w-2xl'}`}>
-        {ordered.map((p) => (
-          <ReaderPageSurface
-            key={p.id}
-            page={p}
-            regions={regionsMap[p.id] ?? EMPTY_REGIONS}
-            issues={issuesByPage.get(p.id) ?? EMPTY_ISSUES}
-            fonts={fonts}
-            typesetPolicy={typesetPolicy}
-            showTranslated={showTranslated}
-            pinMode={pinMode}
-            className={ordered.length === 2 ? 'w-1/2' : 'w-full'}
-            onVisible={onEnsureRegions}
-            onPinAt={onPinAt}
-          />
-        ))}
-      </div>
-    </div>
+    <ReaderPagedStage
+      pages={pages}
+      pageIdx={pageIdx}
+      state={state}
+      coverSingle={coverSingle}
+      regionsMap={regionsMap}
+      issuesByPage={issuesByPage}
+      fonts={fonts}
+      typesetPolicy={typesetPolicy}
+      showTranslated={showTranslated}
+      pinMode={pinMode}
+      mouseClickTurn={readerPrefs.mouseClickTurn}
+      mouseWheelTurn={readerPrefs.mouseWheelTurn}
+      onEnsureRegions={onEnsureRegions}
+      onPinAt={onPinAt}
+      onStepPage={onStepPage}
+    />
   );
 }

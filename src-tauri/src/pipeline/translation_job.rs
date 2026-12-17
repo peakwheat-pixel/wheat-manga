@@ -204,6 +204,7 @@ impl Job<'_> {
                     .await?;
                 }
             }
+            let mut halt_batches = false;
             if review && !drafts.is_empty() {
                 super::translation_stats::record(|s| s.review_pending += drafts.len());
                 let label = if self.cfg.mode.vision() {
@@ -220,8 +221,21 @@ impl Job<'_> {
                 );
                 let mut good = HashMap::new();
                 match Box::pin(request.round(Some(&drafts))).await {
-                    Ok(out) => { good = out.translations; result.review_error = out.review_error; },
-                    Err(e) => result.review_error = Some(e.to_string()),
+                    Ok(out) => {
+                        good = out.translations;
+                        if result.review_error.is_none() {
+                            result.review_error = out.review_error;
+                        }
+                    }
+                    Err(e) => {
+                        if cancel_scope::is_cancel_error(&e) {
+                            return Err(e);
+                        }
+                        halt_batches = super::circuit_breaker::is_service_level_failure(&e);
+                        if result.review_error.is_none() {
+                            result.review_error = Some(e.to_string());
+                        }
+                    }
                 }
                 good.retain(|_, s| !s.contains("【待人工校对】"));
                 let mut failed = HashMap::new();
@@ -257,7 +271,7 @@ impl Job<'_> {
                 lines,
             });
             result.translations.extend(drafts);
-            if result.review_error.is_some() {
+            if halt_batches {
                 break;
             }
         }

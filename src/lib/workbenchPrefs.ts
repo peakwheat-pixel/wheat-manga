@@ -1,4 +1,4 @@
-import type { PipelineMode, ProviderConfig } from './types.ts';
+import type { LanguageHint, PipelineMode, ProviderConfig } from './types.ts';
 
 export type WorkbenchCompareMode = 'single' | 'side_by_side' | 'top_bottom';
 
@@ -61,9 +61,11 @@ export function resolveModeForProviderChange(
   return currentMode;
 }
 
-/** Basalt 推荐方案对应的默认提示词模板 */
-export function recommendedTemplateForProvider(providerId: string): string | null {
+/** Basalt 推荐方案对应的默认提示词模板（区分韩漫与英文条漫） */
+export function recommendedTemplateForProvider(providerId: string, languageHint?: LanguageHint): string | null {
   if (providerId === 'basalt-plan3-gemma4-26b') return 'builtin-ja-casual';
-  if (providerId === 'basalt-plan1b-qwen4-heretic') return 'builtin-ko-webtoon';
+  if (providerId === 'basalt-plan1b-qwen4-heretic') {
+    return languageHint === 'en' ? 'builtin-en-webtoon' : 'builtin-ko-webtoon';
+  }
   return null;
 }

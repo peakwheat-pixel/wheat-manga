@@ -105,20 +105,13 @@ pub fn list_book_chapters(db: &DbManager, book_id: &str) -> AppResult<Vec<Chapte
              ORDER BY c.sort_order ASC, c.created_at ASC",
         )?;
         let rows = stmt.query_map(params![book_id], |r| {
+            let (title, source_type, source_path, page_count): (String, String, String, i64) = (r.get(2)?, r.get(4)?, r.get(5)?, r.get(6)?);
+            let subtitle = crate::media::chapter_parse::derive_chapter_subtitle(&title, &source_type, &source_path, page_count);
             Ok(ChapterSummary {
-                id: r.get(0)?,
-                book_id: r.get(1)?,
-                title: r.get(2)?,
-                sort_order: r.get(3)?,
-                source_type: r.get(4)?,
-                source_path: r.get(5)?,
-                page_count: r.get(6)?,
-                done_count: r.get(7)?,
-                failed_count: r.get(8)?,
-                awaiting_translation: r.get(12)?,
-                first_page_index: r.get(9)?,
-                created_at: r.get(10)?,
-                updated_at: r.get(11)?,
+                id: r.get(0)?, book_id: r.get(1)?, title, subtitle, sort_order: r.get(3)?,
+                source_type, source_path, page_count,
+                done_count: r.get(7)?, failed_count: r.get(8)?, awaiting_translation: r.get(12)?,
+                first_page_index: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?,
             })
         })?;
         let mut out = Vec::new();

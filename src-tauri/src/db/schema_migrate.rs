@@ -40,7 +40,7 @@ CREATE TABLE books_new (
   title              TEXT NOT NULL,
   source_type        TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images', 'collection', 'quick')),
   source_path        TEXT NOT NULL UNIQUE,
-  language_hint      TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko')),
+  language_hint      TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko', 'en')),
   page_count         INTEGER NOT NULL DEFAULT 0,
   cover_page_id      TEXT,
   sfx_policy         TEXT NOT NULL DEFAULT 'skip' CHECK (sfx_policy IN ('skip', 'translate')),
@@ -111,6 +111,7 @@ pub fn migrate_if_needed(conn: &Connection) -> AppResult<()> {
     let page_cols = table_cols(conn, "pages")?;
     let need_books = !books_sql.contains("'collection'")
         || !books_sql.contains("'quick'")
+        || !books_sql.contains("'en'")
         || !book_cols.contains("description")
         || !book_cols.contains("is_quick_workspace");
     let need_pages = !page_cols.contains("chapter_id");

@@ -111,6 +111,11 @@ fn shared_env() -> AppResult<&'static Environment> {
 
 /// 构建 ort v2 Session（--features cuda 下显式检测 CUDA EP 注册，失败时记录真实原因后再回退 CPU）
 pub fn build_ort_session(model_path: &Path, cuda_mem_limit_bytes: usize) -> AppResult<Session> {
+    Ok(build_ort_session_with_cuda_flag(model_path, cuda_mem_limit_bytes)?.0)
+}
+
+/// 同 `build_ort_session`，额外返回是否成功绑定了 CUDA EP（供上层按需启用 CUDA IoBinding）
+pub fn build_ort_session_with_cuda_flag(model_path: &Path, cuda_mem_limit_bytes: usize) -> AppResult<(Session, bool)> {
     let env = shared_env()?;
     let mut builder = Session::builder(env)
         .map_err(|e| AppError::Validation(format!("初始化 ORT SessionBuilder 失败: {e}")))?
@@ -120,10 +125,14 @@ pub fn build_ort_session(model_path: &Path, cuda_mem_limit_bytes: usize) -> AppR
     #[cfg(feature = "cuda")]
     {
         use ort::ep::{ArenaExtendStrategy, CUDA};
+        let use_tf32 = std::env::var("WHEAT_ORT_TF32")
+            .ok()
+            .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+            .unwrap_or(false);
         let cuda_ep = CUDA::default()
             .with_memory_limit(cuda_mem_limit_bytes)
             .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
-            .with_tf32(false)
+            .with_tf32(use_tf32)
             .build()
             .error_on_failure();
         match builder.clone().with_execution_providers([cuda_ep]) {
@@ -131,7 +140,7 @@ pub fn build_ort_session(model_path: &Path, cuda_mem_limit_bytes: usize) -> AppR
                 match b.commit_from_file(model_path) {
                     Ok(sess) => {
                         health().ort.insert(model_path.to_owned(), None);
-                        return Ok(sess);
+                        return Ok((sess, true));
                     }
                     Err(e) => {
                         let msg = format!("ORT CUDA Session 创建失败，回退 CPU: {e}");
@@ -150,7 +159,8 @@ pub fn build_ort_session(model_path: &Path, cuda_mem_limit_bytes: usize) -> AppR
     #[cfg(not(feature = "cuda"))]
     let _ = cuda_mem_limit_bytes;
 
-    builder
+    let sess = builder
         .commit_from_file(model_path)
-        .map_err(|e| AppError::Validation(format!("加载 ONNX 模型失败 ({}): {e}", model_path.display())))
+        .map_err(|e| AppError::Validation(format!("加载 ONNX 模型失败 ({}): {e}", model_path.display())))?;
+    Ok((sess, false))
 }

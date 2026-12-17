@@ -5,17 +5,14 @@ use std::time::Instant;
 use crate::ai::color::analyze_region_style;
 use crate::ai::traits::ImageBuffer;
 use crate::db::models_pipeline::RegionItem;
-use crate::db::repo_regions::{
-    batch_update_region_ocr_color, mark_page_failed, mark_partial_ocr_failure,
-    replace_unlocked_regions, update_page_mid_status, DetectedRegionInsert,
-};
+use crate::db::repo_pipeline_commits::{commit_detect_stage, commit_ocr_color_stage};
+use crate::db::repo_regions::{mark_page_failed, mark_partial_ocr_failure, DetectedRegionInsert};
 use crate::db::DbManager;
 use super::retry;
 use super::step_progress::{elapsed_ms_since, report_step};
 use crate::error::{AppError, AppResult};
 use crate::pipeline::mask_utils::crop_region_rgb;
 use crate::pipeline::page_runner::PageRunConfig;
-use crate::pipeline::region_ops::match_rle_to_saved_regions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnlyBranch {
@@ -123,23 +120,15 @@ pub(crate) async fn run_detect_only(
         bbox_x: d.bbox[0] as f64, bbox_y: d.bbox[1] as f64, bbox_w: d.bbox[2] as f64, bbox_h: d.bbox[3] as f64,
         polygon_json: d.polygon.clone().and_then(|p| serde_json::to_string(&p).ok()),
         in_bubble: d.in_bubble, is_sfx: d.is_sfx,
-        writing_mode: if cfg.book.language_hint == "ko" || d.bbox[2] > d.bbox[3] * 1.15 { "horizontal" } else { "vertical" }.into(),
+        writing_mode: if matches!(cfg.book.language_hint.as_str(), "ko" | "en") || d.bbox[2] > d.bbox[3] * 1.15 { "horizontal" } else { "vertical" }.into(),
     }).collect();
 
-    let saved_regions = tokio::task::spawn_blocking({
+    let (saved_regions, rle_map) = tokio::task::spawn_blocking({
         let (db_c, pid) = (db.clone(), page_id.to_string());
-        move || replace_unlocked_regions(&db_c, pid, inserts)
-    }).await.map_err(|e| AppError::Channel(e.to_string()))??;
-
-    let rle_map = match_rle_to_saved_regions(&detected, &saved_regions);
-    retry::save_mask_rles(db, &rle_map).await?;
-    tokio::task::spawn_blocking({
-        let (db_c, pid) = (db.clone(), page_id.to_string());
-        move || update_page_mid_status(&db_c, pid, "detected".into())
-    }).await.map_err(|e| AppError::Channel(e.to_string()))??;
-
-    let ids = saved_regions.iter().filter(|r| !r.inpaint_locked && !(sfx_skip && r.is_sfx)).map(|r| r.id.clone()).collect();
-    retry::set_flags(db, ids, &["inpaint_pending"], true).await?;
+        move || commit_detect_stage(&db_c, pid, &detected, inserts, sfx_skip)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))??;
     report_step("detect", "done", Some(elapsed_ms_since(det_started)), Some(page_id), "文字检测完成");
     Ok((saved_regions, rle_map))
 }
@@ -233,27 +222,30 @@ pub(crate) async fn run_ocr_stage(
             let e = AppError::Validation("OCR 引擎未能识别出任何有效文本（可能显存不足或模型异常）".to_string());
             return Err(fail_stage(db, page_id, "ocr", e, preserve_inpaint_status).await);
         }
-        tokio::task::spawn_blocking({
-            let db_c = db.clone();
-            move || batch_update_region_ocr_color(&db_c, updates)
+        let failed_vec: Vec<String> = ocr_failed_ids.iter().cloned().collect();
+        let regions = tokio::task::spawn_blocking({
+            let (db_c, pid) = (db.clone(), page_id.to_string());
+            move || commit_ocr_color_stage(&db_c, pid, updates, failed_vec, preserve_inpaint_status)
         }).await.map_err(|e| AppError::Channel(e.to_string()))??;
         report_step("color", "done", Some(elapsed_ms_since(color_started)), Some(page_id), "颜色分析完成");
+        ocr_failed_ids.extend(retry::marked(&regions, "ocr_failed"));
+        return Ok(DetectOcrOutput {
+            regions,
+            rle_map,
+            ocr_failed_ids,
+            ocr_error_msg,
+        });
     } else {
         report_step("ocr", "skipped", Some(0), Some(page_id), "无待识别气泡");
         report_step("color", "skipped", Some(0), Some(page_id), "无待分析气泡");
     }
 
-    if !preserve_inpaint_status {
-        tokio::task::spawn_blocking({
-            let db_c = db.clone();
-            let pid = page_id.to_string();
-            move || update_page_mid_status(&db_c, pid, "ocr_done".into())
-        })
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))??;
-    }
-
-    let regions = retry::load(db, page_id).await?;
+    let regions = tokio::task::spawn_blocking({
+        let (db_c, pid) = (db.clone(), page_id.to_string());
+        move || commit_ocr_color_stage(&db_c, pid, Vec::new(), Vec::new(), preserve_inpaint_status)
+    })
+    .await
+    .map_err(|e| AppError::Channel(e.to_string()))??;
     ocr_failed_ids.extend(retry::marked(&regions, "ocr_failed"));
     Ok(DetectOcrOutput {
         regions,

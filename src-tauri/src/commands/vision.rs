@@ -113,10 +113,13 @@ pub(crate) async fn run_vision_test(
     }
     let client = endpoint::client_for_url(&url)?;
     let (image, answer) = challenge()?;
-    let body = serde_json::json!({"model":model,"temperature":0,"messages":[{"role":"user","content":[
+    let mut body = serde_json::json!({"model":model,"temperature":0,"messages":[{"role":"user","content":[
         {"type":"text","text":"图片从左到右分成六个等宽色块，相邻颜色可能相同。以 R 红 G 绿 B 蓝 Y 黄表示各块颜色，只返回六个连续字母。"},
         {"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{image}")}}
     ]}]});
+    if cfg.disable_thinking {
+        body["max_tokens"] = serde_json::json!(128);
+    }
     let cancel = async {
         while !state.pipeline_cancel.load(Ordering::Relaxed) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

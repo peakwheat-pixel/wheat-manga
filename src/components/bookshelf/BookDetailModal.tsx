@@ -1,5 +1,6 @@
 import { TitleButton } from './TitleButton';
 import { SplitFolderButton } from './SplitFolderButton';
+import { ChapterBatchTools } from './ChapterBatchTools';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
@@ -208,11 +209,14 @@ export function BookDetailModal({
         </div>
 
         <div className="space-y-2.5 border-t border-[var(--border)] pt-4">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-[var(--ink)]">章节列表（支持混源导入与拖拽落入窗口追加）</span>
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => setAdding((v) => !v)}>
-              <Plus className="h-3.5 w-3.5" />添加新章节
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-[var(--ink)]">章节列表（支持混源导入、批量扫多话与拖拽追加）</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <ChapterBatchTools {...{ book, chapters, busy, loadChapters, onRefreshBooks, onNotify }} />
+              <Button size="sm" variant="primary" disabled={busy} onClick={() => setAdding((v) => !v)}>
+                <Plus className="h-3.5 w-3.5" />添加单章
+              </Button>
+            </div>
           </div>
 
           {adding && (
@@ -245,7 +249,10 @@ export function BookDetailModal({
                     ) : (
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="shrink-0 font-mono text-[var(--ink-muted)]">#{idx + 1}</span>
-                        <span className="min-w-0 flex-1 basis-24 truncate font-semibold text-[var(--ink)]" title={ch.title}>{ch.title}</span>
+                        <div className="flex min-w-0 flex-1 basis-24 items-baseline gap-2">
+                          <span className="shrink-0 font-semibold text-[var(--ink)]" title={ch.title}>{ch.title}</span>
+                          {ch.subtitle && <span className="min-w-0 truncate text-[11px] font-normal text-[var(--ink-muted)]" title={ch.subtitle}>{ch.subtitle}</span>}
+                        </div>
                         <Badge className="shrink-0 whitespace-nowrap" tone="neutral">{ch.source_type}</Badge>
                         <Badge className="shrink-0 whitespace-nowrap" tone="accent">{ch.page_count} 页</Badge>
                         <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-muted)]">完成 {ch.done_count}/{ch.page_count}</span>
@@ -275,20 +282,11 @@ export function BookDetailModal({
       </div>
       {orderOpen && (
         <ArchiveOrderDialog key={book.id} bookId={book.id} onClose={() => setOrderOpen(false)}
-          onApplied={async (moved) => {
-            await loadChapters(book.id);
-            onNotify('info', `已修正 ${moved} 页的顺序`);
-          }} />
+          onApplied={async (moved) => { await loadChapters(book.id); onNotify('info', `已修正 ${moved} 页的顺序`); }} />
       )}
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title="删除章节"
+      <ConfirmDialog open={pendingDelete !== null} title="删除章节" confirmLabel="删除" destructive
         description={pendingDelete ? `将删除章节「${pendingDelete.title}」共 ${pendingDelete.page_count} 页的译文、排版与擦除底图，磁盘原文件不受影响，此操作不可撤销。` : ''}
-        confirmLabel="删除"
-        destructive
-        onConfirm={() => void handleDeleteChapter()}
-        onCancel={() => setPendingDelete(null)}
-      />
+        onConfirm={() => void handleDeleteChapter()} onCancel={() => setPendingDelete(null)} />
     </dialog>
   );
 }

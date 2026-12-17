@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS books (
   title              TEXT NOT NULL,
   source_type        TEXT NOT NULL CHECK (source_type IN ('folder', 'zip', 'cbz', 'pdf', 'images', 'collection', 'quick')),
   source_path        TEXT NOT NULL UNIQUE,
-  language_hint      TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko')),
+  language_hint      TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto', 'ja', 'ko', 'en')),
   page_count         INTEGER NOT NULL DEFAULT 0,
   cover_page_id      TEXT,
   sfx_policy         TEXT NOT NULL DEFAULT 'skip' CHECK (sfx_policy IN ('skip', 'translate')),
@@ -166,7 +166,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 "#;
 
-pub(crate) const MATURE_TEMPLATE_ID: &str = "builtin-mature";
+pub(crate) use super::builtin_templates::{
+    BUILTIN_TEMPLATES, MATURE_TEMPLATE_ID, OPTIONAL_LEGACY_BUILTIN_IDS,
+};
 
 /// 初始化建表与幂等内置数据（Prompt 模板和默认非敏感设置）
 pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
@@ -174,38 +176,7 @@ pub fn init_schema_and_seeds(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA_SQL)?;
     let now = Utc::now().to_rfc3339();
 
-    let builtins = [
-        (
-            "builtin-ja-casual",
-            "日漫自然口语",
-            "ja_casual",
-            "你是资深日本漫画汉化翻译，擅长保留角色语气、口癖与对话节奏，输出地道自然的简体中文。",
-            "请结合术语表与前后页上下文翻译以下气泡文本，保持人称一致，不添加多余解释。",
-        ),
-        (
-            "builtin-ko-webtoon",
-            "韩漫现代条漫",
-            "ko_webtoon",
-            "你是资深韩国条漫翻译，熟悉现代都市、奇幻与动作题材网漫语境，译文紧凑口语化且适配竖/横排阅读。",
-            "请结合术语表翻译以下韩漫对白与旁白，优先使用简洁有力的中文短句。",
-        ),
-        (
-            "builtin-literal",
-            "直译校对",
-            "literal",
-            "你是严谨的漫画校对译者，忠实还原原文语义、敬语层级与专有名词，便于后续精修润色。",
-            "请逐句准确直译以下内容，保留原文重点信息并严格遵守禁翻表。",
-        ),
-        (
-            MATURE_TEMPLATE_ID,
-            "成人题材（18+）",
-            "custom",
-            "你是面向成年读者的漫画译者。译成自然的简体中文，准确保留成熟题材的语境、角色关系和语气。不补写原文没有的细节。",
-            "逐条翻译允许处理的气泡，遵守术语表。遇到无法处理的个别气泡，能中性概述时使用中性概述，否则标注【待人工校对】。保留对应序号，其他气泡照常翻译。",
-        ),
-    ];
-
-    for (id, name, category, sys_p, user_p) in builtins {
+    for (id, name, category, sys_p, user_p) in BUILTIN_TEMPLATES {
         conn.execute(
             "INSERT OR IGNORE INTO prompt_templates (id, name, category, system_prompt, user_prompt, is_builtin, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",

@@ -167,7 +167,7 @@ pub fn analyze_region_style(page: &ImageBuffer, bbox: [f32; 4], lang_hint: &str)
         None
     };
 
-    let writing_mode = if lang_hint == "ko" || (bw as f32 > bh as f32 * 1.15) {
+    let writing_mode = if matches!(lang_hint, "ko" | "en") || (bw as f32 > bh as f32 * 1.15) {
         "horizontal"
     } else {
         "vertical"

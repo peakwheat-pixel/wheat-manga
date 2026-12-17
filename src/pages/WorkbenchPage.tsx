@@ -167,7 +167,7 @@ export function WorkbenchPage({
         onMergeSelected={() => void st.handleMergeSelected()} onTogglePageLock={() => void st.handleTogglePageLock()}
         onPrevPage={() => st.stepPage(-1)} onNextPage={() => st.stepPage(1)}
         onPrevRegion={() => void st.stepRegion(-1)} onNextRegion={() => void st.stepRegion(1)}
-        onOpenShortcuts={() => setShortcutsOpen(true)} onTemplateChange={st.setTemplateId} onProviderChange={st.handleProviderChange} onApplyBasaltPlan={st.applyBasaltPlanPreset}
+        onOpenShortcuts={() => setShortcutsOpen(true)} onTemplateChange={st.setTemplateId} onProviderChange={st.handleProviderChange} onApplyBasaltPlan={(id, tpl) => void st.applyBasaltPlanPreset(id, activeBook.language_hint, tpl)}
         onPipelineModeChange={st.setPipelineMode} onPageRangeChange={st.setPageRangeText}
         onRunBook={() => {
           if (parsedRange.error) { onNotify('error', parsedRange.error); return; }

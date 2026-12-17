@@ -12,7 +12,7 @@ import {
   resolveModeForProviderChange,
   type WorkbenchCompareMode,
 } from '@/lib/workbenchPrefs';
-import type { FontItem, PipelineMode, PromptTemplateItem, ProviderConfig, WorkbenchToolMode } from '@/lib/types';
+import type { FontItem, LanguageHint, PipelineMode, PromptTemplateItem, ProviderConfig, WorkbenchToolMode } from '@/lib/types';
 
 /** 工作台静态配置加载、Basalt 自动切错峰模式、设置联动与全局画布偏好记忆 */
 export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: string) => void) {
@@ -124,7 +124,7 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
     setPipelineMode(cur => resolveModeForProviderChange(cur, id, providers));
   });
 
-  const applyBasaltPlanPreset = async (id: string) => {
+  const applyBasaltPlanPreset = async (id: string, languageHint?: LanguageHint, templateOverride?: string) => {
     setSavingMode(true);
     try {
       if (providerId !== id) {
@@ -132,7 +132,7 @@ export function useWorkbenchConfig(onNotify: (kind: 'info' | 'error', text: stri
         setProviderId(id);
       }
       setPipelineMode(cur => resolveModeForProviderChange(cur, id, providers));
-      const recTpl = recommendedTemplateForProvider(id);
+      const recTpl = templateOverride ?? recommendedTemplateForProvider(id, languageHint);
       if (recTpl && templates.some((t) => t.id === recTpl) && templateId !== recTpl) {
         await savePreference('translation.active_template_id', recTpl);
         setTemplateId(recTpl);

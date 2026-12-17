@@ -98,13 +98,66 @@ fn restore_accepts_backup_predating_mature_preset_but_rejects_preset_tamper() {
     let db_path = dir.join("staged.sqlite");
     let manifest = dir.join("manifest.json");
     let verify = || super::restore_validation::verify_staged_backup_db(&db_path, &manifest, false);
-    let id = [super::schema::MATURE_TEMPLATE_ID];
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    for preset_id in [
+        super::builtin_templates::MATURE_TEMPLATE_ID,
+        super::builtin_templates::EN_WEBTOON_TEMPLATE_ID,
+    ] {
+        let id = [preset_id];
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        super::schema::init_schema_and_seeds(&conn).unwrap();
+        verify().unwrap();
+        conn.execute("DELETE FROM prompt_templates WHERE id = ?1", id).unwrap();
+        verify().unwrap();
+        super::schema::init_schema_and_seeds(&conn).unwrap();
+        conn.execute("UPDATE prompt_templates SET is_builtin = 0 WHERE id = ?1", id).unwrap();
+        assert!(verify().unwrap_err().to_string().contains("内置 Prompt"));
+        conn.execute("UPDATE prompt_templates SET is_builtin = 1 WHERE id = ?1", id).unwrap();
+    }
+}
+
+#[test]
+fn migrate_adds_english_language_hint_and_seeds_en_template() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE books (
+           id TEXT PRIMARY KEY, title TEXT NOT NULL,
+           source_type TEXT NOT NULL CHECK (source_type IN ('folder','zip','cbz','pdf','images','collection','quick')),
+           source_path TEXT NOT NULL UNIQUE,
+           language_hint TEXT NOT NULL DEFAULT 'auto' CHECK (language_hint IN ('auto','ja','ko')),
+           page_count INTEGER NOT NULL DEFAULT 0, cover_page_id TEXT,
+           sfx_policy TEXT NOT NULL DEFAULT 'skip' CHECK (sfx_policy IN ('skip','translate')),
+           description TEXT NOT NULL DEFAULT '', is_quick_workspace INTEGER NOT NULL DEFAULT 0,
+           created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+         );
+         CREATE TABLE pages (
+           id TEXT PRIMARY KEY, book_id TEXT NOT NULL, chapter_id TEXT, page_index INTEGER NOT NULL,
+           rel_path TEXT NOT NULL, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
+           is_webtoon_strip INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
+           translate_status TEXT NOT NULL DEFAULT 'pending', inpaint_status TEXT NOT NULL DEFAULT 'pending',
+           error_stage TEXT, error_message TEXT, page_locked INTEGER NOT NULL DEFAULT 0,
+           is_trashed INTEGER NOT NULL DEFAULT 0, clean_image_path TEXT, updated_at TEXT NOT NULL
+         );
+         INSERT INTO books (id, title, source_type, source_path, language_hint, created_at, updated_at)
+         VALUES ('b1', 'Old Book', 'folder', 'c:/old', 'ko', 't', 't');",
+    ).unwrap();
     super::schema::init_schema_and_seeds(&conn).unwrap();
-    verify().unwrap();
-    conn.execute("DELETE FROM prompt_templates WHERE id = ?1", id).unwrap();
-    verify().unwrap();
-    super::schema::init_schema_and_seeds(&conn).unwrap();
-    conn.execute("UPDATE prompt_templates SET is_builtin = 0 WHERE id = ?1", id).unwrap();
-    assert!(verify().unwrap_err().to_string().contains("内置 Prompt"));
+    conn.execute("UPDATE books SET language_hint = 'en' WHERE id = 'b1'", []).unwrap();
+    let en_tpl: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM prompt_templates WHERE id = ?1 AND is_builtin = 1",
+            [super::builtin_templates::EN_WEBTOON_TEMPLATE_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(en_tpl, 1);
+}
+
+#[test]
+fn english_glossary_matching_is_case_insensitive() {
+    use crate::ai::translate::{term_contains_ci, term_eq_ci};
+    assert!(term_eq_ci("Han Taepyung", "han taepyung"));
+    assert!(term_eq_ci("Ms. Yoo", "MS. YOO"));
+    assert!(term_contains_ci("Hidden Cam?? Ms. YOO! WHAT'S GOING ON??", "Ms. Yoo"));
+    assert!(term_contains_ci("But good job, han taepyung.", "Han Taepyung"));
+    assert!(!term_contains_ci("Hello world", "Taepyung"));
 }

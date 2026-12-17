@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -5,9 +6,12 @@ use std::sync::Arc;
 use crate::ai::engine_hub::EngineHub;
 use crate::ai::glossary::filter_confirmed_glossary;
 use crate::ai::registry::ModelPluginInfo;
-use crate::ai::traits::{DetectedRegion, InpaintStrategy};
+#[cfg(test)]
+use crate::ai::traits::DetectedRegion;
+use crate::ai::traits::InpaintStrategy;
 use crate::ai::translate::{LlmEndpointConfig};
 use crate::db::models::PromptTemplateItem;
+#[cfg(test)]
 use crate::db::models_pipeline::RegionItem;
 use crate::db::repo_regions::{
     get_region, list_page_regions, update_page_clean_path_only, update_page_inpaint_done,
@@ -17,10 +21,8 @@ use crate::error::{AppError, AppResult};
 use crate::media::reader::read_page_raw;
 use crate::pipeline::mask_utils::{decode_rgb_image, run_page_inpaint_filtered, PageInpaintJob};
 
-pub(crate) fn match_rle_to_saved_regions(
-    detected: &[DetectedRegion],
-    saved: &[RegionItem],
-) -> HashMap<String, Vec<u8>> {
+#[cfg(test)]
+pub(crate) fn match_rle_to_saved_regions(detected: &[DetectedRegion], saved: &[RegionItem]) -> HashMap<String, Vec<u8>> {
     let mut map = HashMap::new();
     for r in saved {
         if r.manual_edited || r.inpaint_locked || r.region_locked || r.translation_locked { continue; }
@@ -28,9 +30,7 @@ pub(crate) fn match_rle_to_saved_regions(
         let mut matches = detected.iter().filter(|d| d.bbox == bbox && d.is_sfx == r.is_sfx);
         let Some(first) = matches.next() else { continue };
         if matches.next().is_some() { continue; }
-        if let Some(rle) = &first.mask_rle {
-            map.insert(r.id.clone(), rle.clone());
-        }
+        if let Some(rle) = &first.mask_rle { map.insert(r.id.clone(), rle.clone()); }
     }
     map
 }

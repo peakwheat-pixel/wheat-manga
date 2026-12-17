@@ -5,6 +5,7 @@ use super::{
     DbManager,
 };
 use crate::error::{AppError, AppResult};
+use crate::media::chapter_parse::{compare_parsed_chapters, parse_chapter_segments};
 use rusqlite::{params, Transaction};
 use std::{
     collections::HashMap,
@@ -12,36 +13,18 @@ use std::{
 };
 use uuid::Uuid;
 
-fn episode_key(name: &str) -> String {
-    let label = name.trim();
-    let n = label
-        .trim_start_matches(['제', '第'])
-        .trim_start()
-        .trim_end_matches(['화', '話', '话', '章', '回'])
-        .trim_end();
-    if !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) {
-        let digits = n.trim_start_matches('0');
-        return if digits.is_empty() {
-            "0".into()
-        } else {
-            digits.into()
-        };
+fn compare_dir_groups(a: &(String, Vec<(String, String)>), b: &(String, Vec<(String, String)>)) -> std::cmp::Ordering {
+    if a.0.is_empty() && !b.0.is_empty() {
+        return std::cmp::Ordering::Less;
     }
-    label.to_owned()
-}
-
-fn compare_dirs(a: &str, b: &str) -> std::cmp::Ordering {
-    let mut left = a.split('/');
-    let mut right = b.split('/');
-    loop {
-        match (left.next(), right.next()) {
-            (Some(l), Some(r)) if l == r => continue,
-            (Some(l), Some(r)) => {
-                return natord::compare(&episode_key(l), &episode_key(r)).then_with(|| l.cmp(r))
-            }
-            (l, r) => return l.cmp(&r),
-        }
+    if !a.0.is_empty() && b.0.is_empty() {
+        return std::cmp::Ordering::Greater;
     }
+    let sa: Vec<&str> = a.0.split('/').filter(|s| !s.is_empty()).collect();
+    let sb: Vec<&str> = b.0.split('/').filter(|s| !s.is_empty()).collect();
+    let ma = parse_chapter_segments(&sa, a.1.len());
+    let mb = parse_chapter_segments(&sb, b.1.len());
+    compare_parsed_chapters(&ma, &a.0, &mb, &b.0)
 }
 
 pub(crate) fn split_tx(
@@ -79,7 +62,7 @@ pub(crate) fn split_tx(
     if dirs.len() < 2 {
         return Ok(dirs.len());
     }
-    dirs.sort_by(|a, b| compare_dirs(&a.0, &b.0));
+    dirs.sort_by(compare_dir_groups);
     let before = visible_pages(tx, book)?;
     let mut update =
         tx.prepare("UPDATE pages SET chapter_id=?1,rel_path=?2 WHERE id=?3 AND book_id=?4")?;

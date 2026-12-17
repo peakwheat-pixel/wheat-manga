@@ -18,6 +18,47 @@ export interface ArchiveOrderSection {
   choices: { token: string; label: string; moves: ArchivePageMove[] }[];
 }
 
+export type ChapterKind = 'chapter' | 'volume' | 'extra';
+
+export interface BatchChapterCandidate {
+  source_type: string;
+  source_path: string;
+  display_rel: string;
+  page_count: number;
+  kind: ChapterKind;
+  volume: number | null;
+  main_num: number | null;
+  sub_num: number | null;
+  subtitle: string | null;
+  suggested_title: string;
+  logical_key: string | null;
+  status: 'new' | 'exists_path' | 'duplicate_logical';
+  matched_chapter_title: string | null;
+  selected: boolean;
+}
+
+export interface BatchChapterImportResult {
+  imported_count: number;
+  imported_pages: number;
+  skipped_existing: number;
+  failures: string[];
+}
+
+export interface OrganizeChapterPreview {
+  chapter_id: string;
+  current_title: string;
+  suggested_title: string;
+  source_path: string;
+  page_count: number;
+  kind: ChapterKind;
+  volume: number | null;
+  main_num: number | null;
+  sub_num: number | null;
+  subtitle: string | null;
+  from_order: number;
+  to_order: number;
+}
+
 export interface BatchDeleteBooksResult {
   removed_book_ids: string[];
   failures: { book_id: string; error: string }[];
@@ -116,6 +157,30 @@ export const bookshelfApi = {
       sourceType,
       paths,
     }),
+
+  scanChaptersForBook: (bookId: string, paths: string[]) =>
+    invoke<BatchChapterCandidate[]>('scan_chapters_for_book', { bookId, paths }),
+
+  batchImportChaptersToBook: (
+    bookId: string,
+    items: { source_type: string; source_path: string; title: string }[],
+    autoSort: boolean,
+  ) =>
+    invoke<BatchChapterImportResult>('batch_import_chapters_to_book', {
+      bookId,
+      items,
+      autoSort,
+    }),
+
+  previewOrganizeBookChapters: (bookId: string) =>
+    invoke<OrganizeChapterPreview[]>('preview_organize_book_chapters', { bookId }),
+
+  applyOrganizeBookChapters: (
+    bookId: string,
+    items: { chapter_id: string; title: string }[],
+    reorder: boolean,
+  ) =>
+    invoke<number>('apply_organize_book_chapters', { bookId, items, reorder }),
 
   renameChapter: (chapterId: string, title: string) =>
     invoke<void>('rename_chapter', { chapterId, title }),

@@ -65,6 +65,8 @@ mod tests_basalt_idle;
 #[cfg(test)]
 mod tests_staggered;
 #[cfg(test)]
+mod tests_efficiency;
+#[cfg(test)]
 mod tests_logging_and_fixes;
 #[cfg(test)]
 mod tests_vram_reclaim;
@@ -195,6 +197,10 @@ pub fn run() {
             commands::chapters::batch_delete_books,
             commands::chapters::list_book_chapters,
             commands::chapters::import_chapter_to_book,
+            commands::chapters::scan_chapters_for_book,
+            commands::chapters::batch_import_chapters_to_book,
+            commands::chapters::preview_organize_book_chapters,
+            commands::chapters::apply_organize_book_chapters,
             commands::chapters::rename_chapter,
             commands::chapters::reorder_chapters,
             commands::archive_order::preview_archive_order,

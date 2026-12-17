@@ -10,6 +10,7 @@ use crate::ai::traits::InpaintStrategy;
 use crate::ai::translate::{LlmEndpointConfig, TranslatePageContext};
 use crate::db::models::{BookSummary, PageItem, PromptTemplateItem};
 use crate::db::models_pipeline::GlossaryTermItem;
+use crate::db::repo_pipeline_commits::commit_inpaint_done_stage;
 use crate::db::repo_regions::{
     mark_page_failed, update_page_inpaint_result,
     update_page_translate_result, BranchState,
@@ -61,47 +62,34 @@ pub async fn run_single_page(
         let existing = retry::load(db, &page.id).await?;
         return Ok(existing.iter().filter_map(super::translation_job::reference).collect());
     }
-    if let Some(e) = cancel_scope::check_canceled() {
-        return Err(e);
-    }
-
+    if let Some(e) = cancel_scope::check_canceled() { return Err(e); }
     if cfg.only_branch == Some(OnlyBranch::Retypeset) {
         return crate::pipeline::retypeset::run_retypeset_page(db, &page.id).await;
     }
 
-    let raw_rgb = Arc::new(
-        tokio::task::spawn_blocking({
-            let db_c = db.clone();
-            let pid = page.id.clone();
-            move || -> AppResult<_> {
-                let raw_payload = read_page_raw(&db_c, &pid)?;
-                decode_rgb_image(&raw_payload.bytes)
-            }
-        })
-        .await
-        .map_err(|e| AppError::Channel(e.to_string()))?
-        .map_err(|e| {
-            let db_c = db.clone();
-            let pid = page.id.clone();
-            let msg = e.to_string();
-            if let Err(we) = mark_page_failed(&db_c, pid.clone(), "detect".into(), msg) {
-                log_write_failure(&pid, "detect", "页解码失败后状态未能写入", we);
+    let skip_raw_decode = cfg.only_branch == Some(OnlyBranch::Translate)
+        && matches!(cfg.translation, TranslationSource::Resolved(llm, _) if !llm.mode.vision());
+    let raw_rgb = if skip_raw_decode { None } else {
+        let (db_c, pid) = (db.clone(), page.id.clone());
+        let decoded = tokio::task::spawn_blocking(move || decode_rgb_image(&read_page_raw(&db_c, &pid)?.bytes))
+            .await.map_err(|e| AppError::Channel(e.to_string()))?;
+        Some(Arc::new(decoded.map_err(|e| {
+            if let Err(we) = mark_page_failed(db, page.id.clone(), "detect".into(), e.to_string()) {
+                log_write_failure(&page.id, "detect", "页解码失败后状态未能写入", we);
             }
             e
-        })?,
-    );
+        })?))
+    };
+    let require_raw = || raw_rgb.as_ref().ok_or_else(|| AppError::Validation("当前阶段缺少已解码原图".into()));
 
     let sfx_skip = cfg.book.sfx_policy == "skip";
     if cfg.only_branch == Some(OnlyBranch::Detect) {
-        let _ = run_detect_only(db, &page.id, &raw_rgb, sfx_skip, cfg).await?;
+        let _ = run_detect_only(db, &page.id, require_raw()?, sfx_skip, cfg).await?;
         return Ok(Vec::new());
     }
 
-    let clean_exists = page
-        .clean_image_path
-        .as_deref()
-        .and_then(|p| db.paths().resolve_clean_image(p))
-        .is_some_and(|abs| abs.is_file());
+    let clean_exists = page.clean_image_path.as_deref()
+        .and_then(|p| db.paths().resolve_clean_image(p)).is_some_and(|abs| abs.is_file());
 
     let previous = retry::load(db, &page.id).await?;
     let failed = retry::marked(&previous, "ocr_failed");
@@ -117,7 +105,7 @@ pub async fn run_single_page(
     match cfg.only_branch {
         Some(OnlyBranch::OcrTranslate) => {
             cfg.hub.release_detector();
-            let out = run_ocr_stage(db, &page.id, &raw_rgb, sfx_skip, cfg, previous, HashMap::new(), None, true).await?;
+            let out = run_ocr_stage(db, &page.id, require_raw()?, sfx_skip, cfg, previous, HashMap::new(), None, true).await?;
             (need_detect_ocr, regions, rle_map, ocr_failed_ids, ocr_error_msg) = (false, out.regions, out.rle_map, out.ocr_failed_ids, out.ocr_error_msg);
         }
         Some(OnlyBranch::Translate | OnlyBranch::Inpaint) => {
@@ -134,7 +122,7 @@ pub async fn run_single_page(
                 || matches!(page.status.as_str(), "pending" | "detected")
                 || matches!(page.error_stage.as_deref(), Some("detect" | "ocr"));
             if need_detect_ocr {
-                let out = run_detect_and_ocr(db, &page.id, &raw_rgb, sfx_skip, cfg, resume.then_some(previous)).await?;
+                let out = run_detect_and_ocr(db, &page.id, require_raw()?, sfx_skip, cfg, resume.then_some(previous)).await?;
                 (regions, rle_map, ocr_failed_ids, ocr_error_msg) = (out.regions, out.rle_map, out.ocr_failed_ids, out.ocr_error_msg);
             } else {
                 cfg.hub.release_detector();
@@ -178,7 +166,7 @@ pub async fn run_single_page(
                 && !r.source_text.trim().is_empty() && (!r.manual_edited || r.translated_text.trim().is_empty() || super::translation_job::pending(r))
                 && (!cfg.retry_only_failed_branch || r.translated_text.trim().is_empty() || pending_trans.contains(&r.id) || super::translation_job::pending(r)
                     || (pending_trans.is_empty() && has_missing_warn && !r.manual_edited && r.translated_text.trim()==r.source_text.trim()
-                        && !cfg.glossary.iter().any(|g|g.is_do_not_translate && g.source_term.trim()==r.source_text.trim())))
+                        && !cfg.glossary.iter().any(|g|g.is_do_not_translate && crate::ai::translate::term_eq_ci(&g.source_term, &r.source_text))))
         }).collect();
         if target_regions.is_empty() {
             let res = tokio::task::spawn_blocking({
@@ -189,7 +177,7 @@ pub async fn run_single_page(
             return res;
         }
         update_page_translate_result(db,page.id.clone(),BranchState::Pending,None)?;
-        let result = Box::pin(request_page_translation(db, cfg, &raw_rgb, &target_regions, context_window)).await;
+        let result = Box::pin(request_page_translation(db, cfg, raw_rgb.as_ref(), &target_regions, context_window)).await;
         match result {
             Ok(parsed) => {
                 let missing_cnt=parsed.missing_indices.len();
@@ -244,8 +232,9 @@ pub async fn run_single_page(
         retry::set_flags(db, painting.clone(), &["inpaint_pending"], true).await?;
         let (db_cl, hub_cl, reg_cl, active_inp) = (db.clone(), cfg.hub.clone(), cfg.registry.to_vec(), cfg.active_inpaint.map(str::to_string));
         let (book_id, page_id, existing_clean) = (cfg.book.id.clone(), page.id.clone(), page.clean_image_path.clone());
-        let (rgb_cl, regions_cl, rle_cl, strat, skip_cl, dil_off) = (
-            raw_rgb.clone(), paint_regions, rle_map.clone(), cfg.strategy, skip, cfg.mask_dilate_offset,
+        let rgb_cl = require_raw()?.clone();
+        let (regions_cl, rle_cl, strat, skip_cl, dil_off) = (
+            paint_regions, rle_map.clone(), cfg.strategy, skip, cfg.mask_dilate_offset,
         );
 
         let res = match tokio::task::spawn_blocking(move || {
@@ -259,16 +248,12 @@ pub async fn run_single_page(
             Ok(inner) => inner,
             Err(je) => Err(AppError::Channel(format!("擦除任务异常退出: {je}"))),
         };
-        if res.is_ok() {
-            retry::set_flags(db, painting, &["inpaint_pending"], false).await?;
-        }
         let save_res = tokio::task::spawn_blocking({
             let (db_c, pid) = (db.clone(), page.id.clone());
             move || match res {
-                Ok(rel) => update_page_inpaint_result(&db_c, pid, BranchState::Done, Some(rel), None),
+                Ok(rel) => commit_inpaint_done_stage(&db_c, pid, painting, rel),
                 Err(e) => {
                     crate::logging::log_error("pipeline", "inpaint", &e.to_string(), serde_json::json!({ "page_id": pid }));
-                    // 擦除失败状态写不进去时，页面会停在 inpaint_status=pending；错误本身照样返回给调用方
                     if let Err(we) = update_page_inpaint_result(&db_c, pid.clone(), BranchState::Failed, None, Some(format!("擦除失败: {e}"))) {
                         log_write_failure(&pid, "inpaint", "擦除失败状态未能写入", we);
                     }

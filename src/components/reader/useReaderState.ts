@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ensureCustomFontLoaded } from '@/lib/fontLoader';
 import { clampPageIndex, stepSpreadIndex } from '@/lib/readerLayout';
+import { DEFAULT_READER_PREFS, parseReaderPrefs, resolveReaderKeyAction, type ReaderPrefs } from '@/lib/readerPrefs';
 import { trackReadingSave } from '@/lib/readingSaves';
 import { createSerializedSaver } from '@/lib/serializedSaver';
 import { api } from '@/lib/tauri';
@@ -26,10 +27,13 @@ export function useReaderState(
   const [state, setState] = useState<ReadingStateItem | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>([]);
   const [typesetPolicy, setTypesetPolicy] = useState<TypesetPolicy>(DEFAULT_TYPESET_POLICY);
+  const [readerPrefs, setReaderPrefs] = useState<ReaderPrefs>(DEFAULT_READER_PREFS);
   const [issues, setIssues] = useState<IssueMarkerItem[]>([]);
   const [regionsMap, setRegionsMap] = useState<Record<string, RegionItem[]>>({});
   const [showTranslated, setShowTranslated] = useState(true);
   const [immersive, setImmersive] = useState(false);
+  const [navOpen, setNavOpen] = useState(true);
+  const [navTab, setNavTab] = useState<'toc' | 'pages'>('toc');
   const [coverSingle, setCoverSingle] = useState(true);
   const [jumpTarget, setJumpTarget] = useState<{ pageIndex: number; seq: number } | null>(null);
   const [pinMode, setPinMode] = useState(false);
@@ -37,6 +41,7 @@ export function useReaderState(
   const [exportOpen, setExportOpen] = useState(false);
 
   const loadedPagesRef = useRef<Set<string>>(new Set());
+  const jumpSeqRef = useRef(0);
   const stateRef = useRef(state);
   const activeBookRef = useRef(selectedBookId);
   stateRef.current = state;
@@ -46,6 +51,7 @@ export function useReaderState(
     void Promise.all([api.listFonts(), api.getSettingsMap().catch(() => null)]).then(([list, settings]) => {
       setFonts(list);
       setTypesetPolicy(parseTypesetPolicy(settings));
+      setReaderPrefs(parseReaderPrefs(settings));
       list.filter((f) => f.source === 'custom').slice(0, 12).forEach((f) => {
         void ensureCustomFontLoaded(f).catch(() => undefined);
       });
@@ -139,57 +145,64 @@ export function useReaderState(
     void saveState({ bookmarks_json: JSON.stringify(next) });
   }, [bookmarks, saveState]);
 
+  const jumpToPage = useCallback((idx: number) => {
+    const target = clampPageIndex(idx, pages.length);
+    jumpSeqRef.current += 1;
+    setJumpTarget({ pageIndex: target, seq: jumpSeqRef.current });
+    void saveState({ current_page_index: target, scroll_offset_y: 0 });
+  }, [pages.length, saveState]);
+
   const stepPage = useCallback((deltaPages: number) => {
     if (!state || pages.length === 0) return;
+    if (state.layout_mode === 'strip') {
+      const target = clampPageIndex(pageIdx + deltaPages, pages.length);
+      if (target !== pageIdx) jumpToPage(target);
+      return;
+    }
     const target = stepSpreadIndex(pageIdx, deltaPages, pages.length, state.layout_mode, coverSingle);
     if (target !== pageIdx) void saveState({ current_page_index: target, scroll_offset_y: 0 });
-  }, [state, pages.length, pageIdx, coverSingle, saveState]);
+  }, [state, pages.length, pageIdx, coverSingle, saveState, jumpToPage]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
-      if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
       const el = ev.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
-      if (ev.key === 'Escape') {
+      if (!state) {
+        if (ev.key === 'Escape') {
+          setPinMode(false);
+          setPendingPin(null);
+          setImmersive(false);
+        }
+        return;
+      }
+      const action = resolveReaderKeyAction(ev, state.layout_mode, state.read_direction === 'rtl');
+      if (!action) return;
+      if (action.type === 'escape') {
         setPinMode(false);
         setPendingPin(null);
         setImmersive(false);
         return;
       }
-      if (!state) return;
-      if (ev.key.toLowerCase() === 'f') {
-        ev.preventDefault();
-        setImmersive((v) => !v);
-      } else if (ev.key.toLowerCase() === 'b') {
-        ev.preventDefault();
-        toggleBookmark(pageIdx);
-      } else if (state.layout_mode !== 'strip') {
-        const rtl = state.read_direction === 'rtl';
-        if (ev.key === 'ArrowLeft') {
-          ev.preventDefault();
-          stepPage(rtl ? 1 : -1);
-        } else if (ev.key === 'ArrowRight') {
-          ev.preventDefault();
-          stepPage(rtl ? -1 : 1);
-        } else if (ev.key === 'PageDown' || ev.key === ' ') {
-          ev.preventDefault();
-          stepPage(1);
-        } else if (ev.key === 'PageUp') {
-          ev.preventDefault();
-          stepPage(-1);
-        } else if (ev.key === 'Home') {
-          ev.preventDefault();
-          void saveState({ current_page_index: 0, scroll_offset_y: 0 });
-        } else if (ev.key === 'End' && pages.length > 0) {
-          ev.preventDefault();
-          void saveState({ current_page_index: pages.length - 1, scroll_offset_y: 0 });
+      ev.preventDefault();
+      if (action.type === 'toggle_immersive') setImmersive((v) => !v);
+      else if (action.type === 'toggle_bookmark') toggleBookmark(pageIdx);
+      else if (action.type === 'toggle_nav') {
+        if (immersive) {
+          setImmersive(false);
+          setNavOpen(true);
+        } else {
+          setNavOpen((v) => !v);
         }
+      }
+      else if (action.type === 'step') stepPage(action.delta);
+      else if (action.type === 'jump_edge' && pages.length > 0) {
+        void saveState({ current_page_index: action.edge === 'start' ? 0 : pages.length - 1, scroll_offset_y: 0 });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [state, pageIdx, pages.length, stepPage, toggleBookmark, saveState]);
+  }, [state, immersive, pageIdx, pages.length, stepPage, toggleBookmark, saveState]);
 
   const submitPinIssue = async (kind: IssueKind, note: string) => {
     if (!selectedBookId || !pendingPin) return;
@@ -211,16 +224,10 @@ export function useReaderState(
     }
   };
 
-  const jumpToPage = useCallback((idx: number) => {
-    const target = clampPageIndex(idx, pages.length);
-    setJumpTarget({ pageIndex: target, seq: Date.now() });
-    void saveState({ current_page_index: target, scroll_offset_y: 0 });
-  }, [pages.length, saveState]);
-
   return {
-    pages, chapters, state, fonts, typesetPolicy, issues, regionsMap, pageIdx, bookmarks,
-    showTranslated, immersive, coverSingle, jumpTarget, pinMode, pendingPin, exportOpen,
-    setShowTranslated, setImmersive, setCoverSingle, setPinMode, setPendingPin, setExportOpen,
+    pages, chapters, state, fonts, typesetPolicy, readerPrefs, issues, regionsMap, pageIdx, bookmarks,
+    showTranslated, immersive, navOpen, navTab, coverSingle, jumpTarget, pinMode, pendingPin, exportOpen,
+    setShowTranslated, setImmersive, setNavOpen, setNavTab, setCoverSingle, setPinMode, setPendingPin, setExportOpen,
     saveState, ensurePageRegions, toggleBookmark, stepPage, jumpToPage, submitPinIssue,
   };
 }

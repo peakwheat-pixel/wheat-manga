@@ -201,7 +201,7 @@ impl DetectorEngine for RtDetrDetector {
             })
             .collect();
 
-        sort_regions_reading_order(&mut regions, lang != "ko");
+        sort_regions_reading_order(&mut regions, !matches!(lang, "ko" | "en"));
         Ok(regions)
     }
 }

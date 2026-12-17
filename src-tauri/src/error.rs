@@ -37,6 +37,12 @@ pub enum AppError {
     #[error("超出模型上下文或请求大小限制，请精简模板、术语或缩小处理范围")]
     ContextLimit,
 
+    #[error("模型输出达到长度上限被截断（可能发生重复循环或单批过长）")]
+    OutputTruncated,
+
+    #[error("模型触发内容安全过滤，未返回译文（请检查画面/文本或切换无过滤模型）")]
+    ContentFiltered,
+
     #[error("未找到目标记录: {0}")]
     NotFound(String),
 

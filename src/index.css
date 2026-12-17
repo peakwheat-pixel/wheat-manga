@@ -36,7 +36,7 @@ dialog::backdrop {
 /* 首屏外书架卡片延迟渲染（modern-web-guidance: defer-rendering-heavy-content） */
 .shelf-card-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 310px;
+  contain-intrinsic-size: auto none auto 360px;
 }
 
 /* 原生 Popover 右键菜单（modern-web-guidance: context-menu） */

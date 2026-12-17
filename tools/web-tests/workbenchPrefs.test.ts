@@ -51,5 +51,7 @@ test('选择 Basalt 供应商自动默认切换错峰模式，其他供应商保
   assert.equal(resolveModeForProviderChange('detect', 'ollama-local', providers), 'detect');
   assert.equal(recommendedTemplateForProvider('basalt-plan3-gemma4-26b'), 'builtin-ja-casual');
   assert.equal(recommendedTemplateForProvider('basalt-plan1b-qwen4-heretic'), 'builtin-ko-webtoon');
+  assert.equal(recommendedTemplateForProvider('basalt-plan1b-qwen4-heretic', 'ko'), 'builtin-ko-webtoon');
+  assert.equal(recommendedTemplateForProvider('basalt-plan1b-qwen4-heretic', 'en'), 'builtin-en-webtoon');
   assert.equal(recommendedTemplateForProvider('ollama-local'), null);
 });

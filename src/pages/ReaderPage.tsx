@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, MapPin, Minimize2 } from 'lucide-react';
 import { ExportBookModal } from '@/components/export/ExportBookModal';
+import { ReaderNavPanel } from '@/components/reader/ReaderNavPanel';
 import { ReaderPageView } from '@/components/reader/ReaderPageView';
 import { ReaderToolbar } from '@/components/reader/ReaderToolbar';
 import { useReaderState } from '@/components/reader/useReaderState';
@@ -81,6 +82,8 @@ export function ReaderPage({
           coverSingle={st.coverSingle}
           pinMode={st.pinMode}
           immersive={st.immersive}
+          navOpen={st.navOpen}
+          defaultDirection={st.readerPrefs.defaultDirection}
           openIssueCount={st.issues.filter((i) => i.state === 'open').length}
           onSaveState={(patch) => void st.saveState(patch)}
           onJumpToPage={st.jumpToPage}
@@ -90,6 +93,7 @@ export function ReaderPage({
           onToggleCoverSingle={() => st.setCoverSingle((v) => !v)}
           onTogglePinMode={() => { st.setPinMode((v) => !v); st.setPendingPin(null); }}
           onToggleImmersive={() => st.setImmersive(true)}
+          onToggleNav={() => st.setNavOpen((v) => !v)}
           onOpenWorkbenchPage={() => onOpenWorkbenchAtPage(activeBook.id, st.pageIdx)}
           onOpenExport={() => st.setExportOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -138,22 +142,40 @@ export function ReaderPage({
         </div>
       )}
 
-      <ReaderPageView
-        pages={st.pages}
-        pageIdx={st.pageIdx}
-        state={st.state}
-        coverSingle={st.coverSingle}
-        jumpTarget={st.jumpTarget}
-        regionsMap={st.regionsMap}
-        issues={st.issues}
-        fonts={st.fonts}
-        typesetPolicy={st.typesetPolicy}
-        showTranslated={st.showTranslated}
-        pinMode={st.pinMode}
-        onEnsureRegions={st.ensurePageRegions}
-        onPinAt={handlePinAt}
-        onScrollMemory={handleScrollMemory}
-      />
+      <div className="flex min-h-0 flex-1 gap-3">
+        {!st.immersive && st.navOpen && (
+          <ReaderNavPanel
+            pages={st.pages}
+            chapters={st.chapters}
+            pageIdx={st.pageIdx}
+            bookmarks={st.bookmarks}
+            issues={st.issues}
+            activeTab={st.navTab}
+            onChangeTab={st.setNavTab}
+            onJumpToPage={st.jumpToPage}
+            onClose={() => st.setNavOpen(false)}
+          />
+        )}
+
+        <ReaderPageView
+          pages={st.pages}
+          pageIdx={st.pageIdx}
+          state={st.state}
+          coverSingle={st.coverSingle}
+          jumpTarget={st.jumpTarget}
+          regionsMap={st.regionsMap}
+          issues={st.issues}
+          fonts={st.fonts}
+          typesetPolicy={st.typesetPolicy}
+          showTranslated={st.showTranslated}
+          pinMode={st.pinMode}
+          readerPrefs={st.readerPrefs}
+          onEnsureRegions={st.ensurePageRegions}
+          onPinAt={handlePinAt}
+          onScrollMemory={handleScrollMemory}
+          onStepPage={st.stepPage}
+        />
+      </div>
 
       <ExportBookModal
         open={st.exportOpen}

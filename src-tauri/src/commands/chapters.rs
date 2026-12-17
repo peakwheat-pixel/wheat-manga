@@ -5,6 +5,15 @@ use crate::db::models::{BookSummary, ChapterSummary, TagItem};
 use crate::db::repo_books_meta::BatchDeleteBooksResult;
 use crate::db::{repo_books_meta, repo_chapters, repo_tags};
 use crate::error::{AppError, AppResult};
+use crate::media::chapter_batch_apply::{
+    apply_organize_book_chapters as apply_organize_impl,
+    batch_import_chapters_to_book as batch_import_impl, BatchChapterImportItem,
+    BatchChapterImportResult, OrganizeChapterApplyItem,
+};
+use crate::media::chapter_batch_scan::{
+    preview_organize_book_chapters as preview_organize_impl,
+    scan_chapters_for_book as scan_chapters_impl, BatchChapterCandidate, OrganizeChapterPreview,
+};
 use crate::media::importer_scan;
 use crate::state::AppState;
 
@@ -172,4 +181,55 @@ pub async fn split_folder_chapters(state: State<'_, AppState>, book_id: String) 
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || crate::db::folder_chapters::rebuild(&db, book_id))
         .await.map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn scan_chapters_for_book(
+    state: State<'_, AppState>,
+    book_id: String,
+    paths: Vec<String>,
+) -> AppResult<Vec<BatchChapterCandidate>> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || scan_chapters_impl(&db, book_id, paths))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn batch_import_chapters_to_book(
+    state: State<'_, AppState>,
+    book_id: String,
+    items: Vec<BatchChapterImportItem>,
+    auto_sort: bool,
+) -> AppResult<BatchChapterImportResult> {
+    let _guard = state.try_acquire_lock("批量导入章节", "批量导入章节")?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || batch_import_impl(&db, book_id, items, auto_sort))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn preview_organize_book_chapters(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> AppResult<Vec<OrganizeChapterPreview>> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || preview_organize_impl(&db, book_id))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn apply_organize_book_chapters(
+    state: State<'_, AppState>,
+    book_id: String,
+    items: Vec<OrganizeChapterApplyItem>,
+    reorder: bool,
+) -> AppResult<usize> {
+    let _guard = state.try_acquire_lock("整理章节命名与排序", "整理章节")?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || apply_organize_impl(&db, book_id, items, reorder))
+        .await
+        .map_err(|e| AppError::Channel(e.to_string()))?
 }

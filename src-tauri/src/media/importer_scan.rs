@@ -30,7 +30,7 @@ fn scan_folder_source(db: &DbManager, folder_path: &Path) -> AppResult<(String, 
     Ok((title, normalize_path_str(folder_path), pages))
 }
 
-fn scan_archive_source(db: &DbManager, archive_path: &Path) -> AppResult<(String, String, String, Vec<NewPageInput>)> {
+pub(crate) fn scan_archive_source(db: &DbManager, archive_path: &Path) -> AppResult<(String, String, String, Vec<NewPageInput>)> {
     db.paths().check_import_source(archive_path)?;
     if !archive_path.is_file() {
         return Err(AppError::Validation("所选压缩包不存在".to_string()));
