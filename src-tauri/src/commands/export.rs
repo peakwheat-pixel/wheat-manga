@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -8,6 +9,8 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::pipeline::snapshot_registry;
 use super::upscale_route;
+use crate::db::models_pipeline::RegionItem;
+use crate::db::repo_export_queries;
 use crate::error::{AppError, AppResult};
 use crate::export::quick_file::{
     read_import_text_file as read_text_file_safe, write_safe_file_bytes, MAX_QUICK_EXPORT_BYTES, MAX_TEXT_EXCHANGE_BYTES,
@@ -112,6 +115,14 @@ pub async fn finalize_export_session(
 }
 
 #[tauri::command]
+pub fn list_pages_regions_batch(
+    state: State<'_, AppState>,
+    page_ids: Vec<String>,
+) -> AppResult<HashMap<String, Vec<RegionItem>>> {
+    repo_export_queries::list_pages_regions_batch(&state.db, &page_ids)
+}
+
+#[tauri::command]
 pub fn cancel_export_session(state: State<'_, AppState>, session_id: String) {
     state.export_manager.cancel_session(&session_id);
 }
@@ -160,17 +171,17 @@ pub fn delete_http_plugin_secret(model_id: String, task: Option<String>) -> AppR
     credentials::delete_secret(&credentials::http_plugin_account(&id))
 }
 
-/// 文件对话框的外观参数，由前端给出
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDialogSpec {
     pub title: String,
-    /// 保存对话框的默认文件名；打开对话框不用
     pub default_file_name: String,
     pub filter_name: String,
     pub filter_exts: Vec<String>,
     #[serde(default)]
     pub image_directory: bool,
+    #[serde(default)]
+    pub directory_prefix: Option<String>,
 }
 
 /// 保存对话框的结果：只交给前端一次性令牌与文件名，路径留在 Rust 侧
@@ -213,10 +224,10 @@ pub async fn pick_export_target(
         let Some(path) = picked else { return Ok(None) };
         let grants = app_state.export_manager.path_grants();
         if spec.image_directory {
-            let target = crate::export::types::ExportTarget::capture_image_directory(path, &spec.default_file_name)?;
+            let prefix = spec.directory_prefix.as_deref().unwrap_or("图片");
+            let target = crate::export::types::ExportTarget::capture_output_directory(path, prefix, &spec.default_file_name)?;
             let file_name = file_name_of(target.path());
-            let token = grants.issue_target(target, Instant::now())?;
-            return Ok(Some(PickedTarget { token, file_name }));
+            return Ok(Some(PickedTarget { token: grants.issue_target(target, Instant::now())?, file_name }));
         }
         let file_name = file_name_of(&path);
         let token = grants.issue_write(path, Instant::now())?;

@@ -211,3 +211,58 @@ fn test_phase4_reading_state_scroll_double_and_bookmarks() {
     assert_eq!(loaded.layout_mode, "double");
     assert_eq!(loaded.bookmarks_json, "[0,1]");
 }
+
+#[test]
+fn test_phase4_batch_regions_and_concurrent_append_overwrite() {
+    use crate::db::repo_export_queries::{list_book_page_ids, list_pages_regions_batch};
+    let (root, _paths, db, book_id, pages) = tmp_p4("concurrent-export");
+    create_region(&db, CreateRegionInput {
+        page_id: pages[0].id.clone(), bbox_x: 0.1, bbox_y: 0.1, bbox_w: 0.3, bbox_h: 0.2,
+        in_bubble: true, is_sfx: false, writing_mode: "vertical".into(),
+        source_text: Some("A".into()), translated_text: Some("甲".into()),
+    }).unwrap();
+    create_region(&db, CreateRegionInput {
+        page_id: pages[1].id.clone(), bbox_x: 0.2, bbox_y: 0.2, bbox_w: 0.3, bbox_h: 0.2,
+        in_bubble: true, is_sfx: false, writing_mode: "horizontal".into(),
+        source_text: Some("B".into()), translated_text: Some("乙".into()),
+    }).unwrap();
+
+    let ids = list_book_page_ids(&db, &book_id).unwrap();
+    assert_eq!(ids.len(), 2);
+    let grouped = list_pages_regions_batch(&db, &[pages[0].id.clone(), pages[1].id.clone()]).unwrap();
+    assert_eq!(grouped[&pages[0].id][0].translated_text, "甲");
+    assert_eq!(grouped[&pages[1].id][0].translated_text, "乙");
+
+    let mgr = Arc::new(ExportManager::new());
+    let zip_path = root.join("concurrent.zip");
+    let sid = mgr.begin_session(&db, BeginExportInput {
+        book_id, export_format: "zip".into(), image_format: "png".into(),
+        upscale_enabled: false, include_text: true,
+    }, &zip_path).unwrap();
+
+    // 非法页面 ID 由缓存的 valid_page_ids O(1) 拦截
+    assert!(mgr.append_page(&db, &sid, 0, "foreign-page".into(), 60, 80, sample_png_bytes(60, 80, [1, 2, 3]), None).is_err());
+
+    // 先写入旧版第 0 页，随后多线程并发乱序写入第 1 页与覆写新版第 0 页
+    let old_p0 = sample_png_bytes(60, 80, [1, 1, 1]);
+    let new_p0 = sample_png_bytes(60, 80, [10, 20, 30]);
+    let p1 = sample_png_bytes(60, 80, [40, 50, 60]);
+    mgr.append_page(&db, &sid, 0, pages[0].id.clone(), 60, 80, old_p0, None).unwrap();
+
+    let (m1, d1, s1, id1, b1) = (mgr.clone(), db.clone(), sid.clone(), pages[1].id.clone(), p1.clone());
+    let (m0, d0, s0, id0, b0) = (mgr.clone(), db.clone(), sid.clone(), pages[0].id.clone(), new_p0.clone());
+    let t1 = std::thread::spawn(move || m1.append_page(&d1, &s1, 1, id1, 60, 80, b1, None).unwrap());
+    let t0 = std::thread::spawn(move || m0.append_page(&d0, &s0, 0, id0, 60, 80, b0, None).unwrap());
+    t1.join().unwrap();
+    t0.join().unwrap();
+
+    let res = mgr.finalize_session(&db, &sid).unwrap();
+    assert_eq!(res.page_count, 2);
+    let mut archive = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+    let mut out0 = Vec::new();
+    let mut out1 = Vec::new();
+    archive.by_name("0001.png").unwrap().read_to_end(&mut out0).unwrap();
+    archive.by_name("0002.png").unwrap().read_to_end(&mut out1).unwrap();
+    assert_eq!(out0, new_p0);
+    assert_eq!(out1, p1);
+}

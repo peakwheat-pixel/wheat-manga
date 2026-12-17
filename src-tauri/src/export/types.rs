@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::models_pipeline::RegionItem;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
+use crate::export::chapter_layout::ExportChapterMap;
 use crate::export::export_fs::{canonical_with_filename, commit_export_file, file_identity, validate_export_output_path};
 use crate::export::pdf_text::PdfTextRun;
 
@@ -51,6 +52,7 @@ pub(crate) struct FinalizeJob {
     pub(crate) include_text: bool,
     pub(crate) target: ExportTarget,
     pub(crate) pages: Vec<StoredExportPage>,
+    pub(crate) chapter_map: ExportChapterMap,
 }
 
 /// 保存对话框确认时的路径和文件状态，随令牌或会话持有直到提交。
@@ -69,14 +71,19 @@ impl ExportTarget {
         Ok(Self { selected_path, path, snapshot, directory_parent_identity: None })
     }
 
+    #[cfg(test)]
     pub(crate) fn capture_image_directory(parent: PathBuf, book_title: &str) -> AppResult<Self> {
-        let selected_path = parent.join(super::image_directory::folder_name(book_title));
+        Self::capture_output_directory(parent, "图片", book_title)
+    }
+
+    pub(crate) fn capture_output_directory(parent: PathBuf, prefix: &str, book_title: &str) -> AppResult<Self> {
+        let selected_path = parent.join(super::image_directory::prefixed_folder_name(prefix, book_title));
         let path = canonical_with_filename(&selected_path)?;
         if TargetSnapshot::capture(&path)? != TargetSnapshot::Missing {
-            return Err(AppError::Validation("图片导出文件夹已存在，请选择其他保存位置".into()));
+            return Err(AppError::Validation("导出文件夹已存在，请选择其他保存位置".into()));
         }
         let identity = path.parent().and_then(file_identity)
-            .ok_or_else(|| AppError::Validation("无法确认图片导出位置的物理身份".into()))?;
+            .ok_or_else(|| AppError::Validation("无法确认导出位置的物理身份".into()))?;
         Ok(Self { selected_path, path, snapshot: TargetSnapshot::Missing, directory_parent_identity: Some(identity) })
     }
 

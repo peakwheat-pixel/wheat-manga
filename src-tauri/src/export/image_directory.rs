@@ -1,20 +1,24 @@
 use std::fs::{self, File, OpenOptions};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::export::archive::numbered_page_name;
+use crate::export::chapter_layout::{build_chapter_groups, chapter_page_name};
 use crate::export::export_fs::file_identity;
 use crate::export::types::{ExportTarget, FinalizeJob};
 
-pub(super) fn folder_name(title: &str) -> String {
+pub(super) fn prefixed_folder_name(prefix: &str, title: &str) -> String {
     let safe_title: String = title.trim().chars().take(80).map(|ch| {
         if ch.is_control() || "<>:\"/\\|?*".contains(ch) { '_' } else { ch }
     }).collect();
     let safe_title = safe_title.trim_end_matches(['.', ' ']);
-    if safe_title.is_empty() { "图片".into() } else { format!("图片 - {safe_title}") }
+    let safe_prefix = if prefix.trim().is_empty() { "图片" } else { prefix.trim() };
+    if safe_title.is_empty() { safe_prefix.into() } else { format!("{safe_prefix} - {safe_title}") }
 }
 
 pub(super) struct StagedImageDirectory {
@@ -34,14 +38,47 @@ impl StagedImageDirectory {
         Ok(Self { path, identity, total_bytes: 0, cleanup: true })
     }
 
-    pub(super) fn stage(job: &FinalizeJob) -> AppResult<Self> {
+    pub(super) fn stage(job: &FinalizeJob, split_by_chapter: bool) -> AppResult<Self> {
         job.target.validate_parent()?;
         let path = job.target.path().with_file_name(format!(".nmv2-images-{}", Uuid::new_v4()));
         let mut staged = Self::create(path)?;
-        for (index, page) in job.pages.iter().enumerate() {
+        let groups = build_chapter_groups(&job.pages, &job.chapter_map, split_by_chapter, false);
+        for group in groups {
+            let dest_dir = match &group.folder_name {
+                Some(sub) => {
+                    let dir = staged.path.join(sub);
+                    fs::create_dir(&dir)?;
+                    dir
+                }
+                None => staged.path.clone(),
+            };
+            for (index, page) in group.pages.iter().enumerate() {
+                staged.ensure_owned()?;
+                let name = chapter_page_name(index, &page.file_path);
+                staged.total_bytes += copy_new_file(&page.file_path, &dest_dir.join(name))?;
+            }
+        }
+        Ok(staged)
+    }
+
+    pub(super) fn stage_chapter_zips(job: &FinalizeJob) -> AppResult<Self> {
+        job.target.validate_parent()?;
+        let path = job.target.path().with_file_name(format!(".nmv2-zips-{}", Uuid::new_v4()));
+        let mut staged = Self::create(path)?;
+        let groups = build_chapter_groups(&job.pages, &job.chapter_map, true, true);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for group in groups {
             staged.ensure_owned()?;
-            let name = numbered_page_name(index, &page.file_path);
-            staged.total_bytes += copy_new_file(&page.file_path, &staged.path.join(name))?;
+            let zip_path = staged.path.join(format!("{}.zip", group.zip_stem));
+            let file = OpenOptions::new().write(true).create_new(true).open(&zip_path)?;
+            let mut zip = ZipWriter::new(BufWriter::with_capacity(1024 * 1024, file));
+            for (index, page) in group.pages.iter().enumerate() {
+                zip.start_file(chapter_page_name(index, &page.file_path), opts)?;
+                let mut src = File::open(&page.file_path)?;
+                std::io::copy(&mut src, &mut zip)?;
+            }
+            zip.finish()?;
+            staged.total_bytes += fs::metadata(&zip_path)?.len();
         }
         Ok(staged)
     }
@@ -133,7 +170,10 @@ mod tests {
             }
         }).collect();
         let target = ExportTarget::capture_image_directory(root.join("."), "合成测试").unwrap();
-        let job = FinalizeJob { export_format: "images".into(), include_text: false, target, pages };
+        let job = FinalizeJob {
+            export_format: "images".into(), include_text: false, target, pages,
+            chapter_map: Default::default(),
+        };
         let output = job.target.path();
         let canceled = stage_export_output(&job).unwrap();
         let temporary = canceled.tmp_path().to_path_buf();

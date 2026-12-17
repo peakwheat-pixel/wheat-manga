@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::Cursor;
+use std::io::{BufWriter, Cursor};
 use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -10,6 +10,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::ai::traits::ImageBuffer;
 use crate::error::{AppError, AppResult};
+use crate::export::chapter_layout::{build_chapter_groups, chapter_page_name};
 use crate::export::pdf_builder::{build_searchable_pdf_to_file, PdfPageSource};
 use crate::export::types::{FinalizeJob, StagedExport};
 
@@ -55,26 +56,29 @@ fn stage_pdf(job: &FinalizeJob) -> AppResult<StagedExport> {
     Ok(staged)
 }
 
-fn stage_zip(job: &FinalizeJob) -> AppResult<StagedExport> {
+fn stage_zip(job: &FinalizeJob, split_by_chapter: bool) -> AppResult<StagedExport> {
     let staged = StagedExport::new(tmp_sibling(job.target.path(), "zip"), job.target.clone(), job.pages.len());
-    let file = File::create(staged.tmp_path())?;
+    let file = BufWriter::with_capacity(1024 * 1024, File::create(staged.tmp_path())?);
     let mut zip = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    for (idx, p) in job.pages.iter().enumerate() {
-        zip.start_file(numbered_page_name(idx, &p.file_path), opts)?;
-        let mut src_file = File::open(&p.file_path)?;
-        std::io::copy(&mut src_file, &mut zip)?;
+    let groups = build_chapter_groups(&job.pages, &job.chapter_map, split_by_chapter, false);
+    for group in groups {
+        for (idx, p) in group.pages.iter().enumerate() {
+            let page_file = chapter_page_name(idx, &p.file_path);
+            let entry_name = match &group.folder_name {
+                Some(dir) => format!("{dir}/{page_file}"),
+                None => page_file,
+            };
+            zip.start_file(entry_name, opts)?;
+            let mut src_file = File::open(&p.file_path)?;
+            std::io::copy(&mut src_file, &mut zip)?;
+        }
     }
     zip.finish()?;
     Ok(staged)
 }
 
-pub(super) fn numbered_page_name(index: usize, path: &Path) -> String {
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("png");
-    format!("{:04}.{ext}", index + 1)
-}
-
-/// 暂存 PDF、ZIP 或独立图片，直到确认会话未取消才提交到目标。
+/// 暂存 PDF、ZIP、分话多 ZIP 或独立图片，直到确认会话未取消才提交到目标。
 /// 提交由调用方在确认会话未被取消后进行
 pub(crate) fn stage_export_output(job: &FinalizeJob) -> AppResult<StagedExport> {
     if job.pages.is_empty() {
@@ -82,10 +86,15 @@ pub(crate) fn stage_export_output(job: &FinalizeJob) -> AppResult<StagedExport> 
     }
     match job.export_format.as_str() {
         "pdf" => stage_pdf(job),
-        "images" => {
-            let dir = super::image_directory::StagedImageDirectory::stage(job)?;
+        "images" | "images_flat" => {
+            let dir = super::image_directory::StagedImageDirectory::stage(job, job.export_format == "images")?;
             Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
         }
-        _ => stage_zip(job),
+        "chapter_zips" => {
+            let dir = super::image_directory::StagedImageDirectory::stage_chapter_zips(job)?;
+            Ok(StagedExport::new_images(dir, job.target.clone(), job.pages.len()))
+        }
+        "zip_flat" => stage_zip(job, false),
+        _ => stage_zip(job, true),
     }
 }

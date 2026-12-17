@@ -1,6 +1,6 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-
 
 use uuid::Uuid;
 
@@ -12,11 +12,7 @@ use crate::export::types::ExportTarget;
 fn norm_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
     let trimmed = s.strip_prefix("//?/").unwrap_or(&s);
-    if cfg!(windows) {
-        trimmed.to_lowercase()
-    } else {
-        trimmed.to_string()
-    }
+    if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_string() }
 }
 
 #[cfg(windows)]
@@ -25,29 +21,16 @@ pub(super) fn file_identity(p: &Path) -> Option<(u64, u64)> {
     use std::os::windows::io::AsRawHandle;
 
     #[repr(C)]
-    struct FileTime {
-        low: u32,
-        high: u32,
-    }
+    struct FileTime { low: u32, high: u32 }
     #[repr(C)]
     struct ByHandleFileInformation {
-        file_attributes: u32,
-        creation_time: FileTime,
-        last_access_time: FileTime,
-        last_write_time: FileTime,
-        volume_serial_number: u32,
-        file_size_high: u32,
-        file_size_low: u32,
-        number_of_links: u32,
-        file_index_high: u32,
-        file_index_low: u32,
+        file_attributes: u32, creation_time: FileTime, last_access_time: FileTime, last_write_time: FileTime,
+        volume_serial_number: u32, file_size_high: u32, file_size_low: u32,
+        number_of_links: u32, file_index_high: u32, file_index_low: u32,
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetFileInformationByHandle(
-            h_file: *mut std::ffi::c_void,
-            lp_info: *mut ByHandleFileInformation,
-        ) -> i32;
+        fn GetFileInformationByHandle(h_file: *mut std::ffi::c_void, lp_info: *mut ByHandleFileInformation) -> i32;
     }
 
     // Windows 需要此标志才能以文件句柄读取文件夹来源的身份。
@@ -152,6 +135,36 @@ fn matches_protected_source(
     Ok(src_id == tgt)
 }
 
+fn resolve_parent_canon(cache: &mut HashMap<PathBuf, Option<String>>, parent: &Path) -> AppResult<Option<String>> {
+    if let Some(cached) = cache.get(parent) {
+        return Ok(cached.clone());
+    }
+    let resolved = match parent.try_exists() {
+        Ok(false) => None,
+        Err(e) => return Err(AppError::Validation(format!("无法确认书架原件目录 {} 是否存在（已阻止导出以防误覆盖）: {e}", parent.display()))),
+        Ok(true) => Some(norm_key(&fs::canonicalize(parent).map_err(|e| AppError::Validation(format!("解析书架原件目录失败（已阻止导出以防误覆盖）: {e}")))?)),
+    };
+    cache.insert(parent.to_path_buf(), resolved.clone());
+    Ok(resolved)
+}
+
+fn page_matches_protected(
+    p: &Path, target_key: &str, target_parent_key: &str, target_id: Option<(u64, u64)>,
+    target_is_network: bool, parent_cache: &mut HashMap<PathBuf, Option<String>>,
+) -> AppResult<bool> {
+    if target_id.is_none() {
+        if !target_is_network && is_network_path(p) {
+            return Ok(norm_key(p) == target_key);
+        }
+        if let Some(parent) = p.parent() {
+            if resolve_parent_canon(parent_cache, parent)?.as_deref() != Some(target_parent_key) {
+                return Ok(norm_key(p) == target_key);
+            }
+        }
+    }
+    matches_protected_source(p, target_key, target_id, target_is_network)
+}
+
 /// 全库原件与数据目录覆盖防护（Fail-Closed：查询、路径解析或文件身份读取失败一律阻止写入，支持身份防别名/硬链接）
 pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppResult<PathBuf> {
     let canon_target = canonical_with_filename(output_path)?;
@@ -225,6 +238,9 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
         }
     }
 
+    // 新建目标文件时不可能存在跨目录硬链接：按唯一父目录做 canonicalize 缓存，保持 Fail-Closed 且避免万次重复 syscall
+    let target_parent_key = canon_target.parent().map(norm_key).unwrap_or_default();
+    let mut parent_canon_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
     for (src_type, src_path, rel_path) in page_sources {
         let candidate = match src_type.as_str() {
             "folder" => Some(Path::new(&src_path).join(&rel_path)),
@@ -232,10 +248,8 @@ pub fn validate_export_output_path(db: &DbManager, output_path: &Path) -> AppRes
             _ => None,
         };
         if let Some(p) = candidate {
-            if matches_protected_source(&p, &target_key, target_id, target_is_network)? {
-                return Err(AppError::Validation(
-                    "导出路径不可覆盖书架中已引用的原始图片文件".to_string(),
-                ));
+            if page_matches_protected(&p, &target_key, &target_parent_key, target_id, target_is_network, &mut parent_canon_cache)? {
+                return Err(AppError::Validation("导出路径不可覆盖书架中已引用的原始图片文件".to_string()));
             }
         }
     }

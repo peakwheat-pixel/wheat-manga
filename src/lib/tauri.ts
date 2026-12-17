@@ -43,26 +43,12 @@ export function nmUrl(route: string): string {
   return isWindows ? `http://nm.localhost${cleanRoute}` : `nm://localhost${cleanRoute}`;
 }
 
-export function nmPageRawUrl(pageId: string): string {
-  return nmUrl(`/page/${encodeURIComponent(pageId)}/raw`);
-}
-
-export function nmPageCleanUrl(pageId: string, updatedAt: string): string {
-  return nmUrl(`/page/${encodeURIComponent(pageId)}/clean?v=${encodeURIComponent(updatedAt)}`);
-}
-
+export function nmPageRawUrl(pageId: string): string { return nmUrl(`/page/${encodeURIComponent(pageId)}/raw`); }
+export function nmPageCleanUrl(pageId: string, updatedAt: string): string { return nmUrl(`/page/${encodeURIComponent(pageId)}/clean?v=${encodeURIComponent(updatedAt)}`); }
 /** 缩略图 URL 带版本参数（与 `clean?v=` 一致），缩略图缓存被重新生成后 WebView 不会继续用旧副本 */
-export function nmPageThumbUrl(pageId: string, updatedAt: string): string {
-  return nmUrl(`/page/${encodeURIComponent(pageId)}/thumb?v=${encodeURIComponent(updatedAt)}`);
-}
-
-export function nmBookCoverUrl(bookId: string): string {
-  return nmUrl(`/book/${encodeURIComponent(bookId)}/cover`);
-}
-
-export function nmCustomFontUrl(filename: string): string {
-  return nmUrl(`/font/${encodeURIComponent(filename)}`);
-}
+export function nmPageThumbUrl(pageId: string, updatedAt: string): string { return nmUrl(`/page/${encodeURIComponent(pageId)}/thumb?v=${encodeURIComponent(updatedAt)}`); }
+export function nmBookCoverUrl(bookId: string): string { return nmUrl(`/book/${encodeURIComponent(bookId)}/cover`); }
+export function nmCustomFontUrl(filename: string): string { return nmUrl(`/font/${encodeURIComponent(filename)}`); }
 
 /** 原生文件对话框的外观参数。路径由 Rust 侧持有，前端只拿到一次性令牌 */
 export interface FileDialogSpec {
@@ -71,6 +57,7 @@ export interface FileDialogSpec {
   filterName: string;
   filterExts: string[];
   imageDirectory?: boolean;
+  directoryPrefix?: string;
 }
 
 export const api = {
@@ -252,6 +239,8 @@ export const api = {
 
   beginExportSession: (input: BeginExportInput, targetToken: string) =>
     invoke<string>('begin_export_session', { input, targetToken }),
+  listPagesRegionsBatch: (pageIds: string[]) =>
+    invoke<Record<string, RegionItem[]>>('list_pages_regions_batch', { pageIds }),
   setExportPageText: (
     sessionId: string, pageIndex: number, pageId: string,
     runs: PdfTextRun[],

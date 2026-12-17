@@ -1,5 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
+import { relocateApi } from './tauri_relocate';
 import type { BookSummary, ChapterSummary, LanguageHint, SfxPolicy, TagItem } from './types';
+
+export type {
+  BookSourceHealth,
+  PrefixMigrateBookPreview,
+  RelocateApplyResult,
+  RelocatePlanItem,
+  RelocatePreview,
+} from './tauri_relocate';
 
 export interface ArchivePageMove {
   page_id: string;
@@ -99,6 +108,7 @@ export interface WebtoonSplitImportResult {
 }
 
 export const bookshelfApi = {
+  ...relocateApi,
   suggestBookTitle: (bookId: string, original: string, providerId: string | null, googleSearch = false, catalog?: string) =>
     invoke<{ title: string; original: string; id?: number; evidence?: { sources: [string, string][]; suggestions: string[] } }[]>('suggest_book_title', { bookId, original, providerId, googleSearch, catalog }),
   openGeminiWeb: () => invoke<void>('open_gemini_web'),

@@ -1,3 +1,4 @@
+import type { Canvas2DContext } from './textWrap.ts';
 import type { PdfTextRun } from './types';
 
 interface Box { left: number; right: number; top: number; bottom: number }
@@ -24,7 +25,7 @@ function onPage(box: Box, l: Layout) {
     && Math.abs(v * c - u * s) < dy + as * w + ac * h;
 }
 
-function visible(ctx: CanvasRenderingContext2D, g: Glyph, l: Layout) {
+function visible(ctx: Canvas2DContext, g: Glyph, l: Layout) {
   const m = ctx.measureText(g.ch);
   let left = -m.actualBoundingBoxLeft, right = m.actualBoundingBoxRight;
   let top = -m.actualBoundingBoxAscent, bottom = m.actualBoundingBoxDescent;
@@ -43,7 +44,7 @@ function visible(ctx: CanvasRenderingContext2D, g: Glyph, l: Layout) {
   }, l);
 }
 
-export function captureGlyphs(ctx: CanvasRenderingContext2D, glyphs: Glyph[], l: Layout, out: PdfTextRun[]) {
+export function captureGlyphs(ctx: Canvas2DContext, glyphs: Glyph[], l: Layout, out: PdfTextRun[]) {
   const a = l.angle * Math.PI / 180;
   let segment: Glyph[] = [];
   const flush = () => {

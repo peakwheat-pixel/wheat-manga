@@ -6,11 +6,13 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use crate::ai::traits::{ImageBuffer, UpscaleEngine};
-use crate::db::repo_books::{get_book_summary, list_pages};
+use crate::db::repo_books::get_book_summary;
+use crate::db::repo_export_queries::list_book_page_ids;
 use crate::db::repo_regions::list_page_regions;
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::export::archive::{encode_image_bytes, stage_export_output};
+use crate::export::chapter_layout::load_export_chapter_map;
 use crate::export::pdf_text::PdfTextRun;
 use crate::export::session_state::{ExportSession, InFlightGuard, SessionEntry};
 use crate::export::staging::write_owner_marker;
@@ -55,10 +57,14 @@ impl ExportManager {
     fn begin_inner(
         &self, db: &DbManager, input: BeginExportInput, target: ExportTarget, lease: Option<crate::state::ExportLease>,
     ) -> AppResult<String> {
-        if !matches!(input.export_format.as_str(), "zip" | "pdf" | "images") {
+        if !matches!(
+            input.export_format.as_str(),
+            "zip" | "zip_flat" | "chapter_zips" | "pdf" | "images" | "images_flat"
+        ) {
             return Err(AppError::Validation(format!("不支持的导出格式: {}", input.export_format)));
         }
-        if target.is_directory() != (input.export_format == "images") {
+        let expects_dir = matches!(input.export_format.as_str(), "images" | "images_flat" | "chapter_zips");
+        if target.is_directory() != expects_dir {
             return Err(AppError::Validation("导出目标与所选格式不匹配，请重新选择位置".into()));
         }
         if !matches!(input.image_format.as_str(), "png" | "jpeg" | "webp") {
@@ -68,6 +74,8 @@ impl ExportManager {
             return Err(AppError::NotFound("目标书籍不存在".to_string()));
         }
         target.validate(db)?;
+        let valid_page_ids = list_book_page_ids(db, &input.book_id)?;
+        let chapter_map = load_export_chapter_map(db, &input.book_id)?;
 
         let sid = Uuid::new_v4().to_string();
         let root = db.paths().root.canonicalize()?;
@@ -78,21 +86,12 @@ impl ExportManager {
         fs::create_dir(&tmp_dir)?;
         write_owner_marker(&tmp_dir, &sid)?;
         let session = ExportSession {
-            _lease: lease,
-            book_id: input.book_id,
-            export_format: input.export_format,
-            image_format: input.image_format,
-            target,
-            tmp_dir,
-            upscale_enabled: input.upscale_enabled,
-            include_text: input.include_text,
-            last_activity: Instant::now(),
-            cancelled: false,
-            finalizing: false,
-            finalized: false,
-            in_flight_appends: 0,
-            pages: Vec::new(),
-            pending_text: HashMap::new(),
+            _lease: lease, book_id: input.book_id, export_format: input.export_format,
+            image_format: input.image_format, target, tmp_dir,
+            upscale_enabled: input.upscale_enabled, include_text: input.include_text,
+            valid_page_ids, chapter_map, next_file_seq: 0, last_activity: Instant::now(),
+            cancelled: false, finalizing: false, finalized: false, in_flight_appends: 0,
+            pages: HashMap::new(), pending_text: HashMap::new(),
         };
         self.sessions
             .lock()
@@ -119,24 +118,16 @@ impl ExportManager {
             .ok_or_else(|| AppError::NotFound("导出会话不存在或已结束".to_string()))
     }
 
-    pub fn set_page_text(&self, db: &DbManager, session_id: &str, page_index: usize, page_id: String, runs: Vec<PdfTextRun>) -> AppResult<()> {
+    pub fn set_page_text(&self, _db: &DbManager, session_id: &str, page_index: usize, page_id: String, runs: Vec<PdfTextRun>) -> AppResult<()> {
         let entry = self.get_session_entry(session_id)?;
-        let book_id = {
-            let g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
-            if g.cancelled || g.finalizing {
-                return Err(AppError::NotFound("导出会话已取消或已进入封装终态".to_string()));
-            }
-            g.book_id.clone()
-        };
-        let belongs = list_pages(db, &book_id)?.iter().any(|p| p.id == page_id);
-        if !belongs {
-            return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{book_id}`")));
-        }
         let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
         if g.cancelled || g.finalizing {
             return Err(AppError::NotFound("导出会话已取消或已进入封装终态".to_string()));
         }
-        if let Some(p) = g.pages.iter_mut().find(|p| p.page_index == page_index && p.page_id == page_id) {
+        if !g.valid_page_ids.contains(&page_id) {
+            return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{}`", g.book_id)));
+        }
+        if let Some(p) = g.pages.get_mut(&page_index).filter(|p| p.page_id == page_id) {
             p.text_runs = Some(runs);
         } else {
             g.pending_text.insert(page_index, (page_id, runs));
@@ -154,7 +145,7 @@ impl ExportManager {
             return Err(AppError::Validation("单页导出图像字节长度无效或超出 64MB 上限".to_string()));
         }
         let entry = self.get_session_entry(session_id)?;
-        let (book_id, img_format, include_text) = {
+        let (export_format, img_format, include_text, tmp_dir, seq, has_pending_text) = {
             let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
             if g.cancelled {
                 return Err(AppError::NotFound("导出会话已取消".to_string()));
@@ -162,16 +153,17 @@ impl ExportManager {
             if g.finalizing {
                 return Err(AppError::Validation("导出会话已开始封装，拒绝新增页面".to_string()));
             }
+            if !g.valid_page_ids.contains(&page_id) {
+                return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{}`", g.book_id)));
+            }
             g.in_flight_appends += 1;
+            let seq = g.next_file_seq;
+            g.next_file_seq = g.next_file_seq.wrapping_add(1);
             g.touch();
-            (g.book_id.clone(), g.image_format.clone(), g.include_text)
+            let has_pending = g.pending_text.get(&page_index).is_some_and(|(pid, _)| pid == &page_id);
+            (g.export_format.clone(), g.image_format.clone(), g.include_text, g.tmp_dir.clone(), seq, has_pending)
         };
         let _in_flight = InFlightGuard { entry: &entry };
-
-        let belongs = list_pages(db, &book_id)?.iter().any(|p| p.id == page_id);
-        if !belongs {
-            return Err(AppError::Validation(format!("页面 `{page_id}` 不属于当前导出书籍 `{book_id}`")));
-        }
 
         let final_bytes = if let Some(up) = upscaler {
             let dyn_img = crate::media::image_limits::decode_bounded(&bytes)
@@ -184,15 +176,8 @@ impl ExportManager {
             bytes
         };
 
-        let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
-        if g.cancelled {
-            return Err(AppError::NotFound("导出会话已取消".to_string()));
-        }
-        let text_runs = g
-            .pending_text
-            .remove(&page_index)
-            .and_then(|(pid, runs)| (pid == page_id).then_some(runs));
-        let regions_snapshot = if include_text && text_runs.is_none() {
+        // 仅 PDF 兜底需要气泡快照；ZIP / 独立图片导出避免多余查库与整书内存驻留
+        let regions_snapshot = if export_format == "pdf" && include_text && !has_pending_text {
             list_page_regions(db, &page_id)?
         } else {
             Vec::new()
@@ -203,8 +188,19 @@ impl ExportManager {
             "webp" => "webp",
             _ => "png",
         };
-        let file_path = g.tmp_dir.join(format!("{page_index:05}.{ext}"));
+        // 锁外写入唯一暂存文件，支持前端并发上传时不互相阻塞也不踩踏同页覆写
+        let file_path = tmp_dir.join(format!("{page_index:05}-{seq}.{ext}"));
         fs::write(&file_path, &final_bytes)?;
+
+        let mut g = entry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.cancelled {
+            let _ = fs::remove_file(&file_path);
+            return Err(AppError::NotFound("导出会话已取消".to_string()));
+        }
+        let text_runs = g
+            .pending_text
+            .remove(&page_index)
+            .and_then(|(pid, runs)| (pid == page_id).then_some(runs));
         let entry_page = StoredExportPage {
             page_index,
             page_id,
@@ -212,13 +208,11 @@ impl ExportManager {
             source_width: width,
             source_height: height,
             file_path,
-            regions: regions_snapshot,
+            regions: if text_runs.is_some() { Vec::new() } else { regions_snapshot },
             text_runs,
         };
-        if let Some(pos) = g.pages.iter().position(|p| p.page_index == page_index) {
-            g.pages[pos] = entry_page;
-        } else {
-            g.pages.push(entry_page);
+        if let Some(prev) = g.pages.insert(page_index, entry_page) {
+            let _ = fs::remove_file(prev.file_path);
         }
         g.touch();
         Ok(())
@@ -257,12 +251,14 @@ impl ExportManager {
             return Err(AppError::NotFound("导出会话已取消".to_string()));
         }
         // 页面可能乱序追加，成品必须按页码升序
-        g.pages.sort_by_key(|p| p.page_index);
+        let mut pages: Vec<StoredExportPage> = std::mem::take(&mut g.pages).into_values().collect();
+        pages.sort_by_key(|p| p.page_index);
         Ok(FinalizeJob {
             export_format: g.export_format.clone(),
             include_text: g.include_text,
             target: g.target.clone(),
-            pages: std::mem::take(&mut g.pages),
+            pages,
+            chapter_map: std::mem::take(&mut g.chapter_map),
         })
     }
 

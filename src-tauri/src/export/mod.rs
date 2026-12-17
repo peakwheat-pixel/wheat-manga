@@ -1,4 +1,5 @@
 pub mod archive;
+pub(crate) mod chapter_layout;
 pub mod export_fs;
 mod image_directory;
 pub mod pdf_builder;

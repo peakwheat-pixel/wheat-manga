@@ -3,7 +3,7 @@ import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Select } from '@/components/ui/Input';
-import { rasterizePageToBytes } from '@/lib/pageRasterizer';
+import { runBookExportPages } from '@/lib/exportPipeline';
 import { api } from '@/lib/tauri';
 import { parseTypesetPolicy } from '@/lib/typesetPolicy';
 import { setExporting as markExporting } from '@/lib/workbenchActivity';
@@ -20,7 +20,8 @@ interface ExportBookModalProps {
 export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('zip');
+  const [exportFormat, setExportFormat] = useState<'zip' | 'chapter_zips' | 'pdf' | 'images'>('zip');
+  const [splitByChapter, setSplitByChapter] = useState(true);
   const [imageFormat, setImageFormat] = useState<ExportImageFormat>('webp');
   const [includeText, setIncludeText] = useState(true);
   const [upscaleEnabled, setUpscaleEnabled] = useState(false);
@@ -36,10 +37,12 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   const selecting = useRef(false);
   const cancelFlagRef = useRef(false);
   const sessionIdRef = useRef<string | null>(null);
+  const abortPipelineRef = useRef<(() => void) | null>(null);
 
-  // 封装阶段不再受页面循环里的取消标记约束，必须立即通知后端，由其在提交点拦下
+  // 封装阶段不再受页面循环里的取消标记约束，必须立即通知后端并中止在途 Worker / 请求
   const requestCancel = () => {
     cancelFlagRef.current = true;
+    abortPipelineRef.current?.();
     setProgress('已请求中止，正在等待当前操作结束…');
     const sid = sessionIdRef.current;
     if (sid) void api.cancelExportSession(sid).catch(() => undefined);
@@ -77,6 +80,7 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
   // 弹窗被卸载（页面重载、被切走）时取消还没结束的会话：后端的导出锁随会话释放，不会一直占着
   useEffect(() => () => {
     cancelFlagRef.current = true;
+    abortPipelineRef.current?.();
     const sid = sessionIdRef.current;
     if (sid) void api.cancelExportSession(sid).catch(() => undefined);
   }, []);
@@ -99,21 +103,25 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
     if (!book || exporting || blocked || selecting.current) return;
     selecting.current = true;
     setNotice('');
-    const imageDirectory = exportFormat === 'images';
+    const isDirectoryTarget = exportFormat === 'images' || exportFormat === 'chapter_zips';
+    const resolvedFormat: ExportFormat =
+      exportFormat === 'zip' ? (splitByChapter ? 'zip' : 'zip_flat')
+        : exportFormat === 'images' ? (splitByChapter ? 'images' : 'images_flat')
+          : exportFormat;
     const ext = exportFormat === 'pdf' ? 'pdf' : 'zip';
     let picked: Awaited<ReturnType<typeof api.pickExportTarget>>;
     try {
       picked = await api.pickExportTarget({
-        title: imageDirectory ? '选择图片导出的保存位置' : `导出 ${book.title}`,
-        defaultFileName: imageDirectory ? book.title : `${book.title}.${ext}`,
+        title: exportFormat === 'chapter_zips' ? '选择分话 ZIP 的保存位置'
+          : isDirectoryTarget ? '选择图片导出的保存位置' : `导出 ${book.title}`,
+        defaultFileName: isDirectoryTarget ? book.title : `${book.title}.${ext}`,
         filterName: exportFormat === 'pdf' ? '双层可检索 PDF' : 'ZIP 压缩包',
         filterExts: [ext],
-        imageDirectory,
+        imageDirectory: isDirectoryTarget,
+        directoryPrefix: exportFormat === 'chapter_zips' ? 'ZIP分话' : '图片',
       });
-    } catch (err) {
-      setNotice(String(err));
-      return;
-    } finally { selecting.current = false; }
+    } catch (err) { setNotice(String(err)); return; }
+    finally { selecting.current = false; }
     if (!picked || !dialogRef.current?.open) return;
 
     setExporting(true);
@@ -124,19 +132,12 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       setProgress('准备页面与字体...');
       const upscaleActive = upscaleEnabled && hasUpscaler;
       sessionId = await api.beginExportSession({
-        book_id: book.id,
-        export_format: exportFormat,
-        image_format: imageFormat,
-        upscale_enabled: upscaleActive,
-        include_text: includeText,
+        book_id: book.id, export_format: resolvedFormat, image_format: imageFormat,
+        upscale_enabled: upscaleActive, include_text: includeText,
       }, picked.token);
       sessionIdRef.current = sessionId;
       if (cancelFlagRef.current) throw new Error('导出已取消');
-      const [pages, fonts, settingsMap] = await Promise.all([
-        api.listBookPages(book.id),
-        api.listFonts(),
-        api.getSettingsMap(),
-      ]);
+      const [pages, fonts, settingsMap] = await Promise.all([api.listBookPages(book.id), api.listFonts(), api.getSettingsMap()]);
       const typesetPolicy = parseTypesetPolicy(settingsMap);
       if (!pages.length) throw new Error('当前书籍没有任何可导出页面');
       const missing = pages.filter((p) => !p.clean_image_path || p.clean_file_missing);
@@ -149,31 +150,19 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
         for (const p of missing) confirmed.add(p.id);
       }
 
-      const rasterFormat: ExportImageFormat = upscaleActive ? 'png' : imageFormat;
-      const whiteBg = exportFormat === 'pdf' || imageFormat === 'jpeg';
-      for (let i = 0; i < pages.length; i += 1) {
-        if (cancelFlagRef.current) throw new Error('导出已取消');
-        const p = pages[i];
-        setProgress(`正在渲染第 ${i + 1} / ${pages.length} 页…`);
-        const regions = await api.listPageRegions(p.id);
-        const { bytes, width, height, textRuns } = await rasterizePageToBytes(
-          p, regions, fonts as FontItem[], rasterFormat, includeText, whiteBg,
-          async () => {
-            if (cancelFlagRef.current) return false;
-            if (confirmed.has(p.id)) return true;
-            return confirmFallback(`第 ${p.page_index + 1} 页的擦除底图已损坏或不可读取。是否使用含原文的原图继续？${overlapHint}`);
-          },
-          typesetPolicy,
-        );
-        if (cancelFlagRef.current) throw new Error('导出已取消');
-        if (exportFormat === 'pdf' && includeText) {
-          await api.setExportPageText(sessionId, i, p.id, textRuns);
-        }
-        await api.appendExportPage(sessionId, i, p.id, width, height, bytes, upscaleActive ? route?.fingerprint : undefined);
-      }
+      await runBookExportPages({
+        sessionId, pages, fonts: fonts as FontItem[], exportFormat: resolvedFormat, imageFormat,
+        includeText, upscaleActive, upscaleFingerprint: route?.fingerprint, typesetPolicy,
+        confirmedRawIds: confirmed, isCancelled: () => cancelFlagRef.current, confirmFallback,
+        onProgress: setProgress, onRegisterAbort: (fn) => { abortPipelineRef.current = fn; },
+      });
       if (cancelFlagRef.current) throw new Error('导出已取消');
 
-      setProgress(imageDirectory ? '正在保存图片…' : exportFormat === 'pdf' ? '正在生成可检索 PDF…' : '正在封装 ZIP…');
+      setProgress(
+        exportFormat === 'chapter_zips' ? '正在按话生成独立 ZIP…'
+          : exportFormat === 'images' ? '正在保存图片…'
+            : exportFormat === 'pdf' ? '正在生成可检索 PDF…' : '正在封装 ZIP…',
+      );
       const res = await api.finalizeExportSession(sessionId);
       sessionId = null;
       sessionIdRef.current = null;
@@ -208,15 +197,26 @@ export function ExportBookModal({ open, book, onClose, onNotify }: ExportBookMod
       <div className="mt-4 space-y-3 text-xs">
         <label className="block space-y-1">
           <span className="block font-medium text-[var(--ink-secondary)]">导出文件格式</span>
-          <Select className="w-full" disabled={exporting} value={exportFormat} onChange={(e) => setExportFormat(e.target.value as ExportFormat)}>
-            <option value="zip">单图打包 ZIP 归档（适合阅读器/分发）</option>
-            <option value="pdf">双层可检索 PDF（含透明中文检索层）</option>
+          <Select className="w-full" disabled={exporting} value={exportFormat} onChange={(e) => setExportFormat(e.target.value as 'zip' | 'chapter_zips' | 'pdf' | 'images')}>
+            <option value="zip">单图打包 ZIP 归档（默认按话分文件夹）</option>
+            <option value="chapter_zips">按话拆分多个独立 ZIP（每话一包，存入文件夹）</option>
             <option value="images">独立图片（逐页保存到文件夹）</option>
+            <option value="pdf">双层可检索 PDF（含透明中文检索层）</option>
           </Select>
+          {exportFormat === 'chapter_zips' && (
+            <span className="block text-[var(--ink-muted)]">在所选位置新建「ZIP分话 - 书名」文件夹，按章节各生成一个独立 ZIP。</span>
+          )}
           {exportFormat === 'images' && (
             <span className="block text-[var(--ink-muted)]">在所选位置新建「图片 - 书名」文件夹，按页码保存。</span>
           )}
         </label>
+
+        {(exportFormat === 'zip' || exportFormat === 'images') && (
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" disabled={exporting} checked={splitByChapter} onChange={(e) => setSplitByChapter(e.target.checked)} />
+            <span>按章节分文件夹存放（多话书籍按「01 - 章节名/」分目录）</span>
+          </label>
+        )}
 
         <label className="block space-y-1">
           <span className="block font-medium text-[var(--ink-secondary)]">图像编码质量</span>

@@ -1,4 +1,4 @@
-import { tokenizeVerticalPara, wrapHorizontalParagraphs, wrapVerticalCells } from './textWrap.ts';
+import { tokenizeVerticalPara, wrapHorizontalParagraphs, wrapVerticalCells, type Canvas2DContext } from './textWrap.ts';
 import type { RegionItem } from './types.ts';
 import {
   resolveEffectiveBoxPx,
@@ -21,7 +21,7 @@ function verticalColumnSlots(col: { text: string; tcy: boolean }[]): number {
 }
 
 function fitsRegionBox(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   text: string,
   writingMode: 'vertical' | 'horizontal',
   fs: number,
@@ -50,7 +50,7 @@ function fitsRegionBox(
 
 /** 按气泡像素面积与实际文本换行结果二分查找最贴合气泡/原文尺寸的自动字号 */
 export function computeAutoFontSize(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   region: Pick<
     RegionItem,
     | 'translated_text'

@@ -1,12 +1,24 @@
 import { nmPageCleanUrl, nmPageRawUrl } from './tauri';
 import { loadExportPageBitmap, MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize } from './exportPageBitmap';
-
-export { MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize };
 import { drawPageRegionsOnCanvas, preloadRegionFonts } from './textTypesetter';
 import { DEFAULT_TYPESET_POLICY, type TypesetPolicy } from './typesetPolicy';
 import type { ExportImageFormat, FontItem, PageItem, PdfTextRun, RegionItem } from './types';
 
-/** 复用工作台唯一 Canvas 排版引擎将单页光栅化并同步捕获精确文本布局快照 */
+export { MAX_EXPORT_CANVAS_PIXELS, MAX_EXPORT_CANVAS_SIDE, validateExportCanvasSize };
+
+const SHRINK_CANVAS_PIXELS = 4_000_000;
+
+export interface RasterizePageOptions {
+  /** 是否采集 PDF 透明检索文本层（ZIP / 独立图片导出时关闭以跳过全书字形投影计算） */
+  collectTextRuns?: boolean;
+  /** 可复用的主线程画布实例 */
+  canvas?: HTMLCanvasElement;
+  /** 导出前已批量预加载外置字体时跳过逐页检查 */
+  skipFontPreload?: boolean;
+  signal?: AbortSignal;
+}
+
+/** 复用工作台唯一 Canvas 排版引擎将单页光栅化并可选捕获精确文本布局快照 */
 export async function rasterizePageToBytes(
   page: PageItem,
   regions: RegionItem[],
@@ -16,21 +28,26 @@ export async function rasterizePageToBytes(
   opaqueWhiteBg: boolean,
   confirmRaw: () => Promise<boolean>,
   typesetPolicy: TypesetPolicy = DEFAULT_TYPESET_POLICY,
+  options?: RasterizePageOptions,
 ): Promise<{ bytes: Uint8Array; width: number; height: number; textRuns: PdfTextRun[] }> {
+  const collectTextRuns = options?.collectTextRuns ?? true;
   const bitmap = await loadExportPageBitmap({
     cleanUrl: `${nmPageCleanUrl(page.id, page.updated_at)}&require_clean=1`,
     rawUrl: nmPageRawUrl(page.id),
     pageNumber: page.page_index + 1,
     confirmRaw,
+    signal: options?.signal,
   });
 
+  const canvas = options?.canvas ?? document.createElement('canvas');
+  let shouldShrink = false;
   try {
-    if (includeText) {
+    if (includeText && !options?.skipFontPreload) {
       await preloadRegionFonts(regions, fonts, true, typesetPolicy);
     }
 
     validateExportCanvasSize(bitmap.width, bitmap.height, page.page_index + 1);
-    const canvas = document.createElement('canvas');
+    shouldShrink = bitmap.width * bitmap.height > SHRINK_CANVAS_PIXELS;
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
     const ctx = canvas.getContext('2d');
@@ -38,12 +55,17 @@ export async function rasterizePageToBytes(
     if (opaqueWhiteBg) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
     ctx.drawImage(bitmap, 0, 0);
 
     const textRuns: PdfTextRun[] = [];
     if (includeText) {
-      drawPageRegionsOnCanvas(ctx, regions, bitmap.width, bitmap.height, fonts, textRuns, typesetPolicy);
+      drawPageRegionsOnCanvas(
+        ctx, regions, bitmap.width, bitmap.height, fonts,
+        collectTextRuns ? textRuns : undefined, typesetPolicy,
+      );
     }
 
     const mime =
@@ -65,5 +87,9 @@ export async function rasterizePageToBytes(
     return { bytes, width: bitmap.width, height: bitmap.height, textRuns };
   } finally {
     bitmap.close();
+    if (shouldShrink) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
   }
 }

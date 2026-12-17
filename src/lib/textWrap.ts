@@ -1,5 +1,7 @@
 import { LINE_END_FORBIDDEN, LINE_START_FORBIDDEN } from './cjkLineBreak.ts';
 
+export type Canvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
 export interface VerticalCell {
   text: string;
   tcy: boolean;
@@ -157,7 +159,7 @@ function tokenizeHorizontalPara(para: string): string[] {
   return tokens;
 }
 
-function measureTokenWidth(ctx: CanvasRenderingContext2D, tok: string, letterPx: number): number {
+function measureTokenWidth(ctx: Canvas2DContext, tok: string, letterPx: number): number {
   const chars = Array.from(tok);
   let w = 0;
   for (let i = 0; i < chars.length; i += 1) {
@@ -167,7 +169,7 @@ function measureTokenWidth(ctx: CanvasRenderingContext2D, tok: string, letterPx:
 }
 
 function pushMeasuredLine(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   out: { text: string; width: number }[],
   toks: string[],
   letterPx: number,
@@ -177,7 +179,7 @@ function pushMeasuredLine(
 }
 
 export function wrapHorizontalParagraphs(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   text: string,
   maxWidth: number,
   letterPx: number,
